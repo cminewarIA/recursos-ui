@@ -52,7 +52,7 @@ import {
 } from '../types/telemetry';
 import { apiFetchJson, detectNativeEnvironment, sendUbuntuWindowAction } from '../utils/api';
 import { formatBytes, getDisplayVersionString } from '../utils/formatters';
-import { getCanonicalDisplayVersion, getCanonicalVersion } from '../utils/version';
+import { getCanonicalDisplayVersion, getCanonicalVersion, resolveDecoupledNativeVersion } from '../utils/version';
 import { useI18n } from '../i18n';
 import { resolveThemeLocalizedText, useThemeCatalog } from '../themes';
 import { ThemeNavPosition } from '../themes/types';
@@ -444,6 +444,30 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const activeVer = versionInfo || metrics?.version_info;
   const displayVer = getCanonicalDisplayVersion(activeVer);
   const remoteDisplayVer = activeVer?.remote_display_version || getDisplayVersionString(activeVer?.remote_version);
+  const ubuntuLocalVer = resolveDecoupledNativeVersion(
+    'ubuntu',
+    githubReleases?.deb?.local_version,
+    githubReleases?.local_ubuntu_version,
+    activeVer?.ubuntu_version,
+    isUbuntuNative ? activeVer?.app_version : undefined
+  );
+  const ubuntuGithubVer = resolveDecoupledNativeVersion(
+    'ubuntu',
+    githubReleases?.deb?.version,
+    ubuntuLocalVer
+  );
+  const androidLocalVer = resolveDecoupledNativeVersion(
+    'android',
+    installedAndroidVersion,
+    githubReleases?.apk?.local_version,
+    githubReleases?.local_android_version,
+    activeVer?.android_version
+  );
+  const androidGithubVer = resolveDecoupledNativeVersion(
+    'android',
+    githubReleases?.apk?.version,
+    androidLocalVer
+  );
   const prevAutoRunningRef = useRef(false);
 
   useEffect(() => {
@@ -1020,24 +1044,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
               </div>
             </div>
 
-            {(activeVer?.ubuntu_native_bridge || activeVer?.app_version || activeVer?.server_version) && (
-              <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,170px),1fr))] gap-2.5">
-                <div className="cockpit-subtile min-w-0 px-3 py-2.5">
-                  <p className="truncate text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                    {t('more.app_ubuntu_card')}
-                  </p>
-                  <p className="mt-0.5 truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                    v{getDisplayVersionString(activeVer.app_version || activeVer.current_version, activeVer.app_display_version)}
-                    {activeVer.app_above_github && (
-                      <span className="ml-1.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        {t('more.above_github')}
-                      </span>
-                    )}
-                  </p>
-                </div>
+            {(activeVer || githubReleases) && (
+              <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,155px),1fr))] gap-2.5">
                 <div
                   className={`min-w-0 rounded-xl px-3 py-2.5 ${
-                    activeVer.server_needs_update
+                    activeVer?.server_needs_update
                       ? 'cockpit-pill-cyan'
                       : 'cockpit-subtile'
                   }`}
@@ -1045,14 +1056,14 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   <p className="truncate text-[10px] font-medium uppercase tracking-wider opacity-75">
                     {t('more.local_web_card')}
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-xs font-semibold">
-                    {activeVer.server_reachable === false
+                  <p className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums">
+                    {activeVer?.server_reachable === false
                       ? t('more.no_connection')
                       : `v${getDisplayVersionString(
-                          activeVer.server_version || activeVer.current_version,
-                          activeVer.server_display_version
+                          activeVer?.server_version || activeVer?.current_version || displayVer,
+                          activeVer?.server_display_version
                         )}`}
-                    {activeVer.server_needs_update && (
+                    {activeVer?.server_needs_update && (
                       <span className="ml-1.5 text-[10px] font-medium text-sky-600 dark:text-sky-300">
                         {t('more.updatable')}
                       </span>
@@ -1061,7 +1072,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 </div>
                 <div
                   className={`min-w-0 rounded-xl px-3 py-2.5 ${
-                    activeVer.github_above_app || activeVer.github_above_server
+                    activeVer?.github_above_app || activeVer?.github_above_server
                       ? 'cockpit-pill-emerald'
                       : 'cockpit-subtile'
                   }`}
@@ -1069,8 +1080,50 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   <p className="truncate text-[10px] font-medium uppercase tracking-wider opacity-75">
                     {t('more.github_official_card')}
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-xs font-semibold">
+                  <p className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums">
                     {remoteDisplayVer && remoteDisplayVer !== '0.0.0' ? `v${remoteDisplayVer}` : t('more.no_access')}
+                  </p>
+                </div>
+                <div
+                  className={`min-w-0 rounded-xl px-3 py-2.5 ${
+                    githubReleases?.deb?.update_available
+                      ? 'cockpit-pill-cyan'
+                      : 'cockpit-subtile'
+                  }`}
+                >
+                  <p className="truncate text-[10px] font-medium uppercase tracking-wider opacity-75">
+                    {t('more.app_ubuntu_card')}
+                  </p>
+                  <p className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums">
+                    v{ubuntuLocalVer}
+                    {githubReleases?.deb?.update_available ? (
+                      <span className="ml-1.5 text-[10px] font-medium text-sky-600 dark:text-sky-300">
+                        → v{ubuntuGithubVer}
+                      </span>
+                    ) : activeVer?.app_above_github ? (
+                      <span className="ml-1.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {t('more.above_github')}
+                      </span>
+                    ) : null}
+                  </p>
+                </div>
+                <div
+                  className={`min-w-0 rounded-xl px-3 py-2.5 ${
+                    githubReleases?.apk?.update_available
+                      ? 'cockpit-pill-emerald'
+                      : 'cockpit-subtile'
+                  }`}
+                >
+                  <p className="truncate text-[10px] font-medium uppercase tracking-wider opacity-75">
+                    {t('more.app_android_card')}
+                  </p>
+                  <p className="mt-0.5 truncate font-mono text-xs font-semibold tabular-nums">
+                    v{androidLocalVer}
+                    {githubReleases?.apk?.update_available && (
+                      <span className="ml-1.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        → v{androidGithubVer}
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -1480,11 +1533,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0 font-mono text-[10.5px] tabular-nums">
                     <span className="cockpit-pill-cyan rounded-md px-2 py-0.5 font-semibold">
-                      GitHub v{githubReleases?.deb?.version || githubReleases?.local_ubuntu_version || '1.1.1'}
+                      GitHub v{ubuntuGithubVer}
                     </span>
                     <span className="text-slate-500 dark:text-slate-400">
                       {t('updates.native_local_ver', {
-                        ver: githubReleases?.local_ubuntu_version || '1.1.1',
+                        ver: ubuntuLocalVer,
                       })}
                     </span>
                   </div>
@@ -1540,11 +1593,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0 font-mono text-[10.5px] tabular-nums">
                     <span className="cockpit-pill-emerald rounded-md px-2 py-0.5 font-semibold">
-                      GitHub v{githubReleases?.apk?.version || githubReleases?.local_android_version || '1.1.1'}
+                      GitHub v{androidGithubVer}
                     </span>
                     <span className="text-slate-500 dark:text-slate-400">
                       {t('updates.native_local_ver', {
-                        ver: installedAndroidVersion || githubReleases?.local_android_version || '1.1.1',
+                        ver: androidLocalVer,
                       })}
                     </span>
                   </div>

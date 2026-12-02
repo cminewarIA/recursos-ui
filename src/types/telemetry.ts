@@ -995,6 +995,8 @@ export interface VersionInfo {
   app_display_version?: string;
   server_version?: string;
   server_display_version?: string;
+  ubuntu_version?: string;
+  android_version?: string;
   server_reachable?: boolean;
   github_version?: string;
   github_display_version?: string;

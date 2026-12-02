@@ -543,7 +543,7 @@ function readNativeClientVersion(filename: 'UBUNTU_VERSION' | 'ANDROID_VERSION')
   } catch {
     // Fallback
   }
-  return '1.1.1';
+  return '0.0.0';
 }
 
 interface DevConsoleLogEntry {
@@ -667,6 +667,28 @@ function fetchHttpsTextDev(urlStr: string, timeoutMs = 4500): Promise<{ status: 
 
 let devNativeReleasesCache: { ts: number; data: Record<string, unknown> } | null = null;
 
+function isNativeReleaseTagDev(tagStr: string, platform: 'ubuntu' | 'android'): boolean {
+  const low = String(tagStr || '').trim().toLowerCase();
+  if (!low) return false;
+  if (platform === 'ubuntu') {
+    return low.startsWith('ubuntu-v') || low.startsWith('native-');
+  }
+  return low.startsWith('android-v') || low.startsWith('native-');
+}
+
+function isCompatibleNativeVersionDev(candVer: string, canonicalVer: string): boolean {
+  const parseMaj = (v: string) => {
+    const m = String(v || '').trim().replace(/^[vV]/, '').match(/^(\d+)/);
+    return m ? Number.parseInt(m[1], 10) : 0;
+  };
+  const candClean = String(candVer || '').trim().replace(/^[vV]/, '');
+  if (!candClean || candClean === '0.0.0') return false;
+  const candMaj = parseMaj(candClean);
+  const canonMaj = parseMaj(canonicalVer);
+  if (canonMaj > 0 && canonMaj < 10 && candMaj >= 10) return false;
+  return true;
+}
+
 async function fetchGithubNativeReleasesDev(forceRefresh = false): Promise<Record<string, unknown>> {
   const now = Date.now();
   if (!forceRefresh && devNativeReleasesCache && now - devNativeReleasesCache.ts < 60000) {
@@ -691,15 +713,21 @@ async function fetchGithubNativeReleasesDev(forceRefresh = false): Promise<Recor
   const [ubRes, andRes, relRes] = await Promise.all([
     fetchHttpsTextDev(`https://raw.githubusercontent.com/${repo}/main/UBUNTU_VERSION`),
     fetchHttpsTextDev(`https://raw.githubusercontent.com/${repo}/main/ANDROID_VERSION`),
-    fetchHttpsTextDev(`https://api.github.com/repos/${repo}/releases?per_page=8`),
+    fetchHttpsTextDev(`https://api.github.com/repos/${repo}/releases?per_page=15`),
   ]);
 
   if (ubRes.status === 200 && /^\d+\.\d+\.\d+$/.test(ubRes.text.trim().replace(/^[vV]/, ''))) {
-    remoteUbuntu = ubRes.text.trim().replace(/^[vV]/, '');
+    const val = ubRes.text.trim().replace(/^[vV]/, '');
+    if (isCompatibleNativeVersionDev(val, localUbuntu)) {
+      remoteUbuntu = val;
+    }
     githubReachable = true;
   }
   if (andRes.status === 200 && /^\d+\.\d+\.\d+$/.test(andRes.text.trim().replace(/^[vV]/, ''))) {
-    remoteAndroid = andRes.text.trim().replace(/^[vV]/, '');
+    const val = andRes.text.trim().replace(/^[vV]/, '');
+    if (isCompatibleNativeVersionDev(val, localAndroid)) {
+      remoteAndroid = val;
+    }
     githubReachable = true;
   }
 
@@ -711,6 +739,9 @@ async function fetchGithubNativeReleasesDev(forceRefresh = false): Promise<Recor
         for (const rel of releases) {
           if (!rel || typeof rel !== 'object' || rel.draft) continue;
           const rTag = String(rel.tag_name || '').trim();
+          const isUbuntuTag = isNativeReleaseTagDev(rTag, 'ubuntu');
+          const isAndroidTag = isNativeReleaseTagDev(rTag, 'android');
+          if (!isUbuntuTag && !isAndroidTag) continue;
           const rName = String(rel.name || rTag).trim();
           const rHtml = String(rel.html_url || '').trim();
           const rPub = String(rel.published_at || '').trim();
@@ -730,9 +761,11 @@ async function fetchGithubNativeReleasesDev(forceRefresh = false): Promise<Recor
             const verMatch = aName.match(/(\d+\.\d+\.\d+)/);
             if (low === 'sha256sums.txt' && !sha256Url) {
               sha256Url = aUrl;
-            } else if (low.endsWith('.deb')) {
+            } else if (low.endsWith('.deb') && isUbuntuTag) {
+              const candVer = verMatch ? verMatch[1] : remoteUbuntu;
+              if (!isCompatibleNativeVersionDev(candVer, remoteUbuntu)) continue;
               const cand = {
-                version: verMatch ? verMatch[1] : remoteUbuntu,
+                version: candVer,
                 asset_name: aName,
                 download_url: aUrl,
                 size_bytes: Number(a.size || 0),
@@ -742,9 +775,11 @@ async function fetchGithubNativeReleasesDev(forceRefresh = false): Promise<Recor
               if (!debAsset || (aName.includes('_') && !String(debAsset.asset_name || '').includes('_'))) {
                 debAsset = cand;
               }
-            } else if (low.endsWith('.apk')) {
+            } else if (low.endsWith('.apk') && isAndroidTag) {
+              const candVer = verMatch ? verMatch[1] : remoteAndroid;
+              if (!isCompatibleNativeVersionDev(candVer, remoteAndroid)) continue;
               const cand = {
-                version: verMatch ? verMatch[1] : remoteAndroid,
+                version: candVer,
                 asset_name: aName,
                 download_url: aUrl,
                 size_bytes: Number(a.size || 0),
@@ -4552,12 +4587,19 @@ function getRealVersionPayload(hostHeader: string) {
   const localSubject = cachedGitMeta.subject;
   const localDate = cachedGitMeta.date;
   const pubDomain = (hostHeader || os.hostname()).split(':')[0];
+  const localUbuntuVer = readNativeClientVersion('UBUNTU_VERSION');
+  const localAndroidVer = readNativeClientVersion('ANDROID_VERSION');
   const installedDebVer = getInstalledDebVersion();
-  const packageNeedsInstall = Boolean(installedDebVer !== version);
+  const installedDebCompatible = Boolean(
+    installedDebVer && isCompatibleNativeVersionDev(installedDebVer, localUbuntuVer)
+  );
+  const packageNeedsInstall = Boolean(
+    installedDebVer && installedDebCompatible && isNewerSemverDev(localUbuntuVer, installedDebVer)
+  );
 
   if (autoInstallEnabled && packageNeedsInstall && !autoInstallInProgress && now > permCooldownUntil && now - lastAutoInstallAttemptTs > 30000) {
     setTimeout(() => {
-      void triggerViteAutoBuildAndInstallAsync(version, false);
+      void triggerViteAutoBuildAndInstallAsync(localUbuntuVer, false);
     }, 50);
   }
 
@@ -4567,9 +4609,11 @@ function getRealVersionPayload(hostHeader: string) {
     display_version: dispVersion,
     server_version: version,
     server_display_version: dispVersion,
+    ubuntu_version: localUbuntuVer,
+    android_version: localAndroidVer,
     remote_version: version,
     remote_display_version: dispVersion,
-    installed_deb_version: installedDebVer || version,
+    installed_deb_version: installedDebCompatible ? installedDebVer : localUbuntuVer,
     package_installed: Boolean(installedDebVer),
     package_needs_install: packageNeedsInstall,
     auto_install_enabled: autoInstallEnabled,
@@ -7341,9 +7385,13 @@ function emitStandaloneStaticHtmlPlugin(): Plugin {
 
 export default defineConfig(() => {
   const canonicalVer = readAppVersion();
+  const ubuntuVer = readNativeClientVersion('UBUNTU_VERSION');
+  const androidVer = readNativeClientVersion('ANDROID_VERSION');
   return {
     define: {
       __APP_VERSION__: JSON.stringify(canonicalVer),
+      __UBUNTU_VERSION__: JSON.stringify(ubuntuVer),
+      __ANDROID_VERSION__: JSON.stringify(androidVer),
     },
     plugins: [realOsTelemetryMiddleware(), react(), tailwindcss(), emitStandaloneStaticHtmlPlugin()],
     resolve: {

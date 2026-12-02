@@ -892,6 +892,31 @@ class ServerConnectionManager:
         except Exception as exc:
             return {"error": str(exc)}, 0
 
+    def api_delete(self, path, timeout=8.0):
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return None, 403 if self.is_revoked else 0
+        url = f"{base}{path if path.startswith('/') else '/' + path}"
+        req = urllib.request.Request(
+            url,
+            headers=self._build_auth_headers(),
+            method="DELETE",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+                return (json.loads(body) if body else {"ok": True}), resp.status
+        except urllib.error.HTTPError as he:
+            if he.code == 403:
+                self.is_revoked = True
+                self.pending_unlock_url = base
+                self.active_url = ""
+                self.connection_mode = "REVOKED"
+                self._save_config()
+            return {"error": f"HTTP {he.code}"}, he.code
+        except Exception as exc:
+            return {"error": str(exc)}, 0
+
     def fetch_metrics(self):
         data, code = self.api_get("/api/metrics", timeout=4.0)
         if code == 200 and isinstance(data, dict):

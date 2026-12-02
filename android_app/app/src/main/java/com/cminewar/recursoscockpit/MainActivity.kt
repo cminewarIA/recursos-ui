@@ -209,6 +209,9 @@ class MainActivity : ComponentActivity() {
         )
 
         securePreferences = SecurePreferences(this)
+        if (securePreferences.uiLocale.isNotBlank()) {
+            I18nDictionary.setActiveLocale(securePreferences.uiLocale)
+        }
         apiService = ApiService(applicationContext, securePreferences)
         discoveryManager = DiscoveryManager(apiService, securePreferences)
 

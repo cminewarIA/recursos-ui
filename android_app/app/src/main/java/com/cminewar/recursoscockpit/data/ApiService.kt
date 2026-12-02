@@ -722,6 +722,37 @@ class ApiService(
         }
     }
 
+    suspend fun apiDeleteJson(
+        baseUrl: String,
+        path: String,
+        timeoutMs: Long = 8000L
+    ): Pair<org.json.JSONObject?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return@withContext Pair(null, 0)
+        val normPath = if (path.startsWith("/")) path else "/$path"
+        try {
+            val reqBuilder = Request.Builder().url("$cleanBase$normPath").delete()
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val callClient = client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.code == 403) {
+                    securePreferences.isCertRevoked = true
+                    return@withContext Pair(null, 403)
+                }
+                val obj = try {
+                    org.json.JSONObject(body.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                }
+                Pair(obj, response.code)
+            }
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "DELETE $normPath falló: ${e.message}")
+            Pair(null, 0)
+        }
+    }
+
     suspend fun fetchRawMetrics(baseUrl: String): Pair<org.json.JSONObject?, Boolean> = withContext(Dispatchers.IO) {
         val (obj, code) = apiGetJson(baseUrl, "/api/metrics", timeoutMs = 5500L)
         if (code == 403) return@withContext Pair(null, true)

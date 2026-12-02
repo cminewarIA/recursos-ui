@@ -34,6 +34,14 @@ object I18nDictionary {
     var catalogRevision by mutableStateOf(0)
         private set
 
+    var activeLocaleOverride by mutableStateOf("")
+        private set
+
+    fun setActiveLocale(code: String) {
+        activeLocaleOverride = code.trim().lowercase(Locale.ROOT)
+        catalogRevision += 1
+    }
+
     private fun detectDelimiter(headerLine: String): Char {
         var inQuotes = false
         var commas = 0
@@ -297,7 +305,12 @@ object I18nDictionary {
         val snapRevision = catalogRevision
         if (snapRevision < 0) return key
         val cat = ensureLoaded(context)
-        val deviceLang = (langOverride ?: Locale.getDefault().language ?: cat.defaultLocale).lowercase()
+        val deviceLang = (
+            langOverride?.takeIf { it.isNotBlank() }
+                ?: activeLocaleOverride.takeIf { it.isNotBlank() }
+                ?: Locale.getDefault().language
+                ?: cat.defaultLocale
+            ).lowercase()
         val targetLang = if (cat.flat.containsKey(deviceLang)) deviceLang else cat.defaultLocale
         var text = cat.flat[targetLang]?.get(key)
             ?: cat.flat[cat.defaultLocale]?.get(key)

@@ -3454,7 +3454,7 @@ def read_native_client_version(filename):
                     return val
     except Exception:
         pass
-    return "1.1.1"
+    return "0.0.0"
 
 
 def _parse_semver_tuple(ver_str):
@@ -9648,10 +9648,24 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
         if behind_count == 0:
             behind_count = 1
 
+    local_ubuntu_ver = read_native_client_version("UBUNTU_VERSION")
+    local_android_ver = read_native_client_version("ANDROID_VERSION")
     installed_deb_ver = get_installed_deb_version()
+    installed_deb_compatible = bool(
+        installed_deb_ver and _is_compatible_native_version(installed_deb_ver, local_ubuntu_ver)
+    )
     package_installed = bool(installed_deb_ver)
     desktop_bin_exists = os.path.isfile("/usr/bin/recursos-cockpit")
-    package_needs_install = bool(desktop_bin_exists and (not installed_deb_ver or _parse_semver_tuple(installed_deb_ver) < local_tuple))
+    package_needs_install = bool(
+        desktop_bin_exists
+        and (
+            not installed_deb_ver
+            or (
+                installed_deb_compatible
+                and _parse_semver_tuple(installed_deb_ver) < _parse_semver_tuple(local_ubuntu_ver)
+            )
+        )
+    )
     in_perm_cooldown = (now < AUTO_INSTALL_STATE.get("perm_cooldown_until", 0.0))
 
     can_auto_pull = bool(update_available and not ahead_of_remote)
@@ -9678,9 +9692,11 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
         "display_version": disp_version,
         "server_version": pkg_version,
         "server_display_version": disp_version,
+        "ubuntu_version": local_ubuntu_ver,
+        "android_version": local_android_ver,
         "remote_version": remote_version,
         "remote_display_version": remote_disp,
-        "installed_deb_version": installed_deb_ver or pkg_version,
+        "installed_deb_version": installed_deb_ver if installed_deb_compatible else local_ubuntu_ver,
         "package_installed": package_installed,
         "package_needs_install": package_needs_install,
         "auto_install_enabled": AUTO_INSTALL_STATE.get("enabled", True),
@@ -19363,38 +19379,77 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
-        # Añadir usuario a la lista blanca de Telegram
-        elif clean_path == "/api/telegram_bot/whitelist/add":
+        # Añadir o eliminar usuario en la lista blanca de Telegram
+        elif clean_path in ("/api/telegram_bot/whitelist/add", "/api/telegram_bot/whitelist/remove"):
             auth = check_trust_status(self)
             if not auth["is_trusted"]:
                 self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+
+            body, err_code = self._read_json_body(max_bytes=4096)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            raw_uid = str((body or {}).get("user_id") or (body or {}).get("chat_id") or "").strip()
+            try:
+                user_id = int(raw_uid)
+            except Exception:
                 user_id = 0
 
+            if user_id == 0:
+                resp = json.dumps({"success": False, "error": "Chat ID inválido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
             wl = load_tg_whitelist()
-            if user_id in wl:
-                if len(wl) <= 1:
-                    resp = json.dumps({"success": False, "error": "No puedes eliminar el único administrador registrado"}).encode('utf-8')
-                    self.send_response(400)
-                    self.send_header('Content-Type', 'application/json')
-                    self.send_security_headers()
-                    self.send_header('Content-Length', str(len(resp)))
-                    self.end_headers()
-                    self.wfile.write(resp)
-                    return
-                wl.remove(user_id)
-                save_tg_whitelist(wl)
-                record_tg_activity(
-                    direction="out",
-                    msg_type="whitelist_update",
-                    target=user_id,
-                    user_name="Ajustes Dashboard",
-                    title="Usuario revocado de lista blanca",
-                    content=f"Se han revocado los permisos al usuario con Chat ID {user_id}.",
-                    status="ok"
-                )
-                resp = json.dumps({"success": True, "message": f"Usuario {user_id} eliminado de la lista blanca", "allowed_users": list(wl)}).encode('utf-8')
+            if clean_path == "/api/telegram_bot/whitelist/add":
+                if user_id not in wl:
+                    wl.add(user_id)
+                    save_tg_whitelist(wl)
+                    record_tg_activity(
+                        direction="out",
+                        msg_type="whitelist_update",
+                        target=user_id,
+                        user_name="Ajustes Dashboard",
+                        title="Usuario añadido a lista blanca",
+                        content=f"Se ha autorizado al usuario con Chat ID {user_id}.",
+                        status="ok"
+                    )
+                resp = json.dumps({"success": True, "message": f"Usuario {user_id} autorizado en la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
             else:
-                resp = json.dumps({"success": False, "error": f"El usuario {user_id} no está en la lista blanca"}).encode('utf-8')
+                if user_id in wl:
+                    if len(wl) <= 1:
+                        resp = json.dumps({"success": False, "error": "No puedes eliminar el único administrador registrado"}).encode('utf-8')
+                        self.send_response(400)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_security_headers()
+                        self.send_header('Content-Length', str(len(resp)))
+                        self.end_headers()
+                        self.wfile.write(resp)
+                        return
+                    wl.remove(user_id)
+                    save_tg_whitelist(wl)
+                    record_tg_activity(
+                        direction="out",
+                        msg_type="whitelist_update",
+                        target=user_id,
+                        user_name="Ajustes Dashboard",
+                        title="Usuario revocado de lista blanca",
+                        content=f"Se han revocado los permisos al usuario con Chat ID {user_id}.",
+                        status="ok"
+                    )
+                    resp = json.dumps({"success": True, "message": f"Usuario {user_id} eliminado de la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
+                else:
+                    resp = json.dumps({"success": False, "error": f"El usuario {user_id} no está en la lista blanca"}).encode('utf-8')
 
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')

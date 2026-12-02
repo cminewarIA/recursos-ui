@@ -55,6 +55,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._is_fetching = False
         self._is_authenticated = False
         self._active_page = "dex" if self._start_in_dex else "inicio"
+        self._last_metrics = None
 
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
         self.set_default_size(1240, 820)
@@ -241,6 +242,19 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         btn_refresh.set_tooltip_text("Actualizar telemetría (Ctrl+R)")
         btn_refresh.connect("clicked", lambda _b: self._poll_metrics_once())
         content_hb.pack_end(btn_refresh)
+
+        btn_search = Gtk.Button.new_from_icon_name("system-search-symbolic")
+        btn_search.set_tooltip_text("Búsqueda global (Ctrl+K)")
+        btn_search.connect("clicked", lambda _b: self._open_global_search())
+        content_hb.pack_end(btn_search)
+
+        self.btn_alerts = Gtk.Button(label="0 alertas")
+        self.btn_alerts.add_css_class("warning")
+        self.btn_alerts.set_tooltip_text("Ver fallos del sistema y consola")
+        self.btn_alerts.set_visible(False)
+        self.btn_alerts.connect("clicked", lambda _b: self.navigate_to("sistema", "console"))
+        content_hb.pack_end(self.btn_alerts)
+
         content_toolbar.add_top_bar(content_hb)
 
         self.content_stack = Gtk.Stack()
@@ -270,10 +284,19 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
         self.root_stack.add_named(self.split_view, "main")
 
-    def navigate_to(self, nav_id):
+    def navigate_to(self, nav_id, subtab_id=None):
         row = self._nav_rows.get(nav_id)
         if row is not None:
             self.nav_list.select_row(row)
+        if subtab_id:
+            if nav_id == "equipo":
+                self.view_equipment.select_subtab(subtab_id)
+            elif nav_id == "red":
+                self.view_network.select_subtab(subtab_id)
+            elif nav_id == "programas":
+                self.view_programs.select_subtab(subtab_id)
+            elif nav_id == "sistema":
+                self.view_system.select_subtab(subtab_id)
 
     def _on_nav_row_selected(self, _lb, row):
         if row is None:
@@ -285,11 +308,128 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.content_title.set_title(label)
         if nav_id == "equipo":
             self.view_equipment.on_shown()
+            if self._last_metrics:
+                self.view_equipment.update_metrics(self._last_metrics)
+        elif nav_id == "red":
+            if self._last_metrics:
+                self.view_network.update_metrics(self._last_metrics)
+        elif nav_id == "programas":
+            if self._last_metrics:
+                self.view_programs.update_metrics(self._last_metrics)
         elif nav_id == "dex":
             self.view_dex.refresh_usb()
         elif nav_id == "sistema":
             self.view_system.refresh_updates()
+            if self._last_metrics:
+                self.view_system.update_metrics(self._last_metrics)
         self.split_view.set_show_content(True)
+
+    def _open_global_search(self):
+        """Diálogo nativo GTK 4 de búsqueda global (Ctrl+K) en vistas, procesos, Docker, servicios, discos y LAN."""
+        dlg = Adw.Window(transient_for=self, modal=True, title="Búsqueda global")
+        dlg.set_default_size(560, 480)
+        tb = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        tb.add_top_bar(hb)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        entry = Gtk.SearchEntry()
+        entry.set_placeholder_text("Buscar vista, proceso, contenedor, servicio, disco o equipo LAN...")
+        box.append(entry)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        lb = Gtk.ListBox()
+        lb.add_css_class("boxed-list")
+        lb.set_selection_mode(Gtk.SelectionMode.NONE)
+        sc.set_child(lb)
+        box.append(sc)
+
+        tb.set_content(box)
+        dlg.set_content(tb)
+
+        static_entries = [
+            ("Inicio · Resumen general", "KPIs, tráfico en vivo y estado del servidor", "inicio", None),
+            ("Equipo · CPU", "Procesador, núcleos, historial y temperaturas", "equipo", "cpu"),
+            ("Equipo · RAM", "Memoria activa, caché, buffers, Swap y ZRAM", "equipo", "ram"),
+            ("Equipo · GPU", "Acelerador gráfico, VRAM, potencia y procesos", "equipo", "gpu"),
+            ("Equipo · Almacenamiento", "Volúmenes, E/S de discos y temperaturas", "equipo", "storage"),
+            ("Red · Tráfico y Ping", "Gráficas WAN/LAN, interfaces e historial Ping", "red", "traffic"),
+            ("Red · Test de Velocidad", "Speedtest WAN, nodo local e historial", "red", "speedtest"),
+            ("Red · Mapa GeoIP", "Conexiones externas, filtros, IA y bloqueo", "red", "map"),
+            ("Red · Seguridad Fail2ban", "IPs bloqueadas, jails e historial completo", "red", "security"),
+            ("Red · DNS y DuckDNS", "Pi-hole 24h, dominios, clientes y logs DuckDNS", "red", "dns"),
+            ("Red · Dispositivos LAN y Router", "Inventario, Wake-on-LAN, apagado remoto y SSH router", "red", "lan"),
+            ("Programas · Procesos", "Procesos activos con orden por CPU o RAM", "programas", "processes"),
+            ("Programas · Contenedores Docker", "Iniciar, reiniciar y detener contenedores", "programas", "docker"),
+            ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services"),
+            ("Programas · Multimedia", "Emby, sesiones activas y torrents", "programas", "media"),
+            ("Programas · Bot de Telegram", "Mensajes, notificaciones, lista blanca y actividad", "programas", "bots"),
+            ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates"),
+            ("Sistema · Certificados", "Dispositivos autorizados, renombrar y revocar", "sistema", "devices"),
+            ("Sistema · Consola y Fallos", "Registros filtrables, fallos, IA y terminal VTE 4", "sistema", "console"),
+            ("Sistema · Manual Nativo", "Guía rápida de funciones y arquitectura", "sistema", "manual"),
+            ("Sistema · Preferencias", "Tema GNOME, idioma OTA y dirección de servidor", "sistema", "prefs"),
+            ("Samsung DeX USB", "Proyección de escritorio USB nativa (scrcpy + UHID)", "dex", None),
+        ]
+
+        def _populate():
+            q = entry.get_text().strip().lower()
+            child = lb.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                lb.remove(child)
+                child = nxt
+
+            matches = []
+            for title, sub, nav_id, sub_id in static_entries:
+                if not q or q in title.lower() or q in sub.lower():
+                    matches.append((title, sub, nav_id, sub_id))
+
+            data = self._last_metrics if isinstance(self._last_metrics, dict) else {}
+            if q:
+                for p in (data.get("system_processes") or [])[:40]:
+                    nm = str(p.get("name") or "")
+                    if q in nm.lower() or q in str(p.get("pid") or ""):
+                        matches.append((f"Proceso · {nm}", f"PID {p.get('pid')} · CPU {float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}%", "programas", "processes"))
+                for c in (data.get("docker_activities") or [])[:30]:
+                    nm = str(c.get("name") or "")
+                    if q in nm.lower() or q in str(c.get("image") or "").lower():
+                        matches.append((f"Docker · {nm}", str(c.get("status") or c.get("image") or ""), "programas", "docker"))
+                for s in (data.get("systemd_services") or [])[:40]:
+                    nm = str(s.get("name") or s.get("unit") or "")
+                    if q in nm.lower() or q in str(s.get("description") or "").lower():
+                        matches.append((f"Servicio · {nm}", "Activo" if s.get("active") else "Detenido", "programas", "services"))
+                for d in (data.get("disks") or []):
+                    nm = str(d.get("label") or d.get("mountpoint") or "")
+                    if q in nm.lower() or q in str(d.get("device") or "").lower():
+                        matches.append((f"Disco · {nm}", str(d.get("mountpoint") or d.get("device") or ""), "equipo", "storage"))
+                for w in (data.get("wifi_clients") or [])[:40]:
+                    nm = str(w.get("name") or w.get("hostname") or w.get("ip") or "")
+                    if q in nm.lower() or q in str(w.get("ip") or "").lower() or q in str(w.get("mac") or "").lower():
+                        matches.append((f"LAN · {nm}", f"{w.get('ip') or ''} · {w.get('mac') or ''}", "red", "lan"))
+
+            if not matches:
+                lb.append(Adw.ActionRow(title="Sin resultados para tu búsqueda"))
+                return
+
+            for title, sub, nav_id, sub_id in matches[:30]:
+                row = Adw.ActionRow(title=title, subtitle=sub)
+                btn_go = Gtk.Button(label="Abrir")
+                btn_go.set_valign(Gtk.Align.CENTER)
+                btn_go.connect("clicked", lambda _b, n=nav_id, s=sub_id: (dlg.close(), self.navigate_to(n, s)))
+                row.add_suffix(btn_go)
+                lb.append(row)
+
+        entry.connect("search-changed", lambda _e: _populate())
+        _populate()
+        dlg.present()
+        entry.grab_focus()
 
     def _on_key_pressed(self, _ctrl, keyval, _keycode, state):
         ctrl_mod = bool(state & Gdk.ModifierType.CONTROL_MASK)
@@ -298,6 +438,9 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
                 self.unfullscreen()
             else:
                 self.fullscreen()
+            return True
+        if ctrl_mod and keyval in (Gdk.KEY_k, Gdk.KEY_K) and self._is_authenticated:
+            self._open_global_search()
             return True
         if ctrl_mod and keyval in (Gdk.KEY_r, Gdk.KEY_R):
             self._poll_metrics_once()
@@ -454,7 +597,15 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
                 self._show_gate_state("REVOKED")
                 return False
             if isinstance(data, dict):
+                self._last_metrics = data
                 self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
+                sys_errs = data.get("system_errors") or {}
+                err_cnt = int(sys_errs.get("total_errors") or 0)
+                if err_cnt > 0:
+                    self.btn_alerts.set_label(f"⚠ {err_cnt} alerta" + ("s" if err_cnt != 1 else ""))
+                    self.btn_alerts.set_visible(True)
+                else:
+                    self.btn_alerts.set_visible(False)
                 self.view_overview.update_metrics(data)
                 if self._active_page == "equipo":
                     self.view_equipment.update_metrics(data)

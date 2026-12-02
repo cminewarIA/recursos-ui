@@ -1,6 +1,8 @@
 import type { VersionInfo } from '../types/telemetry';
 
 declare const __APP_VERSION__: string;
+declare const __UBUNTU_VERSION__: string;
+declare const __ANDROID_VERSION__: string;
 
 /**
  * Fuente y llamada única de versión en el cliente React/TypeScript.
@@ -29,6 +31,44 @@ export function getCanonicalVersion(versionInfo?: VersionInfo | null): string {
 
   const fromBuild = typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__).trim().replace(/^[vV]/, '') : '';
   return fromBuild || '0.0.0';
+}
+
+function getBuildNativeVersion(platform: 'ubuntu' | 'android'): string {
+  const raw =
+    platform === 'ubuntu'
+      ? typeof __UBUNTU_VERSION__ !== 'undefined'
+        ? String(__UBUNTU_VERSION__)
+        : ''
+      : typeof __ANDROID_VERSION__ !== 'undefined'
+        ? String(__ANDROID_VERSION__)
+        : '';
+  return raw.trim().replace(/^[vV]/, '');
+}
+
+/**
+ * Resuelve la versión desacoplada de los clientes nativos (Ubuntu/Android),
+ * descartando valores vacíos, `0.0.0` o versiones heredadas del servidor monolítico (>= 10.x)
+ * cuando la rama nativa desacoplada está en major < 10.
+ */
+export function resolveDecoupledNativeVersion(
+  platform: 'ubuntu' | 'android',
+  ...candidates: Array<string | undefined | null>
+): string {
+  const buildVer = getBuildNativeVersion(platform);
+  const buildMajMatch = buildVer.match(/^(\d+)/);
+  const buildMaj = buildMajMatch ? Number.parseInt(buildMajMatch[1], 10) : 0;
+  const rejectLegacyServerMaj = buildMaj > 0 && buildMaj < 10;
+
+  for (const raw of [...candidates, buildVer]) {
+    const cleaned = String(raw || '').trim().replace(/^[vV]/, '');
+    if (!cleaned || cleaned === '0.0.0') continue;
+    const majMatch = cleaned.match(/^(\d+)/);
+    if (!majMatch) continue;
+    const maj = Number.parseInt(majMatch[1], 10);
+    if (rejectLegacyServerMaj && maj >= 10) continue;
+    return cleaned;
+  }
+  return buildVer || '0.0.0';
 }
 
 export function getCanonicalDisplayVersion(versionInfo?: VersionInfo | null): string {

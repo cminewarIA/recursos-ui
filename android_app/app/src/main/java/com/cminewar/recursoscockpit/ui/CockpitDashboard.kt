@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cminewar.recursoscockpit.BuildConfig
@@ -57,6 +58,14 @@ private fun detectTelevisionMode(context: Context): Boolean {
 }
 
 private data class NativeNavItem(val label: String, val icon: ImageVector)
+
+private data class GlobalSearchHit(
+    val title: String,
+    val subtitle: String,
+    val category: String,
+    val targetTab: Int,
+    val targetSubTab: String? = null
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,11 +101,20 @@ fun CockpitDashboard(
     val config = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val dictRev = I18nDictionary.catalogRevision
 
     val isTvDevice = remember(context) { detectTelevisionMode(context) }
     val useRail = isTvDevice || config.screenWidthDp >= 720
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var equipmentSubTab by remember { mutableStateOf("cpu") }
+    var networkSubTab by remember { mutableStateOf("traffic") }
+    var programsSubTab by remember { mutableStateOf("processes") }
+    var systemSubTab by remember { mutableStateOf("updates") }
+
+    var showGlobalSearch by remember { mutableStateOf(false) }
+    var globalSearchQuery by remember { mutableStateOf("") }
+
     var manualHostInput by remember { mutableStateOf(securePreferences.savedHost) }
     var masterPasswordInput by remember(masterPasswordPromptUrl) { mutableStateOf("") }
     var masterPasswordVisible by remember(masterPasswordPromptUrl) { mutableStateOf(false) }
@@ -104,9 +122,12 @@ fun CockpitDashboard(
     val availableApkVer = if (githubAndroidRelease?.updateAvailable == true) githubAndroidRelease.latestVersion else ""
     var updateBannerDismissed by remember(availableApkVer) { mutableStateOf(false) }
 
-    // Series en vivo para gráficas nativas Canvas
+    // Series en vivo para gráficas nativas Canvas (usando las claves reales de server.py)
     val cpuHistory = remember { mutableStateListOf<Float>() }
     val ramHistory = remember { mutableStateListOf<Float>() }
+    val gpuHistory = remember { mutableStateListOf<Float>() }
+    val diskReadHistory = remember { mutableStateListOf<Float>() }
+    val diskWriteHistory = remember { mutableStateListOf<Float>() }
     val wanRxHistory = remember { mutableStateListOf<Float>() }
     val wanTxHistory = remember { mutableStateListOf<Float>() }
     val lanRxHistory = remember { mutableStateListOf<Float>() }
@@ -116,32 +137,71 @@ fun CockpitDashboard(
         val m = rawMetrics ?: return@LaunchedEffect
         val cpuPct = m.optJSONObject("cpu")?.optDouble("usage_percent", 0.0)?.toFloat() ?: 0f
         val ramPct = m.optJSONObject("ram")?.optDouble("percent", 0.0)?.toFloat() ?: 0f
-        val net = m.optJSONObject("network")
-        val wanRx = net?.optDouble("wan_rx_bps", net.optDouble("rx_bps", 0.0))?.toFloat() ?: 0f
-        val wanTx = net?.optDouble("wan_tx_bps", net.optDouble("tx_bps", 0.0))?.toFloat() ?: 0f
-        val lanRx = net?.optDouble("lan_rx_bps", 0.0)?.toFloat() ?: 0f
-        val lanTx = net?.optDouble("lan_tx_bps", 0.0)?.toFloat() ?: 0f
+        val gpuObj = m.optJSONObject("gpu")
+        val gpuAvail = gpuObj?.optBoolean("available", false) == true || gpuObj?.optBoolean("active", false) == true
+        val gpuPct = if (gpuAvail) {
+            (gpuObj?.optDouble("gpu_util_percent", gpuObj.optDouble("usage_percent", 0.0)) ?: 0.0).toFloat()
+        } else 0f
+
+        var diskR = 0.0
+        var diskW = 0.0
+        val disksArr = m.optJSONArray("disks")
+        if (disksArr != null) {
+            for (i in 0 until disksArr.length()) {
+                val d = disksArr.optJSONObject(i) ?: continue
+                diskR += d.optDouble("read_bytes_sec", 0.0)
+                diskW += d.optDouble("write_bytes_sec", 0.0)
+            }
+        }
+
+        // Clave real en server.py es "net" (fallback "network" por compatibilidad)
+        val net = m.optJSONObject("net") ?: m.optJSONObject("network")
+        val wanRx = net?.optDouble(
+            "wan_rx_bytes_sec",
+            net.optDouble("rx_bytes_sec", net.optDouble("wan_rx_bps", 0.0))
+        )?.toFloat() ?: 0f
+        val wanTx = net?.optDouble(
+            "wan_tx_bytes_sec",
+            net.optDouble("tx_bytes_sec", net.optDouble("wan_tx_bps", 0.0))
+        )?.toFloat() ?: 0f
+        val lanRx = net?.optDouble("lan_rx_bytes_sec", net.optDouble("lan_rx_bps", 0.0))?.toFloat() ?: 0f
+        val lanTx = net?.optDouble("lan_tx_bytes_sec", net.optDouble("lan_tx_bps", 0.0))?.toFloat() ?: 0f
 
         fun push(list: MutableList<Float>, v: Float) {
-            list.add(v)
+            list.add(if (v.isNaN() || v.isInfinite()) 0f else v)
             if (list.size > 48) list.removeAt(0)
         }
         push(cpuHistory, cpuPct)
         push(ramHistory, ramPct)
+        push(gpuHistory, gpuPct)
+        push(diskReadHistory, diskR.toFloat())
+        push(diskWriteHistory, diskW.toFloat())
         push(wanRxHistory, wanRx)
         push(wanTxHistory, wanTx)
         push(lanRxHistory, lanRx)
         push(lanTxHistory, lanTx)
     }
 
-    val navItems = remember {
+    val navItems = remember(dictRev) {
         listOf(
-            NativeNavItem("Inicio", Icons.Default.Dashboard),
-            NativeNavItem("Equipo", Icons.Default.Memory),
-            NativeNavItem("Red", Icons.Default.Hub),
-            NativeNavItem("Programas", Icons.Default.Apps),
-            NativeNavItem("Sistema", Icons.Default.Settings)
+            NativeNavItem(I18nDictionary.t(context, "nav.overview", "Inicio"), Icons.Default.Dashboard),
+            NativeNavItem(I18nDictionary.t(context, "nav.equipment", "Equipo"), Icons.Default.Memory),
+            NativeNavItem(I18nDictionary.t(context, "nav.network", "Red"), Icons.Default.Hub),
+            NativeNavItem(I18nDictionary.t(context, "nav.programs", "Programas"), Icons.Default.Apps),
+            NativeNavItem(I18nDictionary.t(context, "nav.more", "Sistema"), Icons.Default.Settings)
         )
+    }
+
+    val navigateToSection: (Int, String?) -> Unit = { tab, sub ->
+        selectedTab = tab.coerceIn(0, 4)
+        if (!sub.isNullOrBlank()) {
+            when (selectedTab) {
+                1 -> equipmentSubTab = sub
+                2 -> networkSubTab = sub
+                3 -> programsSubTab = sub
+                4 -> systemSubTab = sub
+            }
+        }
     }
 
     val isCertifiedConnected =
@@ -152,6 +212,101 @@ fun CockpitDashboard(
 
     val showToast: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    val systemErrorCount = rawMetrics?.optJSONObject("system_errors")?.optInt("total_errors", 0) ?: 0
+
+    // Resultados de búsqueda global nativa
+    val globalSearchResults = remember(globalSearchQuery, rawMetrics, showGlobalSearch) {
+        if (!showGlobalSearch) return@remember emptyList<GlobalSearchHit>()
+        val q = globalSearchQuery.trim().lowercase()
+        val hits = mutableListOf<GlobalSearchHit>()
+
+        // Vistas rápidas siempre accesibles
+        val quickViews = listOf(
+            GlobalSearchHit("CPU y Sensores Térmicos", "Equipo · Núcleos, frecuencia y temperatura", "Vista", 1, "cpu"),
+            GlobalSearchHit("Memoria RAM y Swap/ZRAM", "Equipo · Uso físico, caché y swap", "Vista", 1, "ram"),
+            GlobalSearchHit("GPU y VRAM", "Equipo · Uso, relojes, potencia y procesos", "Vista", 1, "gpu"),
+            GlobalSearchHit("Almacenamiento y Discos", "Equipo · Particiones, espacio libre y E/S", "Vista", 1, "storage"),
+            GlobalSearchHit("Tráfico WAN/LAN y Ping", "Red · Interfaces, velocidad y latencia", "Vista", 2, "traffic"),
+            GlobalSearchHit("Test de Velocidad (Speedtest)", "Red · WAN, Red Local e historial SQLite", "Vista", 2, "speed"),
+            GlobalSearchHit("Mapa GeoIP y Conexiones", "Red · Mapa interactivo, IA y filtros", "Vista", 2, "geo"),
+            GlobalSearchHit("Seguridad Fail2ban", "Red · Bloqueos activos e historial", "Vista", 2, "security"),
+            GlobalSearchHit("DNS, DuckDNS y Pi-hole", "Red · Dominios, clientes y logs", "Vista", 2, "dns"),
+            GlobalSearchHit("Dispositivos LAN, WoL y Router", "Red · Wake-on-LAN, apagado y SSH router", "Vista", 2, "lan"),
+            GlobalSearchHit("Procesos del Sistema", "Programas · Consumo CPU y RAM", "Vista", 3, "processes"),
+            GlobalSearchHit("Contenedores Docker", "Programas · Iniciar, reiniciar y detener", "Vista", 3, "docker"),
+            GlobalSearchHit("Servicios Systemd", "Programas · Control de unidades", "Vista", 3, "services"),
+            GlobalSearchHit("Multimedia (Emby y Torrents)", "Programas · Streams y descargas", "Vista", 3, "media"),
+            GlobalSearchHit("Bot de Telegram", "Programas · Mensajes, avisos y lista blanca", "Vista", 3, "telegram"),
+            GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
+            GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),
+            GlobalSearchHit("Consola en Vivo y Fallos IA", "Sistema · Logs 24h y diagnóstico IA", "Vista", 4, "console"),
+            GlobalSearchHit("Manual y Ajustes", "Sistema · Tema, idioma OTA y servidor", "Vista", 4, "prefs")
+        )
+        quickViews.filter {
+            q.isEmpty() || it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
+        }.take(if (q.isEmpty()) 8 else 6).forEach { hits.add(it) }
+
+        if (q.isNotEmpty() && rawMetrics != null) {
+            val procs = rawMetrics.optJSONArray("system_processes")
+            if (procs != null) {
+                for (i in 0 until procs.length()) {
+                    val p = procs.optJSONObject(i) ?: continue
+                    val name = p.optString("name", "")
+                    val pid = p.optString("pid", "")
+                    if (name.lowercase().contains(q) || pid.contains(q)) {
+                        hits.add(GlobalSearchHit(name, "PID $pid · ${String.format("%.1f%% CPU", p.optDouble("cpu_norm_percent", p.optDouble("cpu_percent", 0.0)))}", "Proceso", 3, "processes"))
+                        if (hits.size >= 24) break
+                    }
+                }
+            }
+            val dockers = rawMetrics.optJSONArray("docker_activities")
+            if (dockers != null) {
+                for (i in 0 until dockers.length()) {
+                    val c = dockers.optJSONObject(i) ?: continue
+                    val name = c.optString("name", "")
+                    val img = c.optString("image", "")
+                    if (name.lowercase().contains(q) || img.lowercase().contains(q)) {
+                        hits.add(GlobalSearchHit(name, img, "Docker", 3, "docker"))
+                    }
+                }
+            }
+            val svcs = rawMetrics.optJSONArray("systemd_services")
+            if (svcs != null) {
+                for (i in 0 until svcs.length()) {
+                    val s = svcs.optJSONObject(i) ?: continue
+                    val name = s.optString("name", s.optString("unit", ""))
+                    if (name.lowercase().contains(q)) {
+                        hits.add(GlobalSearchHit(name, s.optString("unit", ""), "Servicio", 3, "services"))
+                    }
+                }
+            }
+            val disks = rawMetrics.optJSONArray("disks")
+            if (disks != null) {
+                for (i in 0 until disks.length()) {
+                    val d = disks.optJSONObject(i) ?: continue
+                    val lbl = d.optString("label", d.optString("mountpoint", ""))
+                    val dev = d.optString("device", "")
+                    if (lbl.lowercase().contains(q) || dev.lowercase().contains(q)) {
+                        hits.add(GlobalSearchHit(lbl, "$dev · ${String.format("%.0f%%", d.optDouble("percent", 0.0))}", "Disco", 1, "storage"))
+                    }
+                }
+            }
+            val wifiClients = rawMetrics.optJSONArray("wifi_clients")
+            if (wifiClients != null) {
+                for (i in 0 until wifiClients.length()) {
+                    val w = wifiClients.optJSONObject(i) ?: continue
+                    val name = w.optString("name", w.optString("hostname", ""))
+                    val ip = w.optString("ip", "")
+                    val mac = w.optString("mac", "")
+                    if (name.lowercase().contains(q) || ip.lowercase().contains(q) || mac.lowercase().contains(q)) {
+                        hits.add(GlobalSearchHit(name.ifBlank { ip }, "$ip · $mac", "LAN", 2, "lan"))
+                    }
+                }
+            }
+        }
+        hits.take(25)
     }
 
     Box(
@@ -172,7 +327,9 @@ fun CockpitDashboard(
                             ) {
                                 Text(
                                     text = navItems[selectedTab].label,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 AssistChip(
                                     onClick = onRescanLocalServers,
@@ -187,6 +344,33 @@ fun CockpitDashboard(
                             }
                         },
                         actions = {
+                            if (systemErrorCount > 0) {
+                                AssistChip(
+                                    onClick = { navigateToSection(4, "console") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            "$systemErrorCount",
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                )
+                            }
+                            IconButton(onClick = {
+                                globalSearchQuery = ""
+                                showGlobalSearch = true
+                            }) {
+                                Icon(Icons.Default.Search, contentDescription = "Buscar")
+                            }
                             IconButton(onClick = onRefresh) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
                             }
@@ -201,7 +385,7 @@ fun CockpitDashboard(
                                     selected = selectedTab == idx,
                                     onClick = { selectedTab = idx },
                                     icon = { Icon(item.icon, contentDescription = item.label) },
-                                    label = { Text(item.label, maxLines = 1) }
+                                    label = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 )
                             }
                         }
@@ -280,20 +464,27 @@ fun CockpitDashboard(
                                 connectionMode = connectionMode,
                                 activeUrl = activeUrl,
                                 isDark = isDarkTheme,
-                                onNavigateTab = { selectedTab = it }
+                                onNavigateSection = navigateToSection
                             )
                             1 -> NativeEquipmentTab(
                                 apiService = apiService,
                                 activeUrl = activeUrl,
                                 rawMetrics = rawMetrics,
+                                selectedSubTab = equipmentSubTab,
+                                onSelectSubTab = { equipmentSubTab = it },
                                 cpuHistory = cpuHistory,
                                 ramHistory = ramHistory,
+                                gpuHistory = gpuHistory,
+                                diskReadHistory = diskReadHistory,
+                                diskWriteHistory = diskWriteHistory,
                                 isDark = isDarkTheme
                             )
                             2 -> NativeNetworkTab(
                                 apiService = apiService,
                                 activeUrl = activeUrl,
                                 rawMetrics = rawMetrics,
+                                selectedSubTab = networkSubTab,
+                                onSelectSubTab = { networkSubTab = it },
                                 wanRxHistory = wanRxHistory,
                                 wanTxHistory = wanTxHistory,
                                 lanRxHistory = lanRxHistory,
@@ -305,6 +496,8 @@ fun CockpitDashboard(
                                 apiService = apiService,
                                 activeUrl = activeUrl,
                                 rawMetrics = rawMetrics,
+                                selectedSubTab = programsSubTab,
+                                onSelectSubTab = { programsSubTab = it },
                                 isDark = isDarkTheme,
                                 onToast = showToast
                             )
@@ -312,6 +505,9 @@ fun CockpitDashboard(
                                 apiService = apiService,
                                 securePreferences = securePreferences,
                                 activeUrl = activeUrl,
+                                rawMetrics = rawMetrics,
+                                selectedSubTab = systemSubTab,
+                                onSelectSubTab = { systemSubTab = it },
                                 serverVersion = serverVersion,
                                 githubAndroidRelease = githubAndroidRelease,
                                 apkUpdateProgress = apkUpdateProgress,
@@ -324,6 +520,94 @@ fun CockpitDashboard(
                         }
                     }
                 }
+            }
+
+            // Modal de Búsqueda Global Nativa
+            if (showGlobalSearch) {
+                AlertDialog(
+                    onDismissRequest = { showGlobalSearch = false },
+                    title = { Text("Búsqueda global") },
+                    text = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = globalSearchQuery,
+                                onValueChange = { globalSearchQuery = it },
+                                placeholder = { Text("Buscar vistas, procesos, Docker, servicios, discos, LAN...") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (globalSearchResults.isEmpty()) {
+                                    Text(
+                                        "Sin resultados para \"$globalSearchQuery\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                } else {
+                                    globalSearchResults.forEach { hit ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    showGlobalSearch = false
+                                                    navigateToSection(hit.targetTab, hit.targetSubTab)
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        hit.title,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (hit.subtitle.isNotBlank()) {
+                                                        Text(
+                                                            hit.subtitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    hit.category,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showGlobalSearch = false }) {
+                            Text("Cerrar")
+                        }
+                    }
+                )
             }
         } else {
             // Puerta Zero-Trust nativa Material 3 (descubrimiento, selección o contraseña maestra)
