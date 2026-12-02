@@ -310,4 +310,11 @@ object I18nDictionary {
         }
         return text
     }
+
+    fun getSupportedLocales(context: Context): List<Pair<String, String>> {
+        val cat = ensureLoaded(context)
+        return cat.supportedLocales.map { code ->
+            code to (cat.localeNames[code] ?: code.uppercase(Locale.ROOT))
+        }
+    }
 }

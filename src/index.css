@@ -1182,3 +1182,195 @@ html[data-cockpit-theme-id="gta-vi"] .cockpit-dock {
   }
 }
 
+/* ============================================================================
+ * GOOGLE MATERIAL DESIGN 3 (MATERIAL YOU) — Fidelidad Estricta a M3 Spec
+ * Jerarquía tonal opaca (sin blur), elevación M3, indicador píldora Secondary
+ * Container, botones pill Filled/Tonal, chips 8dp y tipografía Roboto.
+ * ============================================================================ */
+html[data-cockpit-theme-id="material-you"] body {
+  font-family: 'Roboto', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-cockpit-theme-id="material-you"] h1,
+html[data-cockpit-theme-id="material-you"] h2,
+html[data-cockpit-theme-id="material-you"] h3,
+html[data-cockpit-theme-id="material-you"] .font-display {
+  font-family: 'Plus Jakarta Sans', 'Roboto', system-ui, sans-serif;
+  letter-spacing: -0.012em;
+  text-transform: none;
+}
+
+/* Superficies tonales M3 opacas (cero glassmorphism/blur) */
+html[data-cockpit-theme-id="material-you"] .cockpit-bento,
+html[data-cockpit-theme-id="material-you"] .cockpit-hero,
+html[data-cockpit-theme-id="material-you"] .cockpit-topbar,
+html[data-cockpit-theme-id="material-you"] .cockpit-dock,
+html[data-cockpit-theme-id="material-you"] .cockpit-subtile,
+html[data-cockpit-theme-id="material-you"] .cockpit-segmented {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Tarjetas M3 (Outlined / Elevated Tonal Card — 24px corner radius) */
+html[data-cockpit-theme-id="material-you"] .cockpit-bento {
+  border-radius: 24px;
+  background: var(--surface-bento);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--ui-shadow);
+  transition: box-shadow 200ms cubic-bezier(0.2, 0, 0, 1), border-color 200ms cubic-bezier(0.2, 0, 0, 1), background-color 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+html[data-cockpit-theme-id="material-you"] .cockpit-bento:hover {
+  box-shadow: var(--ui-shadow-strong);
+}
+
+/* Hero M3 (Extra-Large Tonal Surface Container Low — 28px) */
+html[data-cockpit-theme-id="material-you"] .cockpit-hero {
+  border-radius: 28px;
+  background: var(--surface-hero-bg);
+  background-image: linear-gradient(135deg, var(--surface-hero-grad-a) 0%, var(--surface-hero-grad-b) 100%);
+  border: 1px solid var(--border-hairline);
+  box-shadow: none;
+}
+
+/* Subtiles internos M3 (Surface Container Low — 16px) */
+html[data-cockpit-theme-id="material-you"] .cockpit-subtile {
+  border-radius: 16px;
+  background: var(--surface-subtile);
+  border: 1px solid transparent;
+}
+
+/* Top App Bar M3 plana y limpia */
+html[data-cockpit-theme-id="material-you"] .cockpit-topbar {
+  border-radius: 0 0 20px 20px;
+  background: var(--surface-topbar);
+  border-bottom: 1px solid var(--border-hairline);
+  box-shadow: none;
+}
+
+/* Navigation Drawer / Rail (escritorio) y Navigation Bar (móvil) con indicador píldora M3 */
+html[data-cockpit-theme-id="material-you"] .cockpit-dock {
+  background: var(--surface-dock);
+  border: 1px solid var(--border-hairline);
+  border-radius: 28px;
+  box-shadow: var(--ui-shadow);
+}
+
+/* Indicador activo M3: Secondary Container Pill (#C2E7FF / #004A77) con tinta On-Secondary Container */
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-tab-active,
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-dock .cockpit-tab-active {
+  background: #c2e7ff !important;
+  border-color: transparent !important;
+  color: #001d35 !important;
+  border-radius: 9999px !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-tab-active,
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-dock .cockpit-tab-active {
+  background: #004a77 !important;
+  border-color: transparent !important;
+  color: #c2e7ff !important;
+  border-radius: 9999px !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+}
+
+/* Botón Filled Primary M3 (Full Pill, Google Blue #0B57D0 / #A8C7FA) */
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-accent {
+  background: #0b57d0 !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  border-radius: 9999px !important;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  box-shadow: none !important;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-accent:hover:not(:disabled) {
+  background: #0842a0 !important;
+  filter: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 1px 3px 1px rgba(0, 0, 0, 0.14) !important;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-accent {
+  background: #a8c7fa !important;
+  border-color: transparent !important;
+  color: #062e6f !important;
+  border-radius: 9999px !important;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: none !important;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-accent:hover:not(:disabled) {
+  background: #d3e3fd !important;
+  filter: none;
+}
+
+/* Chips y badges M3 (Primary Container tonal, 8px / full-pill) */
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-tag-lime,
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-pill-lime {
+  background: #d3e3fd !important;
+  border-color: transparent !important;
+  color: #041e49 !important;
+  border-radius: 8px;
+  font-weight: 500;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-tag-lime,
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-pill-lime {
+  background: #0842a0 !important;
+  border-color: transparent !important;
+  color: #d3e3fd !important;
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-pill-cyan {
+  background: #e8f0fe !important;
+  border-color: #c2e7ff !important;
+  color: #0b57d0 !important;
+  border-radius: 8px;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-pill-cyan {
+  background: #004a77 !important;
+  border-color: transparent !important;
+  color: #c2e7ff !important;
+  border-radius: 8px;
+}
+
+/* Icon button tonal M3 */
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-alethia-icon {
+  background-color: #d3e3fd !important;
+  color: #041e49 !important;
+  border-radius: 9999px;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-alethia-icon {
+  background-color: #0842a0 !important;
+  color: #d3e3fd !important;
+  border-radius: 9999px;
+}
+
+/* Segmented Button M3 (Full pill container con contorno Outline) */
+html[data-cockpit-theme-id="material-you"] .cockpit-segmented {
+  border-radius: 9999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-bento);
+  padding: 3px;
+}
+
+/* Barras de progreso lineales M3 (4px track con esquinas redondeadas) */
+html[data-cockpit-theme-id="material-you"] .cockpit-progress-track {
+  border-radius: 9999px;
+  background: var(--hud-accent-3);
+}
+html[data-cockpit-theme-id="material-you"] .cockpit-progress-fill {
+  border-radius: 9999px;
+}
+
+/* Foco accesible estilo Google Material 3 */
+html[data-cockpit-theme-id="material-you"] :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+

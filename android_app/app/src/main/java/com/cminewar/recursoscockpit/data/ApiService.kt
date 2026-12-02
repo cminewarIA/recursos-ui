@@ -454,27 +454,9 @@ class ApiService(
         return false
     }
 
-    fun buildWebViewAuthHeaders(): Map<String, String> {
-        val headers = mutableMapOf(
-            "X-Recursos-Client" to "android_native",
-            "Cache-Control" to "no-cache",
-            "Pragma" to "no-cache"
-        )
-        val telemetryB64 = getEncodedTelemetryHeader()
-        if (telemetryB64.isNotEmpty()) {
-            headers["X-Device-Telemetry"] = telemetryB64
-        }
-        val token = securePreferences.deviceToken.trim()
-        if (token.isNotEmpty()) {
-            headers["X-Device-Token"] = token
-            headers["Authorization"] = "Bearer $token"
-        }
-        return headers
-    }
-
     private fun applyAuthAndTelemetryHeaders(reqBuilder: Request.Builder, includeTelemetry: Boolean = true) {
         val tvFlag = if (isTelevisionDevice()) "; AndroidTV" else ""
-        reqBuilder.header("User-Agent", "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; NativeHTML; FullAccess)")
+        reqBuilder.header("User-Agent", "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; ComposeNative; FullAccess)")
         reqBuilder.header("X-Recursos-Client", "android_native")
         if (includeTelemetry) {
             val telemetryB64 = getEncodedTelemetryHeader()
@@ -666,6 +648,99 @@ class ApiService(
             Log.e("RecursosCockpit", "Error consultando /api/metrics en $baseUrl: ${e.message}")
             Pair(null, false)
         }
+    }
+
+    suspend fun apiGetJson(
+        baseUrl: String,
+        path: String,
+        timeoutMs: Long = 6000L
+    ): Pair<org.json.JSONObject?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return@withContext Pair(null, 0)
+        val normPath = if (path.startsWith("/")) path else "/$path"
+        try {
+            val reqBuilder = Request.Builder().url("$cleanBase$normPath")
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val callClient = if (timeoutMs != 4500L) {
+                client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            } else {
+                client
+            }
+            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.code == 403) {
+                    securePreferences.isCertRevoked = true
+                    return@withContext Pair(null, 403)
+                }
+                if (response.isSuccessful) {
+                    val obj = try {
+                        org.json.JSONObject(body.ifBlank { "{}" })
+                    } catch (_: Exception) {
+                        org.json.JSONObject()
+                    }
+                    Pair(obj, response.code)
+                } else {
+                    Pair(null, response.code)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "GET $normPath falló: ${e.message}")
+            Pair(null, 0)
+        }
+    }
+
+    suspend fun apiPostJson(
+        baseUrl: String,
+        path: String,
+        payload: Map<String, Any?> = emptyMap(),
+        timeoutMs: Long = 10000L
+    ): Pair<org.json.JSONObject?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return@withContext Pair(null, 0)
+        val normPath = if (path.startsWith("/")) path else "/$path"
+        try {
+            val jsonBody = gson.toJson(payload).toRequestBody("application/json; charset=utf-8".toMediaType())
+            val reqBuilder = Request.Builder().url("$cleanBase$normPath").post(jsonBody)
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val callClient = client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.code == 403) {
+                    securePreferences.isCertRevoked = true
+                    return@withContext Pair(null, 403)
+                }
+                val obj = try {
+                    org.json.JSONObject(body.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                }
+                Pair(obj, response.code)
+            }
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "POST $normPath falló: ${e.message}")
+            Pair(null, 0)
+        }
+    }
+
+    suspend fun fetchRawMetrics(baseUrl: String): Pair<org.json.JSONObject?, Boolean> = withContext(Dispatchers.IO) {
+        val (obj, code) = apiGetJson(baseUrl, "/api/metrics", timeoutMs = 5500L)
+        if (code == 403) return@withContext Pair(null, true)
+        if (obj != null) {
+            val authObj = obj.optJSONObject("auth_status")
+            val tok = authObj?.optString("token", "")?.trim() ?: ""
+            if (tok.isNotEmpty() && tok != securePreferences.deviceToken) {
+                securePreferences.deviceToken = tok
+            }
+            securePreferences.isCertRevoked = false
+            val verObj = obj.optJSONObject("version_info")
+            val sysObj = obj.optJSONObject("system")
+            val pubDom = (verObj?.optString("public_domain", "") ?: "").ifBlank {
+                sysObj?.optString("public_domain", "") ?: ""
+            }
+            learnWanDomain(pubDom)
+            return@withContext Pair(obj, false)
+        }
+        Pair(null, false)
     }
 
     fun getInstalledClientVersion(): String {

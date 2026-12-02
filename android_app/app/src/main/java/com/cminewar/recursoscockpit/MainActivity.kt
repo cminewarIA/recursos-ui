@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
             RecursosCockpitTheme(darkTheme = isDarkTheme) {
                 var connectionMode by remember { mutableStateOf(ConnectionMode.CONNECTING) }
                 var activeUrl by remember { mutableStateOf("") }
+                var rawMetrics by remember { mutableStateOf<org.json.JSONObject?>(null) }
                 var serverVersion by remember { mutableStateOf(securePreferences.lastServerVersion) }
                 var showServerDiscoverer by remember { mutableStateOf(false) }
                 var isDiscoveringServers by remember { mutableStateOf(false) }
@@ -256,9 +257,18 @@ class MainActivity : ComponentActivity() {
                 suspend fun finalizeConnectedEndpoint(endpoint: ResolvedEndpoint) {
                     if (endpoint.mode == ConnectionMode.CONNECTED_LAN || endpoint.mode == ConnectionMode.CONNECTED_WAN) {
                         apiService.registerDeviceWithServer(endpoint.url)
-                        val (metricsData, isRevoked) = apiService.fetchMetrics(endpoint.url)
-                        val vInfo = metricsData?.versionInfo
-                        updateDetectedServerVersion(vInfo?.currentVersion ?: vInfo?.localVersion ?: vInfo?.version)
+                        val (metricsObj, isRevoked) = apiService.fetchRawMetrics(endpoint.url)
+                        if (metricsObj != null) {
+                            rawMetrics = metricsObj
+                            val vObj = metricsObj.optJSONObject("version_info")
+                            updateDetectedServerVersion(
+                                vObj?.optString("current_version", "")?.ifBlank {
+                                    vObj.optString("local_version", "")
+                                }?.ifBlank {
+                                    vObj.optString("version", "")
+                                }
+                            )
+                        }
                         activeUrl = endpoint.url
                         discovererError = ""
                         if (isRevoked || securePreferences.isCertRevoked) {
@@ -593,20 +603,24 @@ class MainActivity : ComponentActivity() {
                     }
 
                     while (isActive) {
-                        delay(5000)
+                        delay(3000)
                         if (showServerDiscoverer || connectionMode == ConnectionMode.REVOKED) {
                             continue
                         }
                         if (activeUrl.isNotEmpty()) {
-                            val (data, isRevoked) = apiService.fetchMetrics(activeUrl)
+                            val (dataObj, isRevoked) = apiService.fetchRawMetrics(activeUrl)
                             if (isRevoked) {
+                                rawMetrics = null
                                 connectionMode = ConnectionMode.REVOKED
-                            } else if (data == null) {
+                                masterPasswordPromptUrl = activeUrl
+                                showServerDiscoverer = true
+                            } else if (dataObj == null) {
                                 val recovered = discoveryManager.trySavedNodeOnly()
                                 if (recovered != null) {
                                     finalizeConnectedEndpoint(recovered)
                                 } else {
                                     activeUrl = ""
+                                    rawMetrics = null
                                     if (!autoConnectLocalNode()) {
                                         startLocalServerDiscoverer(
                                             requestPermission = false,
@@ -615,17 +629,26 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             } else {
-                                val vInfo = data.versionInfo
-                                updateDetectedServerVersion(vInfo?.currentVersion ?: vInfo?.localVersion ?: vInfo?.version)
+                                rawMetrics = dataObj
+                                val vObj = dataObj.optJSONObject("version_info")
+                                updateDetectedServerVersion(
+                                    vObj?.optString("current_version", "")?.ifBlank {
+                                        vObj.optString("local_version", "")
+                                    }?.ifBlank {
+                                        vObj.optString("version", "")
+                                    }
+                                )
                             }
                         }
                     }
                 }
 
                 CockpitDashboard(
+                    apiService = apiService,
                     securePreferences = securePreferences,
                     connectionMode = connectionMode,
                     activeUrl = activeUrl,
+                    rawMetrics = rawMetrics,
                     scanningMessage = scanningMessage,
                     isDarkTheme = isDarkTheme,
                     serverVersion = serverVersion,
@@ -663,13 +686,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onTriggerApkUpdate = { rel -> handleApkUpdateClick(rel) },
                     onThemeChanged = { nextTheme ->
-                        if (nextTheme == "dark" || nextTheme == "light") {
-                            securePreferences.uiTheme = nextTheme
-                            uiThemePref = nextTheme
+                        if (nextTheme == "dark" || nextTheme == "light" || nextTheme == "system") {
+                            val persisted = if (nextTheme == "system") "" else nextTheme
+                            securePreferences.uiTheme = persisted
+                            uiThemePref = persisted
                         }
                     },
-                    deviceTelemetryProvider = { apiService.getDeviceTelemetryJson() },
-                    webViewHeadersProvider = { apiService.buildWebViewAuthHeaders() },
                     onRefresh = { triggerDiscoveryAndRefresh(requestPermission = true) }
                 )
             }

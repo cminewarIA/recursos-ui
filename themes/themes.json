@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "pack_version": "2.0.0",
+  "pack_version": "2.1.0",
   "pack_file": "themes-pack.rcpack.gz",
-  "pack_sha256": "1eaf5889f31e218a87bc4da891e2123920623300593d1edf4365c619e6c751ee",
+  "pack_sha256": "f1f32e60122a2652361ca334a37759166213abba79c0d590981993b2cd06fef1",
   "default_theme": "alethia-matrix",
   "themes": [
     {
@@ -38,6 +38,41 @@
       ],
       "has_animation": true,
       "file": "alethia-matrix.json"
+    },
+    {
+      "id": "material-you",
+      "version": "1.0.0",
+      "colorModePolicy": "dual",
+      "layout": {
+        "navPosition": "left-sidebar",
+        "surfaceShape": "rounded",
+        "headerStyle": "minimal"
+      },
+      "name": {
+        "es": "Material Design 3 · Google UI",
+        "en": "Material Design 3 · Google UI",
+        "fr": "Material Design 3 · Google UI",
+        "de": "Material Design 3 · Google UI",
+        "it": "Material Design 3 · Google UI",
+        "pt": "Material Design 3 · Google UI"
+      },
+      "description": {
+        "es": "Fidelidad estricta a Google Material Design 3 (Material You): jerarquía de superficies tonales sin vidrio difuso, azul Google #0B57D0/#A8C7FA, indicadores píldora en navegación lateral, tipografía Roboto y elevación limpia en claro y oscuro.",
+        "en": "Strict Google Material Design 3 (Material You) fidelity: opaque tonal surface hierarchy without glass blur, Google Blue #0B57D0/#A8C7FA, full-pill active navigation rail indicators, Roboto typography, and authentic M3 elevation in light and dark modes.",
+        "fr": "Fidélité stricte à Google Material Design 3 (Material You) : surfaces tonales opaques, bleu Google #0B57D0/#A8C7FA, indicateurs pilules dans la barre latérale et typographie Roboto.",
+        "de": "Strikte Google Material Design 3 (Material You) Umsetzung: tonale Oberflächen ohne Glasunschärfe, Google-Blau #0B57D0/#A8C7FA, Pillen-Navigationsindikatoren und Roboto-Typografie.",
+        "it": "Fedeltà rigorosa a Google Material Design 3 (Material You): superfici tonali opache, blu Google #0B57D0/#A8C7FA, indicatori a pillola nella barra laterale e tipografia Roboto.",
+        "pt": "Fidelidade rigorosa ao Google Material Design 3 (Material You): superfícies tonais opacas, azul Google #0B57D0/#A8C7FA, indicadores pílula no menu lateral e tipografia Roboto."
+      },
+      "tags": [
+        "material",
+        "material3",
+        "google",
+        "dual",
+        "left-sidebar"
+      ],
+      "has_animation": false,
+      "file": "material-you.json"
     },
     {
       "id": "navidad-escarcha",

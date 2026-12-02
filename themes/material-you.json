@@ -1,0 +1,142 @@
+{
+  "schema_version": 2,
+  "id": "material-you",
+  "version": "1.0.0",
+  "author": "Recursos Cockpit",
+  "colorModePolicy": "dual",
+  "name": {
+    "es": "Material Design 3 · Google UI",
+    "en": "Material Design 3 · Google UI",
+    "fr": "Material Design 3 · Google UI",
+    "de": "Material Design 3 · Google UI",
+    "it": "Material Design 3 · Google UI",
+    "pt": "Material Design 3 · Google UI"
+  },
+  "description": {
+    "es": "Fidelidad estricta a Google Material Design 3 (Material You): jerarquía de superficies tonales sin vidrio difuso, azul Google #0B57D0/#A8C7FA, indicadores píldora en navegación lateral, tipografía Roboto y elevación limpia en claro y oscuro.",
+    "en": "Strict Google Material Design 3 (Material You) fidelity: opaque tonal surface hierarchy without glass blur, Google Blue #0B57D0/#A8C7FA, full-pill active navigation rail indicators, Roboto typography, and authentic M3 elevation in light and dark modes.",
+    "fr": "Fidélité stricte à Google Material Design 3 (Material You) : surfaces tonales opaques, bleu Google #0B57D0/#A8C7FA, indicateurs pilules dans la barre latérale et typographie Roboto.",
+    "de": "Strikte Google Material Design 3 (Material You) Umsetzung: tonale Oberflächen ohne Glasunschärfe, Google-Blau #0B57D0/#A8C7FA, Pillen-Navigationsindikatoren und Roboto-Typografie.",
+    "it": "Fedeltà rigorosa a Google Material Design 3 (Material You): superfici tonali opache, blu Google #0B57D0/#A8C7FA, indicatori a pillola nella barra laterale e tipografia Roboto.",
+    "pt": "Fidelidade rigorosa ao Google Material Design 3 (Material You): superfícies tonais opacas, azul Google #0B57D0/#A8C7FA, indicadores pílula no menu lateral e tipografia Roboto."
+  },
+  "tags": [
+    "material",
+    "material3",
+    "google",
+    "dual",
+    "left-sidebar"
+  ],
+  "layout": {
+    "navPosition": "left-sidebar",
+    "surfaceShape": "rounded",
+    "headerStyle": "minimal"
+  },
+  "typography": {
+    "displayFont": "'Plus Jakarta Sans', 'Roboto', system-ui, sans-serif",
+    "bodyFont": "'Roboto', system-ui, -apple-system, sans-serif",
+    "monoFont": "'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    "googleFontsFamily": "Roboto:wght@400;500;700&family=Plus+Jakarta+Sans:wght@500;600;700&family=Roboto+Mono:wght@400;500;600"
+  },
+  "backdrop": {
+    "assetId": "",
+    "scrimLight": "rgba(247, 249, 252, 0.0)",
+    "scrimDark": "rgba(17, 19, 24, 0.0)",
+    "blurPx": 0
+  },
+  "chartPalette": {
+    "light": {
+      "primary": "#0b57d0",
+      "secondary": "#00639b",
+      "tertiary": "#146c2e",
+      "quaternary": "#b06000",
+      "grid": "rgba(68, 71, 70, 0.14)",
+      "averageLine": "rgba(11, 87, 208, 0.42)",
+      "glow": false,
+      "lineStyle": "smooth"
+    },
+    "dark": {
+      "primary": "#a8c7fa",
+      "secondary": "#7fcfff",
+      "tertiary": "#6dd58c",
+      "quaternary": "#f9ab00",
+      "grid": "rgba(196, 199, 197, 0.14)",
+      "averageLine": "rgba(168, 199, 250, 0.48)",
+      "glow": false,
+      "lineStyle": "smooth"
+    }
+  },
+  "backgroundEffect": {
+    "type": "none"
+  },
+  "tokens": {
+    "light": {
+      "--bg-canvas": "#f7f9fc",
+      "--bg-surface": "#ffffff",
+      "--bg-surface-solid": "#ffffff",
+      "--bg-subtle": "#eef2f9",
+      "--bg-hover": "#e1e7f2",
+      "--surface-topbar": "#f3f6fc",
+      "--surface-bento": "#ffffff",
+      "--surface-subtile": "#f3f6fc",
+      "--surface-segmented": "#eef2f9",
+      "--surface-dock": "#f3f6fc",
+      "--surface-hero-bg": "#f3f6fc",
+      "--surface-hero-grad-a": "rgba(11, 87, 208, 0.06)",
+      "--surface-hero-grad-b": "rgba(194, 231, 255, 0.18)",
+      "--surface-hero-dot": "rgba(11, 87, 208, 0.0)",
+      "--surface-blur": "0px",
+      "--border-hairline": "#d3d7de",
+      "--border-strong": "#747775",
+      "--text-primary": "#1f1f1f",
+      "--text-secondary": "#444746",
+      "--text-muted": "#5f6368",
+      "--accent": "#0b57d0",
+      "--accent-blue": "#0b57d0",
+      "--accent-sky": "#00639b",
+      "--ok": "#146c2e",
+      "--warn": "#b06000",
+      "--danger": "#b3261e",
+      "--violet": "#6750a4",
+      "--hud-accent-2": "#c2e7ff",
+      "--hud-accent-3": "#d3e3fd",
+      "--panel-radius": "24px",
+      "--ui-shadow": "0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px 1px rgba(0, 0, 0, 0.05)",
+      "--ui-shadow-strong": "0 2px 6px 2px rgba(0, 0, 0, 0.09), 0 1px 2px rgba(0, 0, 0, 0.12)"
+    },
+    "dark": {
+      "--bg-canvas": "#111318",
+      "--bg-surface": "#1e222a",
+      "--bg-surface-solid": "#1e222a",
+      "--bg-subtle": "#282c36",
+      "--bg-hover": "#323743",
+      "--surface-topbar": "#191c22",
+      "--surface-bento": "#1e222a",
+      "--surface-subtile": "#262a34",
+      "--surface-segmented": "#282c36",
+      "--surface-dock": "#191c22",
+      "--surface-hero-bg": "#191c22",
+      "--surface-hero-grad-a": "rgba(168, 199, 250, 0.07)",
+      "--surface-hero-grad-b": "rgba(0, 74, 119, 0.14)",
+      "--surface-hero-dot": "rgba(168, 199, 250, 0.0)",
+      "--surface-blur": "0px",
+      "--border-hairline": "#3c4048",
+      "--border-strong": "#8e918f",
+      "--text-primary": "#e3e3e3",
+      "--text-secondary": "#c4c7c5",
+      "--text-muted": "#9aa0a6",
+      "--accent": "#a8c7fa",
+      "--accent-blue": "#a8c7fa",
+      "--accent-sky": "#7fcfff",
+      "--ok": "#6dd58c",
+      "--warn": "#f9ab00",
+      "--danger": "#f2b8b5",
+      "--violet": "#d0bcff",
+      "--hud-accent-2": "#004a77",
+      "--hud-accent-3": "#0842a0",
+      "--panel-radius": "24px",
+      "--ui-shadow": "0 1px 2px rgba(0, 0, 0, 0.36), 0 1px 3px 1px rgba(0, 0, 0, 0.22)",
+      "--ui-shadow-strong": "0 4px 8px 3px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.42)"
+    }
+  }
+}

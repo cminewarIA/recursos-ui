@@ -45,8 +45,11 @@ sed -i "s/^Version:.*/Version: $VERSION/" "$PKG_DIR/DEBIAN/control"
 sed -i "s/^Replaces:.*/Replaces: $PKG_NAME (<< $VERSION)/" "$PKG_DIR/DEBIAN/control"
 sed -i "s/^Description:.*/Description: Recursos Cockpit (v$VERSION) - Panel Unificado y Control DeX/" "$PKG_DIR/DEBIAN/control"
 
-# 2. Copiar archivos de la aplicación, diccionario CSV, catálogo i18n, motor HTML5 unificado y VERSION
+# 2. Copiar módulos 100% nativos GTK 4 / Libadwaita, diccionario CSV, catálogo i18n y VERSION
 cp "$PROJECT_ROOT/desktop_app/recursos_app.py" "$PKG_DIR/usr/lib/$PKG_NAME/recursos_app.py"
+cp "$PROJECT_ROOT/desktop_app/native_core.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_core.py"
+cp "$PROJECT_ROOT/desktop_app/native_charts.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_charts.py"
+cp "$PROJECT_ROOT/desktop_app/native_views.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_views.py"
 cp "$PROJECT_ROOT/desktop_app/dex_controller.py" "$PKG_DIR/usr/lib/$PKG_NAME/dex_controller.py"
 if [ -f "$PROJECT_ROOT/i18n_catalog.py" ]; then
     cp "$PROJECT_ROOT/i18n_catalog.py" "$PKG_DIR/usr/lib/$PKG_NAME/i18n_catalog.py"

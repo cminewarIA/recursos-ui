@@ -33,7 +33,7 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 THEMES_DIR = os.path.join(BASE_DIR, "themes")
 IMAGES_DIR = os.path.join(BASE_DIR, "src", "assets", "images")
 PACK_FILENAME = "themes-pack.rcpack.gz"
-PACK_VERSION = "2.0.0"
+PACK_VERSION = "2.1.0"
 
 ASSET_GLOBS = {
     "bg-navidad": "theme_bg_navidad_*.jpg",
@@ -1432,6 +1432,14 @@ def main() -> None:
     assets = collect_assets()
     themes = build_theme_definitions()
 
+    # Incluir tema independiente Google Material Design 3 (Material You) justo tras Alethia Matrix
+    m3_path = os.path.join(THEMES_DIR, "material-you.json")
+    if os.path.isfile(m3_path):
+        with open(m3_path, "r", encoding="utf-8") as fp:
+            m3_theme = json.load(fp)
+        themes = [t for t in themes if t.get("id") != "material-you"]
+        themes.insert(1, m3_theme)
+
     body = {
         "schema_version": 2,
         "pack_version": PACK_VERSION,
@@ -1481,7 +1489,11 @@ def main() -> None:
                 "description": t["description"],
                 "tags": t.get("tags", []),
                 "has_animation": (t.get("backgroundEffect") or {}).get("type", "none") != "none",
-                "file": "alethia-matrix.json" if t["id"] == "alethia-matrix" else "",
+                "file": (
+                    "alethia-matrix.json"
+                    if t["id"] == "alethia-matrix"
+                    else ("material-you.json" if t["id"] == "material-you" else "")
+                ),
             }
             for t in themes
         ],

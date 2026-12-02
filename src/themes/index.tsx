@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import bundledAlethiaMatrix from '../../themes/alethia-matrix.json';
+import bundledMaterialYou from '../../themes/material-you.json';
 import { ThemeMode } from '../types/telemetry';
 import { buildApiHeaders, detectNativeEnvironment } from '../utils/api';
 import {
@@ -26,6 +27,16 @@ const BUNDLED_DEFAULT_THEME: ThemeDefinition = sanitizeClientThemeDefinition(
   bundledAlethiaMatrix,
   'local'
 ) as ThemeDefinition;
+
+const BUNDLED_MATERIAL_YOU_THEME: ThemeDefinition = sanitizeClientThemeDefinition(
+  bundledMaterialYou,
+  'local'
+) as ThemeDefinition;
+
+const BUNDLED_CORE_THEMES: ThemeDefinition[] = [
+  BUNDLED_DEFAULT_THEME,
+  BUNDLED_MATERIAL_YOU_THEME,
+];
 
 interface CachedOtaThemesMeta {
   pack_version: string;
@@ -111,6 +122,7 @@ function readCachedThemes(): CachedOtaThemesMeta | null {
 
 const PREFERRED_THEME_ORDER = [
   'alethia-matrix',
+  'material-you',
   'navidad-escarcha',
   'cyberpunk-2077',
   'gta-iii',
@@ -346,7 +358,7 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const cachedInitial = useMemo(() => readCachedThemes(), []);
   const [preferredMode, setPreferredModeState] = useState<ThemeMode>(readInitialMode);
   const [themes, setThemes] = useState<ThemeDefinition[]>(() =>
-    mergeThemeLists([BUNDLED_DEFAULT_THEME], cachedInitial?.themes || [])
+    mergeThemeLists(BUNDLED_CORE_THEMES, cachedInitial?.themes || [])
   );
   const [assets, setAssets] = useState<Record<string, string>>({});
   const [packVersion, setPackVersion] = useState<string>(cachedInitial?.pack_version || '2.0.0');
@@ -410,7 +422,7 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     let mergedLen = cleaned.length;
     setThemes((prev) => {
-      const merged = mergeThemeLists([BUNDLED_DEFAULT_THEME, ...prev.filter((t) => t.source === 'local')], cleaned);
+      const merged = mergeThemeLists([...BUNDLED_CORE_THEMES, ...prev.filter((t) => t.source === 'local')], cleaned);
       mergedLen = merged.length;
       try {
         localStorage.setItem(
