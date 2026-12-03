@@ -1,0 +1,1044 @@
+package com.cminewar.recursoscockpit.ui
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.cminewar.recursoscockpit.data.ApiService
+import com.cminewar.recursoscockpit.i18n.I18nDictionary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.text.Normalizer
+
+internal object VideoFaceBitmapCache {
+    private val map = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+
+    @Synchronized
+    fun get(key: String): ImageBitmap? = map[key]
+
+    @Synchronized
+    fun put(key: String, bmp: ImageBitmap) {
+        if (map.size > 160) {
+            val iter = map.entries.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
+        map[key] = bmp
+    }
+}
+
+private fun vfNormalizeSearch(s: String): String {
+    val nfd = Normalizer.normalize(s, Normalizer.Form.NFD)
+    return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").lowercase().trim()
+}
+
+private fun vfFormatDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalSec = kotlin.math.max(1L, kotlin.math.round(durationMs / 1000.0).toLong())
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) String.format("%d:%02d:%02d", hrs, mins, secs)
+    else String.format("%d:%02d", mins, secs)
+}
+
+@Composable
+internal fun VideoFaceAuthImage(
+    apiService: ApiService,
+    activeUrl: String,
+    path: String,
+    enabled: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Face,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+) {
+    val cacheKey = "$activeUrl|$path"
+    var bmp by remember(cacheKey, enabled) {
+        mutableStateOf(if (enabled && path.isNotBlank()) VideoFaceBitmapCache.get(cacheKey) else null)
+    }
+
+    LaunchedEffect(cacheKey, enabled) {
+        if (!enabled || path.isBlank() || bmp != null) return@LaunchedEffect
+        val raw = apiService.apiGetBytes(activeUrl, path, timeoutMs = 10000L)
+        if (raw != null && raw.isNotEmpty()) {
+            val decoded = withContext(Dispatchers.Default) {
+                try {
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (decoded != null) {
+                VideoFaceBitmapCache.put(cacheKey, decoded)
+                bmp = decoded
+            }
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        val ready = bmp
+        if (ready != null) {
+            Image(
+                bitmap = ready,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            fallback()
+        }
+    }
+}
+
+@Composable
+internal fun ImmichPersonAutocompleteField(
+    value: String,
+    people: List<JSONObject>,
+    placeholder: String,
+    onValueChange: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val normQ = remember(value) { vfNormalizeSearch(value) }
+    val suggestions = remember(normQ, people) {
+        if (normQ.isBlank()) {
+            emptyList()
+        } else {
+            val pref = mutableListOf<JSONObject>()
+            val cont = mutableListOf<JSONObject>()
+            for (p in people) {
+                val nm = p.optString("name", "")
+                val nn = vfNormalizeSearch(nm)
+                if (nn.startsWith(normQ)) pref.add(p)
+                else if (nn.contains(normQ)) cont.add(p)
+            }
+            (pref + cont).take(6)
+        }
+    }
+    val exactMatch = remember(normQ, people) {
+        if (normQ.isBlank()) null
+        else people.firstOrNull { vfNormalizeSearch(it.optString("name", "")) == normQ }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            label = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (value.isNotBlank()) {
+            val hintText = if (exactMatch != null) {
+                "✓ ${I18nDictionary.t(ctx, "apps.videoface.autocomplete_match", "Immich: {name}").replace("{name}", exactMatch.optString("name", ""))}"
+            } else if (suggestions.isNotEmpty()) {
+                suggestions.first().optString("name", "")
+            } else {
+                I18nDictionary.t(ctx, "apps.videoface.autocomplete_no_match", "Sin coincidencia exacta en Immich")
+            }
+            Text(
+                text = hintText,
+                fontSize = 11.sp,
+                color = if (exactMatch != null) Color(0xFF1E6B38) else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (suggestions.isNotEmpty() && exactMatch == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                suggestions.forEach { p ->
+                    val pname = p.optString("name", "")
+                    if (pname.isNotBlank()) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { onValueChange(pname) },
+                            label = { Text(pname, fontSize = 12.sp, maxLines = 1) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VideoFaceGroupInspectorDialog(
+    groupNo: Int,
+    initialGroup: JSONObject?,
+    apiService: ApiService,
+    activeUrl: String,
+    people: List<JSONObject>,
+    assignValue: String,
+    createNew: Boolean,
+    busy: Boolean,
+    onAssignValueChange: (String) -> Unit,
+    onCreateNewChange: (Boolean) -> Unit,
+    onAssign: suspend (String?) -> Boolean,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember(groupNo) { mutableStateOf(true) }
+    var errorMsg by remember(groupNo) { mutableStateOf("") }
+    var detailObj by remember(groupNo) { mutableStateOf<JSONObject?>(null) }
+    var highlightedAid by remember(groupNo) { mutableStateOf<String?>(null) }
+    var playingVideos by remember(groupNo) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(groupNo, activeUrl) {
+        loading = true
+        errorMsg = ""
+        val (res, code) = apiService.apiGetJson(activeUrl, "/api/videoface/group-detail?group_no=$groupNo", timeoutMs = 12000L)
+        if (code == 200 && res != null && res.optBoolean("ok", false)) {
+            detailObj = res
+        } else {
+            errorMsg = res?.optString("error")?.ifBlank { null }
+                ?: I18nDictionary.t(ctx, "apps.videoface.modal_error", "No se pudo cargar el detalle del grupo.")
+        }
+        loading = false
+    }
+
+    val gMeta = detailObj?.optJSONObject("group") ?: initialGroup
+    val clustersArr = detailObj?.optJSONArray("clusters")
+    val videosArr = detailObj?.optJSONArray("videos")
+    val clustersList = remember(detailObj) {
+        buildList {
+            if (clustersArr != null) {
+                for (i in 0 until clustersArr.length()) {
+                    clustersArr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+    }
+    val videosList = remember(detailObj) {
+        buildList {
+            if (videosArr != null) {
+                for (i in 0 until videosArr.length()) {
+                    videosArr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+    }
+    val repClusterId = gMeta?.optInt("rep_cluster_id", initialGroup?.optInt("cluster_id", 0) ?: 0) ?: 0
+    val hasRepCrop = gMeta?.optBoolean("has_crop", initialGroup?.optBoolean("has_crop", false) == true) == true
+    val videosCnt = gMeta?.optInt("videos_count", videosList.size) ?: videosList.size
+    val clustersCnt = gMeta?.optInt("clusters_count", clustersList.size) ?: clustersList.size
+    val obsCnt = gMeta?.optInt("observations", 0) ?: 0
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.92f)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Cabecera
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    VideoFaceAuthImage(
+                        apiService = apiService,
+                        activeUrl = activeUrl,
+                        path = "/api/videoface/crop?cluster_id=$repClusterId",
+                        enabled = hasRepCrop && repClusterId > 0,
+                        contentDescription = "Grupo #$groupNo",
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = I18nDictionary.t(ctx, "apps.videoface.group_label", "Grupo #{n}").replace("{n}", "$groupNo"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = I18nDictionary.t(
+                                ctx,
+                                "apps.videoface.modal_subtitle",
+                                "{videos} vídeos · {clusters} caras agrupadas · {obs} apariciones"
+                            )
+                                .replace("{videos}", "$videosCnt")
+                                .replace("{clusters}", "$clustersCnt")
+                                .replace("{obs}", "$obsCnt"),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = I18nDictionary.t(ctx, "apps.videoface.modal_close", "Cerrar"))
+                    }
+                }
+                HorizontalDivider()
+
+                // Contenido desplazable
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(scrollState)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (loading) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = I18nDictionary.t(ctx, "apps.videoface.modal_loading", "Cargando vídeos y caras agrupadas..."),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    } else if (errorMsg.isNotBlank()) {
+                        Text(text = errorMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        // Bloque 1: Todas las caras agrupadas
+                        Text(
+                            text = I18nDictionary.t(ctx, "apps.videoface.modal_faces_title", "Todas las caras agrupadas ({count})").replace("{count}", "${clustersList.size}"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = I18nDictionary.t(ctx, "apps.videoface.modal_faces_hint", "Haz clic en una cara para resaltar su vídeo."),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            clustersList.forEach { cl ->
+                                val cid = cl.optInt("cluster_id", 0)
+                                val aid = cl.optString("asset_id", "")
+                                val clObs = cl.optInt("observations", 0)
+                                val hasC = cl.optBoolean("has_crop", false)
+                                val distTxt = if (!cl.isNull("best_distance")) String.format(" %.2f", cl.optDouble("best_distance")) else ""
+                                val selected = highlightedAid == aid
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) Color(0xFF1E6B38) else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .clickable { highlightedAid = aid }
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(4.dp)
+                                    ) {
+                                        VideoFaceAuthImage(
+                                            apiService = apiService,
+                                            activeUrl = activeUrl,
+                                            path = "/api/videoface/crop?cluster_id=$cid",
+                                            enabled = hasC && cid > 0,
+                                            contentDescription = "#$cid",
+                                            modifier = Modifier
+                                                .size(62.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        Text(
+                                            text = "${clObs}×$distTxt",
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bloque 2: Vídeos donde se detectó
+                        Text(
+                            text = I18nDictionary.t(ctx, "apps.videoface.modal_videos_title", "Vídeos donde se detectó ({count})").replace("{count}", "${videosList.size}"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        videosList.forEach { v ->
+                            val aid = v.optString("asset_id", "")
+                            val fname = v.optString("filename", "").ifBlank {
+                                I18nDictionary.t(ctx, "apps.videoface.video_unknown_name", "Vídeo sin nombre")
+                            }
+                            val durStr = vfFormatDuration(v.optLong("duration_ms", 0L))
+                            val takenStr = v.optString("taken_at", "").take(16).replace("T", " ")
+                            val locStr = v.optString("location", "")
+                            val vObs = v.optInt("total_observations", 0)
+                            val vClustersCount = v.optInt("clusters_count", 0)
+                            val minDistStr = if (!v.isNull("min_distance")) " · dist ${String.format("%.3f", v.optDouble("min_distance"))}" else ""
+                            val vClusters = v.optJSONArray("clusters")
+                            val isHighlighted = highlightedAid == aid
+                            val isPlaying = playingVideos[aid] == true
+
+                            ElevatedCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isHighlighted) Modifier.border(2.dp, Color(0xFF1E6B38), RoundedCornerShape(12.dp))
+                                        else Modifier
+                                    )
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (isPlaying && aid.isNotBlank()) {
+                                        val cleanBase = activeUrl.trim().trimEnd('/')
+                                        val videoUrl = "$cleanBase/api/videoface/asset-video?asset_id=${Uri.encode(aid)}"
+                                        val authHeaders = remember(activeUrl) { apiService.buildAuthHeadersMap() }
+                                        AndroidView(
+                                            factory = { vCtx ->
+                                                VideoView(vCtx).apply {
+                                                    val mc = MediaController(vCtx)
+                                                    mc.setAnchorView(this)
+                                                    setMediaController(mc)
+                                                    setVideoURI(Uri.parse(videoUrl), authHeaders)
+                                                    setOnPreparedListener { mp ->
+                                                        mp.isLooping = true
+                                                        start()
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(210.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        OutlinedButton(
+                                            onClick = { playingVideos = playingVideos + (aid to false) },
+                                            modifier = Modifier.align(Alignment.End)
+                                        ) {
+                                            Text(I18nDictionary.t(ctx, "apps.videoface.video_hide_player", "Ocultar reproductor"), fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(160.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        ) {
+                                            VideoFaceAuthImage(
+                                                apiService = apiService,
+                                                activeUrl = activeUrl,
+                                                path = "/api/videoface/asset-thumb?asset_id=${Uri.encode(aid)}&size=thumbnail",
+                                                enabled = aid.isNotBlank(),
+                                                contentDescription = fname,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            if (durStr.isNotBlank()) {
+                                                Surface(
+                                                    color = Color.Black.copy(alpha = 0.72f),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = durStr,
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { playingVideos = playingVideos + (aid to true) },
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(I18nDictionary.t(ctx, "apps.videoface.video_play", "Reproducir vídeo"), fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+
+                                    Text(text = fname, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val metaLine = listOfNotNull(
+                                        takenStr.ifBlank { null },
+                                        locStr.ifBlank { null }
+                                    ).joinToString(" · ")
+                                    if (metaLine.isNotBlank()) {
+                                        Text(text = metaLine, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        text = "${I18nDictionary.t(ctx, "apps.videoface.video_obs", "{obs} apariciones").replace("{obs}", "$vObs")} · ${I18nDictionary.t(ctx, "apps.videoface.video_faces_badge", "{count} caras").replace("{count}", "$vClustersCount")}$minDistStr",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFF1E6B38)
+                                    )
+                                    if (vClusters != null && vClusters.length() > 0) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            for (ci in 0 until vClusters.length()) {
+                                                val vc = vClusters.optJSONObject(ci) ?: continue
+                                                val vcid = vc.optInt("cluster_id", 0)
+                                                val vcObs = vc.optInt("observations", 0)
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    VideoFaceAuthImage(
+                                                        apiService = apiService,
+                                                        activeUrl = activeUrl,
+                                                        path = "/api/videoface/crop?cluster_id=$vcid",
+                                                        enabled = vc.optBoolean("has_crop", false) && vcid > 0,
+                                                        contentDescription = "#$vcid",
+                                                        modifier = Modifier
+                                                            .size(44.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                    )
+                                                    Text("${vcObs}×", fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pie fijo con autocompletado y botón Asignar
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = I18nDictionary.t(ctx, "apps.videoface.modal_assign_title", "Confirmar y asignar este grupo"),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    ImmichPersonAutocompleteField(
+                        value = assignValue,
+                        people = people,
+                        placeholder = I18nDictionary.t(ctx, "apps.videoface.person_placeholder", "Nombre de persona en Immich..."),
+                        onValueChange = onAssignValueChange
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = createNew, onCheckedChange = onCreateNewChange)
+                            Text(
+                                text = I18nDictionary.t(ctx, "apps.videoface.create_new_person", "Crear nueva si no existe"),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            enabled = !busy && (assignValue.isNotBlank() || createNew),
+                            onClick = {
+                                scope.launch {
+                                    if (onAssign(null)) onDismiss()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(I18nDictionary.t(ctx, "apps.videoface.btn_assign", "Asignar"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NativeVideoFaceSection(
+    apiService: ApiService,
+    activeUrl: String,
+    summaryFallback: JSONObject?,
+    isDark: Boolean,
+    onToast: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var statusPayload by remember(activeUrl) { mutableStateOf<JSONObject?>(null) }
+    var loadingStatus by remember(activeUrl) { mutableStateOf(false) }
+    var busyAction by remember { mutableStateOf(false) }
+    var assignInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var createNewFlags by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var inspectGroupNo by remember { mutableStateOf<Int?>(null) }
+    var showTechnical by remember { mutableStateOf(false) }
+
+    suspend fun reloadStatus() {
+        if (activeUrl.isBlank()) return
+        loadingStatus = true
+        val (res, code) = apiService.apiGetJson(activeUrl, "/api/videoface/status", timeoutMs = 12000L)
+        if (code == 200 && res != null && res.optBoolean("ok", false)) {
+            statusPayload = res
+        }
+        loadingStatus = false
+    }
+
+    LaunchedEffect(activeUrl) {
+        reloadStatus()
+    }
+
+    suspend fun runVfAction(payload: Map<String, Any>): Boolean {
+        busyAction = true
+        return try {
+            val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", payload, timeoutMs = 20000L)
+            onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
+            if (code in 200..299) {
+                reloadStatus()
+                true
+            } else {
+                false
+            }
+        } finally {
+            busyAction = false
+        }
+    }
+
+    val summary = statusPayload?.optJSONObject("summary") ?: summaryFallback
+    val vfInstalled = summary?.optBoolean("installed", false) == true
+    val peopleList = remember(statusPayload) {
+        val arr = statusPayload?.optJSONArray("people")
+        buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+    }
+    val groupsList = remember(statusPayload) {
+        val arr = statusPayload?.optJSONArray("groups")
+        buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+    }
+    val runsList = remember(statusPayload) {
+        val arr = statusPayload?.optJSONArray("runs")
+        buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(it) }
+                }
+            }
+        }
+    }
+    val logsList = remember(statusPayload) {
+        val arr = statusPayload?.optJSONArray("logs")
+        buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val line = arr.optString(i, "")
+                    if (line.isNotBlank()) add(line)
+                }
+            }
+        }
+    }
+    val snapshotsCount = statusPayload?.optJSONArray("history_snapshots")?.length() ?: 0
+
+    inspectGroupNo?.let { gno ->
+        VideoFaceGroupInspectorDialog(
+            groupNo = gno,
+            initialGroup = groupsList.firstOrNull { it.optInt("group_no", 0) == gno },
+            apiService = apiService,
+            activeUrl = activeUrl,
+            people = peopleList,
+            assignValue = assignInputs[gno] ?: "",
+            createNew = createNewFlags[gno] == true,
+            busy = busyAction,
+            onAssignValueChange = { next -> assignInputs = assignInputs + (gno to next) },
+            onCreateNewChange = { chk -> createNewFlags = createNewFlags + (gno to chk) },
+            onAssign = { forced ->
+                val targetName = (forced ?: assignInputs[gno] ?: "").trim()
+                val cNew = createNewFlags[gno] == true
+                if (targetName.isEmpty() && !cNew) false
+                else runVfAction(mapOf("action" to "promote", "group_no" to gno, "person_name" to targetName, "create_new" to cNew))
+            },
+            onDismiss = { inspectGroupNo = null }
+        )
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    I18nDictionary.t(ctx, "apps.videoface.title", "Reconocimiento Facial en Vídeos (ImmichVideoFace)"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(enabled = !loadingStatus, onClick = { scope.launch { reloadStatus() } }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = I18nDictionary.t(ctx, "apps.videoface.btn_refresh", "Actualizar"))
+                }
+            }
+
+            if (!vfInstalled) {
+                Text(
+                    I18nDictionary.t(ctx, "apps.videoface.not_installed", "ImmichVideoFace no está instalado en este servidor."),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                val vfActive = summary?.optBoolean("service_active", false) == true
+                val vfBatch = summary?.optBoolean("batch_running", false) == true
+                val vfImmich = summary?.optBoolean("immich_online", false) == true
+                val vfModel = summary?.optString("model", "")?.trim() ?: ""
+                val vfRecalc = summary?.optInt("immich_face_jobs_pending", 0) ?: 0
+                val pendingWrites = summary?.optInt("pending_writes", 0) ?: 0
+                val vfStateLabel = when {
+                    vfBatch -> I18nDictionary.t(ctx, "apps.videoface.status_scanning", "Escaneando lote")
+                    vfActive -> I18nDictionary.t(ctx, "apps.videoface.status_active", "Activo")
+                    else -> I18nDictionary.t(ctx, "apps.videoface.status_inactive", "Detenido")
+                }
+
+                InfoMetricRow(
+                    vfStateLabel,
+                    if (vfImmich) I18nDictionary.t(ctx, "apps.videoface.immich_online", "Immich conectado")
+                    else I18nDictionary.t(ctx, "apps.videoface.immich_offline", "Immich desconectado")
+                )
+                if (vfModel.isNotEmpty()) {
+                    InfoMetricRow(
+                        "IA",
+                        "$vfModel · ${summary?.optInt("max_long_edge", 1920) ?: 1920}px · ${summary?.optDouble("min_fps", 15.0) ?: 15.0} fps · det ${summary?.optInt("det_size", 1280) ?: 1280}"
+                    )
+                }
+                if (vfRecalc > 0) {
+                    Text(
+                        text = I18nDictionary.t(ctx, "apps.videoface.immich_recalculating", "Recalculando fotos ($vfRecalc)").replace("{count}", "$vfRecalc"),
+                        fontSize = 11.sp,
+                        color = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                    )
+                }
+
+                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_scanned", "Vídeos escaneados"), "${summary?.optInt("scanned_videos", 0) ?: 0}")
+                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_faces", "Caras confirmadas"), "${summary?.optInt("written_faces", 0) ?: 0}")
+                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_groups", "Grupos pendientes"), "${summary?.optInt("unmatched_groups", 0) ?: 0}")
+                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_runs", "Ejecuciones"), "${summary?.optInt("total_runs", 0) ?: 0}")
+
+                // Botonera de control
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = !busyAction,
+                        onClick = { scope.launch { runVfAction(mapOf("action" to if (vfActive) "stop" else "start")) } }
+                    ) {
+                        Text(
+                            if (vfActive) I18nDictionary.t(ctx, "apps.videoface.btn_stop", "Detener servicio")
+                            else I18nDictionary.t(ctx, "apps.videoface.btn_start", "Iniciar servicio")
+                        )
+                    }
+                    OutlinedButton(
+                        enabled = !busyAction,
+                        onClick = { scope.launch { runVfAction(mapOf("action" to "restart")) } }
+                    ) {
+                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_restart", "Reiniciar"))
+                    }
+                    OutlinedButton(
+                        enabled = !busyAction && !vfBatch,
+                        onClick = { scope.launch { runVfAction(mapOf("action" to "scan_batch", "limit" to 10)) } }
+                    ) {
+                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_scan_batch", "Escanear lote"))
+                    }
+                    if (pendingWrites > 0) {
+                        Button(
+                            enabled = !busyAction,
+                            onClick = { scope.launch { runVfAction(mapOf("action" to "commit")) } }
+                        ) {
+                            Text(I18nDictionary.t(ctx, "apps.videoface.btn_commit", "Aplicar pendientes"))
+                        }
+                    }
+                    OutlinedButton(
+                        enabled = !busyAction,
+                        onClick = { scope.launch { runVfAction(mapOf("action" to "check")) } }
+                    ) {
+                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_check", "Comprobar"))
+                    }
+                }
+
+                // Grupos faciales pendientes de asignar
+                HorizontalDivider()
+                Text(
+                    text = "${I18nDictionary.t(ctx, "apps.videoface.groups_title", "Grupos faciales pendientes de asignar")} (${groupsList.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (groupsList.isEmpty()) {
+                    Text(
+                        I18nDictionary.t(ctx, "apps.videoface.groups_empty", "No hay grupos desconocidos pendientes de revisión."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    groupsList.forEach { grp ->
+                        val gno = grp.optInt("group_no", 0)
+                        val cid = grp.optInt("cluster_id", 0)
+                        val vcnt = grp.optInt("videos_count", 0)
+                        val obs = grp.optInt("observations", 0)
+                        val hasCrop = grp.optBoolean("has_crop", false)
+                        val assignVal = assignInputs[gno] ?: ""
+                        val cNew = createNewFlags[gno] == true
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    VideoFaceAuthImage(
+                                        apiService = apiService,
+                                        activeUrl = activeUrl,
+                                        path = "/api/videoface/crop?cluster_id=$cid",
+                                        enabled = hasCrop && cid > 0,
+                                        contentDescription = "Grupo #$gno",
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { inspectGroupNo = gno }
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = I18nDictionary.t(ctx, "apps.videoface.group_label", "Grupo #{n}").replace("{n}", "$gno"),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        TextButton(
+                                            onClick = { inspectGroupNo = gno },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.defaultMinSize(minHeight = 28.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = I18nDictionary.t(ctx, "apps.videoface.group_stats", "{videos} vídeos · {obs} apariciones")
+                                                    .replace("{videos}", "$vcnt")
+                                                    .replace("{obs}", "$obs"),
+                                                fontSize = 12.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        if (!grp.isNull("best_distance")) {
+                                            Text(
+                                                text = "dist ${String.format("%.3f", grp.optDouble("best_distance"))}",
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                ImmichPersonAutocompleteField(
+                                    value = assignVal,
+                                    people = peopleList,
+                                    placeholder = I18nDictionary.t(ctx, "apps.videoface.person_placeholder", "Nombre de persona en Immich..."),
+                                    onValueChange = { next -> assignInputs = assignInputs + (gno to next) }
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = cNew,
+                                            onCheckedChange = { chk -> createNewFlags = createNewFlags + (gno to chk) }
+                                        )
+                                        Text(
+                                            text = I18nDictionary.t(ctx, "apps.videoface.create_new_person", "Crear nueva si no existe"),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Button(
+                                        enabled = !busyAction && (assignVal.isNotBlank() || cNew),
+                                        onClick = {
+                                            scope.launch {
+                                                runVfAction(
+                                                    mapOf(
+                                                        "action" to "promote",
+                                                        "group_no" to gno,
+                                                        "person_name" to assignVal.trim(),
+                                                        "create_new" to cNew
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_assign", "Asignar"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Desglose técnico: ejecuciones con Deshacer + logs en vivo
+                HorizontalDivider()
+                TextButton(
+                    onClick = { showTechnical = !showTechnical },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${I18nDictionary.t(ctx, "apps.videoface.technical_toggle", "Ejecuciones recientes y registro del escáner")} · SQLite ($snapshotsCount)",
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (showTechnical) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null
+                    )
+                }
+
+                if (showTechnical) {
+                    Text(
+                        text = I18nDictionary.t(ctx, "apps.videoface.runs_title", "Últimas ejecuciones"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    runsList.take(8).forEach { r ->
+                        val rid = r.optInt("id", 0)
+                        val rmode = r.optString("mode", "")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "#$rid · $rmode",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (rmode == "commit" || rmode == "promote") {
+                                OutlinedButton(
+                                    enabled = !busyAction,
+                                    onClick = { scope.launch { runVfAction(mapOf("action" to "undo", "run_id" to rid)) } },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(I18nDictionary.t(ctx, "apps.videoface.btn_undo", "Deshacer"), fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = I18nDictionary.t(ctx, "apps.videoface.logs_title", "Registro en vivo"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (logsList.isEmpty()) {
+                        Text(
+                            I18nDictionary.t(ctx, "apps.videoface.logs_empty", "Sin líneas de registro disponibles aún."),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Surface(
+                            color = Color(0xFF0B1210),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = logsList.takeLast(20).joinToString("\n"),
+                                color = Color(0xFFD1FAE5),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

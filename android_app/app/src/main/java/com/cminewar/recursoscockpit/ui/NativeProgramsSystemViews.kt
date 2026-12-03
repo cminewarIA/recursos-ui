@@ -405,91 +405,13 @@ fun NativeProgramsTab(
                         }
                     }
 
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                I18nDictionary.t(ctx, "apps.videoface.title", "Reconocimiento Facial en Vídeos (ImmichVideoFace)"),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            val vfInstalled = videoface?.optBoolean("installed", false) == true
-                            if (!vfInstalled) {
-                                Text(
-                                    I18nDictionary.t(ctx, "apps.videoface.not_installed", "ImmichVideoFace no está instalado en este servidor."),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            } else {
-                                val vfActive = videoface?.optBoolean("service_active", false) == true
-                                val vfBatch = videoface?.optBoolean("batch_running", false) == true
-                                val vfImmich = videoface?.optBoolean("immich_online", false) == true
-                                val vfModel = videoface?.optString("model", "")?.trim() ?: ""
-                                val vfRecalc = videoface?.optInt("immich_face_jobs_pending", 0) ?: 0
-                                val vfStateLabel = when {
-                                    vfBatch -> I18nDictionary.t(ctx, "apps.videoface.status_scanning", "Escaneando lote")
-                                    vfActive -> I18nDictionary.t(ctx, "apps.videoface.status_active", "Activo")
-                                    else -> I18nDictionary.t(ctx, "apps.videoface.status_inactive", "Detenido")
-                                }
-                                InfoMetricRow(
-                                    vfStateLabel,
-                                    if (vfImmich) I18nDictionary.t(ctx, "apps.videoface.immich_online", "Immich conectado")
-                                    else I18nDictionary.t(ctx, "apps.videoface.immich_offline", "Immich desconectado")
-                                )
-                                if (vfModel.isNotEmpty()) {
-                                    InfoMetricRow(
-                                        "IA",
-                                        "$vfModel · ${videoface?.optInt("max_long_edge", 1920) ?: 1920}px"
-                                    )
-                                }
-                                if (vfRecalc > 0) {
-                                    InfoMetricRow(
-                                        "Immich",
-                                        I18nDictionary.t(ctx, "apps.videoface.immich_recalculating", "Recalculando fotos ($vfRecalc)").replace("{count}", "$vfRecalc")
-                                    )
-                                }
-                                InfoMetricRow(
-                                    I18nDictionary.t(ctx, "apps.videoface.kpi_scanned", "Vídeos escaneados"),
-                                    "${videoface?.optInt("scanned_videos", 0) ?: 0}"
-                                )
-                                InfoMetricRow(
-                                    I18nDictionary.t(ctx, "apps.videoface.kpi_faces", "Caras confirmadas"),
-                                    "${videoface?.optInt("written_faces", 0) ?: 0}"
-                                )
-                                InfoMetricRow(
-                                    I18nDictionary.t(ctx, "apps.videoface.kpi_groups", "Grupos pendientes"),
-                                    "${videoface?.optInt("unmatched_groups", 0) ?: 0}"
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        scope.launch {
-                                            val act = if (vfActive) "stop" else "start"
-                                            val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", mapOf("action" to act))
-                                            onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
-                                        }
-                                    }) {
-                                        Text(
-                                            if (vfActive) I18nDictionary.t(ctx, "apps.videoface.btn_stop", "Detener servicio")
-                                            else I18nDictionary.t(ctx, "apps.videoface.btn_start", "Iniciar servicio")
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        enabled = !vfBatch,
-                                        onClick = {
-                                            scope.launch {
-                                                val (r, code) = apiService.apiPostJson(
-                                                    activeUrl,
-                                                    "/api/videoface/action",
-                                                    mapOf("action" to "scan_batch", "limit" to 10)
-                                                )
-                                                onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
-                                            }
-                                        }
-                                    ) {
-                                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_scan_batch", "Escanear lote"))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    NativeVideoFaceSection(
+                        apiService = apiService,
+                        activeUrl = activeUrl,
+                        summaryFallback = videoface,
+                        isDark = isDark,
+                        onToast = onToast
+                    )
                 }
 
                 "telegram" -> {

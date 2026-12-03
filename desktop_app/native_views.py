@@ -8,9 +8,9 @@ Paridad funcional completa con la interfaz web:
 - Inicio, Equipo, Red, Programas, Sistema y DeX USB alineados con server.py.
 """
 
-import math
 import os
 import threading
+import unicodedata
 import urllib.parse
 
 import gi
@@ -661,6 +661,386 @@ class NetworkDevicesDialog(Adw.Window):
             row = Adw.ActionRow(title=nm, subtitle=f"{d.get('ip') or ''} · {d.get('band') or ''}".strip(" ·"))
             row.add_suffix(_make_mono_label(f"↓ {fmt_speed(wd)}  ↑ {fmt_speed(wu)}  · LAN {fmt_speed(lan)}"))
             self.bw_list.append(row)
+
+
+def _vf_norm_search(text):
+    s = unicodedata.normalize("NFD", str(text or ""))
+    return "".join(ch for ch in s if unicodedata.category(ch) != "Mn").lower().strip()
+
+
+def _vf_fmt_duration(duration_ms):
+    try:
+        ms = int(duration_ms or 0)
+    except Exception:
+        ms = 0
+    if ms <= 0:
+        return ""
+    total_sec = max(1, int(round(ms / 1000.0)))
+    hrs = total_sec // 3600
+    mins = (total_sec % 3600) // 60
+    secs = total_sec % 60
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+
+def _vf_texture_from_bytes(raw_bytes):
+    if not raw_bytes:
+        return None
+    try:
+        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(raw_bytes))
+    except Exception:
+        return None
+
+
+def _vf_make_async_picture(conn, path, width, height, cache_dict=None):
+    pic = Gtk.Picture()
+    pic.set_size_request(width, height)
+    pic.set_can_shrink(True)
+    pic.set_content_fit(Gtk.ContentFit.COVER)
+    if not path:
+        return pic
+    if isinstance(cache_dict, dict) and path in cache_dict:
+        pic.set_paintable(cache_dict[path])
+        return pic
+
+    def _req():
+        raw, code, _ct = conn.api_get_bytes(path, timeout=10.0)
+        return raw if code == 200 and raw else None
+
+    def _done(raw):
+        tex = _vf_texture_from_bytes(raw)
+        if tex is not None:
+            if isinstance(cache_dict, dict):
+                if len(cache_dict) > 180:
+                    cache_dict.clear()
+                cache_dict[path] = tex
+            pic.set_paintable(tex)
+
+    _run_bg(_req, _done)
+    return pic
+
+
+class VideoFaceGroupDialog(Adw.Dialog):
+    """Inspector nativo GTK 4 de todas las caras agrupadas y vídeos detectados por grupo."""
+
+    def __init__(self, parent_widget, conn, group_no, initial_group, people, tex_cache, assign_value, create_new, on_assigned, on_toast):
+        super().__init__(
+            title=i18n_t("apps.videoface.group_label", params={"n": group_no}, fallback=f"Grupo #{group_no}"),
+            content_width=880,
+            content_height=680,
+        )
+        self.parent_widget = parent_widget
+        self.conn = conn
+        self.group_no = int(group_no)
+        self.initial_group = initial_group or {}
+        self.people = people or []
+        self.tex_cache = tex_cache if isinstance(tex_cache, dict) else {}
+        self.on_assigned = on_assigned
+        self.on_toast = on_toast
+        self._video_cards = {}
+        self._highlighted_aid = None
+
+        tb = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        self._title_widget = Adw.WindowTitle(
+            title=i18n_t("apps.videoface.group_label", params={"n": self.group_no}, fallback=f"Grupo #{self.group_no}"),
+            subtitle=i18n_t(
+                "apps.videoface.modal_subtitle",
+                params={
+                    "videos": self.initial_group.get("videos_count", 0),
+                    "clusters": self.initial_group.get("clusters_count", 0),
+                    "obs": self.initial_group.get("observations", 0),
+                },
+                fallback=f"{self.initial_group.get('videos_count', 0)} vídeos · {self.initial_group.get('observations', 0)} apariciones",
+            ),
+        )
+        hb.set_title_widget(self._title_widget)
+        tb.add_top_bar(hb)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.content_box.set_margin_top(12)
+        self.content_box.set_margin_bottom(14)
+        self.content_box.set_margin_start(14)
+        self.content_box.set_margin_end(14)
+        sc.set_child(self.content_box)
+        outer.append(sc)
+
+        # Pie fijo con autocompletado Immich + asignar
+        foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        foot.add_css_class("toolbar")
+        foot.set_margin_top(8)
+        foot.set_margin_bottom(10)
+        foot.set_margin_start(14)
+        foot.set_margin_end(14)
+
+        foot_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.entry_assign = Gtk.Entry()
+        self.entry_assign.set_hexpand(True)
+        self.entry_assign.set_placeholder_text(i18n_t("apps.videoface.person_placeholder", fallback="Nombre de persona en Immich..."))
+        self.entry_assign.set_text(str(assign_value or ""))
+        self.chk_new = Gtk.CheckButton(label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe"))
+        self.chk_new.set_active(bool(create_new))
+        self.btn_assign = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
+        self.btn_assign.add_css_class("suggested-action")
+        self.btn_assign.connect("clicked", lambda _b: self._submit_assign())
+        self.entry_assign.connect("activate", lambda _e: self._submit_assign())
+        foot_row.append(self.entry_assign)
+        foot_row.append(self.chk_new)
+        foot_row.append(self.btn_assign)
+        foot.append(foot_row)
+
+        self.sug_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.sug_box.set_visible(False)
+        foot.append(self.sug_box)
+        self.entry_assign.connect("changed", lambda _e: self._update_suggestions())
+        self._update_suggestions()
+
+        outer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        outer.append(foot)
+
+        tb.set_content(outer)
+        self.set_child(tb)
+        self._load_detail()
+
+    def _update_suggestions(self):
+        while child := self.sug_box.get_first_child():
+            self.sug_box.remove(child)
+        q = _vf_norm_search(self.entry_assign.get_text())
+        if not q or not self.people:
+            self.sug_box.set_visible(False)
+            return
+        pref = [p for p in self.people if _vf_norm_search(p.get("name", "")).startswith(q)]
+        cont = [p for p in self.people if not _vf_norm_search(p.get("name", "")).startswith(q) and q in _vf_norm_search(p.get("name", ""))]
+        matches = (pref + cont)[:5]
+        if not matches:
+            self.sug_box.set_visible(False)
+            return
+        for p in matches:
+            pname = str(p.get("name") or "")
+            b = Gtk.Button(label=pname)
+            b.add_css_class("pill")
+            b.connect("clicked", lambda _btn, nm=pname: (self.entry_assign.set_text(nm), self.entry_assign.set_position(-1)))
+            self.sug_box.append(b)
+        self.sug_box.set_visible(True)
+
+    def _submit_assign(self):
+        name = self.entry_assign.get_text().strip()
+        create_new = self.chk_new.get_active()
+        if not name and not create_new:
+            return
+        self.btn_assign.set_sensitive(False)
+
+        def _req():
+            return self.conn.api_post(
+                "/api/videoface/action",
+                {"action": "promote", "group_no": self.group_no, "person_name": name, "create_new": create_new},
+                timeout=20.0,
+            )
+
+        def _done(res):
+            self.btn_assign.set_sensitive(True)
+            if _is_http_ok(res):
+                self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada")))
+                if callable(self.on_assigned):
+                    self.on_assigned()
+                self.close()
+            else:
+                self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error")))
+
+        _run_bg(_req, _done)
+
+    def _play_video(self, asset_id, filename):
+        self.on_toast(i18n_t("apps.videoface.modal_loading", fallback="Cargando vídeo..."))
+
+        def _req():
+            return self.conn.api_download_to_temp(f"/api/videoface/asset-video?asset_id={urllib.parse.quote(asset_id)}", suffix=".mp4", timeout=45.0)
+
+        def _done(res):
+            tmp_path, code = res if isinstance(res, tuple) else ("", 0)
+            if not tmp_path or not os.path.isfile(tmp_path):
+                self.on_toast(f"No se pudo reproducir el vídeo (HTTP {code})")
+                return
+            dlg = Adw.Dialog(title=str(filename or asset_id), content_width=760, content_height=480)
+            tb = Adw.ToolbarView()
+            tb.add_top_bar(Adw.HeaderBar())
+            vid = Gtk.Video.new_for_filename(tmp_path)
+            vid.set_autoplay(True)
+            vid.set_vexpand(True)
+            vid.set_hexpand(True)
+            tb.set_content(vid)
+            dlg.set_child(tb)
+
+            def _cleanup(_d):
+                try:
+                    vid.set_file(None)
+                except Exception:
+                    pass
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+
+            dlg.connect("closed", _cleanup)
+            dlg.present(self)
+
+        _run_bg(_req, _done)
+
+    def _highlight_video(self, asset_id):
+        if self._highlighted_aid and self._highlighted_aid in self._video_cards:
+            self._video_cards[self._highlighted_aid].remove_css_class("suggested-action")
+        self._highlighted_aid = asset_id
+        card = self._video_cards.get(asset_id)
+        if card:
+            card.add_css_class("suggested-action")
+            card.grab_focus()
+
+    def _load_detail(self):
+        while c := self.content_box.get_first_child():
+            self.content_box.remove(c)
+        lbl = Gtk.Label(label=i18n_t("apps.videoface.modal_loading", fallback="Cargando vídeos y caras agrupadas..."))
+        lbl.add_css_class("dim-label")
+        self.content_box.append(lbl)
+
+        def _req():
+            d, code = self.conn.api_get(f"/api/videoface/group-detail?group_no={self.group_no}", timeout=12.0)
+            return d if code == 200 and isinstance(d, dict) and d.get("ok") else None
+
+        def _done(data):
+            while c := self.content_box.get_first_child():
+                self.content_box.remove(c)
+            if not data:
+                self.content_box.append(Gtk.Label(label=i18n_t("apps.videoface.modal_error", fallback="No se pudo cargar el detalle del grupo.")))
+                return
+
+            gmeta = data.get("group") or {}
+            clusters = data.get("clusters") or []
+            videos = data.get("videos") or []
+            self._title_widget.set_subtitle(
+                i18n_t(
+                    "apps.videoface.modal_subtitle",
+                    params={
+                        "videos": gmeta.get("videos_count", len(videos)),
+                        "clusters": gmeta.get("clusters_count", len(clusters)),
+                        "obs": gmeta.get("observations", 0),
+                    },
+                    fallback=f"{len(videos)} vídeos · {len(clusters)} caras agrupadas",
+                )
+            )
+
+            # Bloque 1: Todas las caras agrupadas
+            faces_grp = Adw.PreferencesGroup(
+                title=i18n_t("apps.videoface.modal_faces_title", params={"count": len(clusters)}, fallback=f"Todas las caras agrupadas ({len(clusters)})"),
+                description=i18n_t("apps.videoface.modal_faces_hint", fallback="Haz clic en una cara para resaltar su vídeo."),
+            )
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(8)
+            flow.set_min_children_per_line(4)
+            flow.set_column_spacing(8)
+            flow.set_row_spacing(8)
+            for cl in clusters:
+                cid = cl.get("cluster_id")
+                aid = str(cl.get("asset_id") or "")
+                tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                pic = _vf_make_async_picture(
+                    self.conn,
+                    f"/api/videoface/crop?cluster_id={cid}" if cl.get("has_crop") else "",
+                    68,
+                    68,
+                    self.tex_cache,
+                )
+                tile.append(pic)
+                dist_txt = f" · {float(cl['best_distance']):.2f}" if cl.get("best_distance") is not None else ""
+                tile.append(_make_mono_label(f"{cl.get('observations', 0)}×{dist_txt}"))
+                btn_face = Gtk.Button()
+                btn_face.set_child(tile)
+                btn_face.set_tooltip_text(str(cl.get("filename") or aid))
+                btn_face.connect("clicked", lambda _b, a=aid: self._highlight_video(a))
+                flow.append(btn_face)
+            faces_grp.add(flow)
+            self.content_box.append(faces_grp)
+
+            # Bloque 2: Vídeos donde se detectó
+            videos_grp = Adw.PreferencesGroup(
+                title=i18n_t("apps.videoface.modal_videos_title", params={"count": len(videos)}, fallback=f"Vídeos donde se detectó ({len(videos)})"),
+            )
+            self._video_cards = {}
+            for v in videos:
+                aid = str(v.get("asset_id") or "")
+                fname = str(v.get("filename") or i18n_t("apps.videoface.video_unknown_name", fallback="Vídeo sin nombre"))
+                dur = _vf_fmt_duration(v.get("duration_ms"))
+                taken = str(v.get("taken_at") or "")[:16].replace("T", " ")
+                loc = str(v.get("location") or "").strip()
+                dist_s = f" · dist {float(v['min_distance']):.3f}" if v.get("min_distance") is not None else ""
+                sub_parts = [p for p in (dur, taken, loc) if p]
+                sub_parts.append(f"{v.get('total_observations', 0)} apariciones · {v.get('clusters_count', 0)} caras{dist_s}")
+
+                card_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                card_box.set_margin_top(6)
+                card_box.set_margin_bottom(6)
+                card_box.set_margin_start(8)
+                card_box.set_margin_end(8)
+
+                top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                thumb_pic = _vf_make_async_picture(
+                    self.conn,
+                    f"/api/videoface/asset-thumb?asset_id={urllib.parse.quote(aid)}&size=preview",
+                    136,
+                    80,
+                    self.tex_cache,
+                )
+                top_row.append(thumb_pic)
+
+                meta_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                meta_col.set_hexpand(True)
+                lbl_name = Gtk.Label(label=fname, xalign=0)
+                lbl_name.add_css_class("heading")
+                lbl_name.set_ellipsize(3)
+                lbl_sub = Gtk.Label(label=" · ".join(sub_parts), xalign=0)
+                lbl_sub.add_css_class("caption")
+                lbl_sub.add_css_class("dim-label")
+                lbl_sub.set_wrap(True)
+                meta_col.append(lbl_name)
+                meta_col.append(lbl_sub)
+
+                vclusters = v.get("clusters") or []
+                if vclusters:
+                    strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                    for vc in vclusters[:8]:
+                        strip.append(
+                            _vf_make_async_picture(
+                                self.conn,
+                                f"/api/videoface/crop?cluster_id={vc.get('cluster_id')}" if vc.get("has_crop") else "",
+                                40,
+                                40,
+                                self.tex_cache,
+                            )
+                        )
+                    meta_col.append(strip)
+                top_row.append(meta_col)
+
+                btn_play = Gtk.Button(label=i18n_t("apps.videoface.video_play", fallback="Reproducir vídeo"))
+                btn_play.set_valign(Gtk.Align.CENTER)
+                btn_play.add_css_class("suggested-action")
+                btn_play.connect("clicked", lambda _b, a=aid, fn=fname: self._play_video(a, fn))
+                top_row.append(btn_play)
+
+                card_box.append(top_row)
+                frame = _make_card_frame(card_box)
+                frame.set_focusable(True)
+                self._video_cards[aid] = frame
+                videos_grp.add(frame)
+
+            self.content_box.append(videos_grp)
+
+        _run_bg(_req, _done)
 
 
 class OverviewView(Gtk.Box):
@@ -2722,6 +3102,13 @@ class ProgramsView(Gtk.Box):
         self._proc_hist_metric = "cpu"
         self._updating_tg_switches = False
         self._ram_total_mb = 16384.0
+        self._vf_status = {}
+        self._vf_tex_cache = {}
+        self._vf_assign_inputs = {}
+        self._vf_create_new = {}
+        self._vf_loading = False
+        self._vf_groups_rendered = False
+        self._vf_last_summary_sig = None
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -2821,6 +3208,24 @@ class ProgramsView(Gtk.Box):
         self.videoface_grp = Adw.PreferencesGroup(title=i18n_t("apps.videoface.title", fallback="Immich VideoFace"))
         self.videoface_grp.add(self.videoface_list)
         media_box.append(self.videoface_grp)
+
+        self.videoface_groups_list = Gtk.ListBox()
+        self.videoface_groups_list.add_css_class("boxed-list")
+        self.videoface_groups_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.videoface_groups_grp = Adw.PreferencesGroup(
+            title=i18n_t("apps.videoface.groups_title", fallback="Grupos faciales pendientes de asignar")
+        )
+        self.videoface_groups_grp.add(self.videoface_groups_list)
+        media_box.append(self.videoface_groups_grp)
+
+        self.videoface_tech_list = Gtk.ListBox()
+        self.videoface_tech_list.add_css_class("boxed-list")
+        self.videoface_tech_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.videoface_tech_grp = Adw.PreferencesGroup(
+            title=i18n_t("apps.videoface.technical_toggle", fallback="Ejecuciones recientes y registro del escáner")
+        )
+        self.videoface_tech_grp.add(self.videoface_tech_list)
+        media_box.append(self.videoface_tech_grp)
         self.stack.add_named(media_box, "media")
 
         # --- Bot Telegram ---
@@ -2915,6 +3320,8 @@ class ProgramsView(Gtk.Box):
         self.stack.set_visible_child_name(tid)
         if tid == "processes":
             self.refresh_process_history()
+        elif tid == "media":
+            self.refresh_videoface_status()
         elif tid == "bots":
             self.refresh_telegram()
 
@@ -3128,18 +3535,338 @@ class ProgramsView(Gtk.Box):
             lambda res: self.on_toast(_resp_msg(res, f"Acción '{action}' → {target}") if _is_http_ok(res) else _resp_msg(res, f"Error en {target}")),
         )
 
+    def refresh_videoface_status(self):
+        if self._vf_loading:
+            return
+        self._vf_loading = True
+
+        def _req():
+            d, code = self.conn.api_get("/api/videoface/status", timeout=12.0)
+            return d if code == 200 and isinstance(d, dict) and d.get("ok") else None
+
+        def _done(res):
+            self._vf_loading = False
+            if isinstance(res, dict):
+                self._vf_status = res
+                self._render_videoface(force_groups=True)
+
+        _run_bg(_req, _done)
+
     def _videoface_action(self, action, extra=None):
         payload = {"action": action}
         if isinstance(extra, dict):
             payload.update(extra)
-        _run_bg(
-            lambda: self.conn.api_post("/api/videoface/action", payload, timeout=20.0),
-            lambda res: self.on_toast(
+
+        def _done(res):
+            self.on_toast(
                 _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
                 if _is_http_ok(res)
                 else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
+            )
+            self.refresh_videoface_status()
+
+        _run_bg(
+            lambda: self.conn.api_post("/api/videoface/action", payload, timeout=20.0),
+            _done,
+        )
+
+    def _open_videoface_group_modal(self, grp):
+        gno = int(grp.get("group_no") or 0)
+        if gno <= 0:
+            return
+        dlg = VideoFaceGroupDialog(
+            parent_widget=self,
+            conn=self.conn,
+            group_no=gno,
+            initial_group=grp,
+            people=self._vf_status.get("people") or [],
+            tex_cache=self._vf_tex_cache,
+            assign_value=self._vf_assign_inputs.get(gno, ""),
+            create_new=bool(self._vf_create_new.get(gno, False)),
+            on_assigned=self.refresh_videoface_status,
+            on_toast=self.on_toast,
+        )
+        dlg.present(self)
+
+    def _render_videoface(self, metrics_vf=None, force_groups=False):
+        st = self._vf_status if isinstance(self._vf_status, dict) and self._vf_status.get("ok") else {}
+        vf = (metrics_vf if isinstance(metrics_vf, dict) and metrics_vf else None) or st.get("summary") or {}
+        snaps_cnt = len(st.get("history_snapshots") or [])
+        sig = (
+            bool(vf.get("installed")),
+            bool(vf.get("service_active")),
+            bool(vf.get("batch_running")),
+            bool(vf.get("immich_online")),
+            str(vf.get("model") or ""),
+            int(vf.get("immich_face_jobs_pending") or 0),
+            int(vf.get("scanned_videos") or 0),
+            int(vf.get("written_faces") or 0),
+            int(vf.get("unmatched_groups") or 0),
+            int(vf.get("pending_writes") or 0),
+            int(vf.get("total_runs") or 0),
+            snaps_cnt,
+        )
+        if not force_groups and sig == self._vf_last_summary_sig:
+            return
+        self._vf_last_summary_sig = sig
+
+        _clear_list_box(self.videoface_list)
+
+        if not vf.get("installed"):
+            self.videoface_list.append(
+                Adw.ActionRow(title=i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"))
+            )
+            self.videoface_groups_grp.set_visible(False)
+            self.videoface_tech_grp.set_visible(False)
+            self._vf_groups_rendered = False
+            return
+
+        self.videoface_groups_grp.set_visible(True)
+        self.videoface_tech_grp.set_visible(True)
+
+        active = bool(vf.get("service_active"))
+        scanning = bool(vf.get("batch_running"))
+        st_lbl = (
+            i18n_t("apps.videoface.status_scanning", fallback="Escaneando lote")
+            if scanning
+            else (
+                i18n_t("apps.videoface.status_active", fallback="Activo")
+                if active
+                else i18n_t("apps.videoface.status_inactive", fallback="Detenido")
+            )
+        )
+        imm_lbl = (
+            i18n_t("apps.videoface.immich_online", fallback="Immich conectado")
+            if vf.get("immich_online")
+            else i18n_t("apps.videoface.immich_offline", fallback="Immich desconectado")
+        )
+        model_lbl = str(vf.get("model") or "").strip()
+        recalc_cnt = int(vf.get("immich_face_jobs_pending") or 0)
+        title_parts = [st_lbl, imm_lbl]
+        if model_lbl:
+            title_parts.append(
+                f"{model_lbl} · {vf.get('max_long_edge', 1920)}px · {vf.get('min_fps', 15)} fps · det {vf.get('det_size', 1280)}"
+            )
+        if recalc_cnt > 0:
+            title_parts.append(
+                i18n_t("apps.videoface.immich_recalculating", params={"count": recalc_cnt}, fallback=f"Recalculando fotos ({recalc_cnt})")
+            )
+
+        snaps_cnt = len(st.get("history_snapshots") or [])
+        row_main = Adw.ActionRow(
+            title=" · ".join(title_parts),
+            subtitle=(
+                f"{i18n_t('apps.videoface.kpi_scanned', fallback='Vídeos')}: {vf.get('scanned_videos', 0)} · "
+                f"{i18n_t('apps.videoface.kpi_faces', fallback='Caras')}: {vf.get('written_faces', 0)} · "
+                f"{i18n_t('apps.videoface.kpi_groups', fallback='Grupos')}: {vf.get('unmatched_groups', 0)} · "
+                f"{i18n_t('apps.videoface.kpi_runs', fallback='Runs')}: {vf.get('total_runs', 0)} · "
+                f"SQLite: {snaps_cnt}"
             ),
         )
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_box.set_valign(Gtk.Align.CENTER)
+
+        btn_toggle = Gtk.Button(
+            label=i18n_t("apps.videoface.btn_stop", fallback="Detener") if active else i18n_t("apps.videoface.btn_start", fallback="Iniciar")
+        )
+        btn_toggle.add_css_class("destructive-action" if active else "suggested-action")
+        btn_toggle.connect("clicked", lambda _b, a="stop" if active else "start": self._videoface_action(a))
+        btn_box.append(btn_toggle)
+
+        btn_rst = Gtk.Button(label=i18n_t("apps.videoface.btn_restart", fallback="Reiniciar"))
+        btn_rst.connect("clicked", lambda _b: self._videoface_action("restart"))
+        btn_box.append(btn_rst)
+
+        btn_batch = Gtk.Button(label=i18n_t("apps.videoface.btn_scan_batch", fallback="Escanear lote"))
+        btn_batch.set_sensitive(not scanning)
+        btn_batch.connect("clicked", lambda _b: self._videoface_action("scan_batch", {"limit": 10}))
+        btn_box.append(btn_batch)
+
+        if int(vf.get("pending_writes") or 0) > 0:
+            btn_commit = Gtk.Button(label=i18n_t("apps.videoface.btn_commit", fallback="Aplicar pendientes"))
+            btn_commit.add_css_class("suggested-action")
+            btn_commit.connect("clicked", lambda _b: self._videoface_action("commit"))
+            btn_box.append(btn_commit)
+
+        btn_chk = Gtk.Button(label=i18n_t("apps.videoface.btn_check", fallback="Comprobar"))
+        btn_chk.connect("clicked", lambda _b: self._videoface_action("check"))
+        btn_box.append(btn_chk)
+
+        btn_ref = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        btn_ref.set_tooltip_text(i18n_t("apps.videoface.btn_refresh", fallback="Actualizar"))
+        btn_ref.connect("clicked", lambda _b: self.refresh_videoface_status())
+        btn_box.append(btn_ref)
+
+        row_main.add_suffix(btn_box)
+        self.videoface_list.append(row_main)
+
+        if not force_groups and self._vf_groups_rendered:
+            return
+        self._vf_groups_rendered = bool(st)
+        _clear_list_box(self.videoface_groups_list)
+        _clear_list_box(self.videoface_tech_list)
+
+        # Grupos faciales pendientes con autocompletado e inspector visual
+        groups = st.get("groups") or []
+        people = st.get("people") or []
+        self.videoface_groups_grp.set_title(
+            f"{i18n_t('apps.videoface.groups_title', fallback='Grupos faciales pendientes de asignar')} ({len(groups)})"
+        )
+        if not groups:
+            self.videoface_groups_list.append(
+                Adw.ActionRow(title=i18n_t("apps.videoface.groups_empty", fallback="No hay grupos desconocidos pendientes de revisión."))
+            )
+        else:
+            for grp in groups[:24]:
+                gno = int(grp.get("group_no") or 0)
+                cid = int(grp.get("cluster_id") or 0)
+                dist_txt = f" · dist {float(grp['best_distance']):.3f}" if grp.get("best_distance") is not None else ""
+
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                card.set_margin_top(8)
+                card.set_margin_bottom(8)
+                card.set_margin_start(10)
+                card.set_margin_end(10)
+
+                hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                pic = _vf_make_async_picture(
+                    self.conn,
+                    f"/api/videoface/crop?cluster_id={cid}" if grp.get("has_crop") and cid > 0 else "",
+                    64,
+                    64,
+                    self._vf_tex_cache,
+                )
+                btn_pic = Gtk.Button()
+                btn_pic.set_child(pic)
+                btn_pic.set_tooltip_text(i18n_t("apps.videoface.group_inspect_hint", fallback="Ver vídeos y caras agrupadas"))
+                btn_pic.connect("clicked", lambda _b, g=grp: self._open_videoface_group_modal(g))
+                hdr_row.append(btn_pic)
+
+                info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                info_col.set_hexpand(True)
+                lbl_g = Gtk.Label(
+                    label=f"{i18n_t('apps.videoface.group_label', params={'n': gno}, fallback=f'Grupo #{gno}')}{dist_txt}",
+                    xalign=0,
+                )
+                lbl_g.add_css_class("heading")
+                info_col.append(lbl_g)
+
+                btn_inspect = Gtk.Button(
+                    label=i18n_t(
+                        "apps.videoface.group_stats",
+                        params={"videos": grp.get("videos_count", 0), "obs": grp.get("observations", 0)},
+                        fallback=f"{grp.get('videos_count', 0)} vídeos · {grp.get('observations', 0)} apariciones",
+                    )
+                )
+                btn_inspect.set_halign(Gtk.Align.START)
+                btn_inspect.set_tooltip_text(i18n_t("apps.videoface.group_inspect_hint", fallback="Ver vídeos y caras agrupadas"))
+                btn_inspect.connect("clicked", lambda _b, g=grp: self._open_videoface_group_modal(g))
+                info_col.append(btn_inspect)
+                hdr_row.append(info_col)
+                card.append(hdr_row)
+
+                assign_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                entry = Gtk.Entry()
+                entry.set_hexpand(True)
+                entry.set_placeholder_text(i18n_t("apps.videoface.person_placeholder", fallback="Nombre de persona en Immich..."))
+                entry.set_text(str(self._vf_assign_inputs.get(gno, "")))
+
+                chk = Gtk.CheckButton(label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe"))
+                chk.set_active(bool(self._vf_create_new.get(gno, False)))
+                chk.connect("toggled", lambda cb, n=gno: self._vf_create_new.__setitem__(n, cb.get_active()))
+
+                btn_asg = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
+                btn_asg.add_css_class("suggested-action")
+                btn_asg.connect(
+                    "clicked",
+                    lambda _b, n=gno, e=entry, c=chk: self._videoface_action(
+                        "promote",
+                        {"group_no": n, "person_name": e.get_text().strip(), "create_new": c.get_active()},
+                    ) if (e.get_text().strip() or c.get_active()) else None,
+                )
+                entry.connect(
+                    "activate",
+                    lambda e, n=gno, c=chk: self._videoface_action(
+                        "promote",
+                        {"group_no": n, "person_name": e.get_text().strip(), "create_new": c.get_active()},
+                    ) if (e.get_text().strip() or c.get_active()) else None,
+                )
+
+                sug_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                sug_box.set_visible(False)
+
+                def _on_entry_changed(ent, n=gno, sb=sug_box):
+                    val = ent.get_text()
+                    self._vf_assign_inputs[n] = val
+                    while ch := sb.get_first_child():
+                        sb.remove(ch)
+                    q = _vf_norm_search(val)
+                    if not q or not people:
+                        sb.set_visible(False)
+                        return
+                    pref = [p for p in people if _vf_norm_search(p.get("name", "")).startswith(q)]
+                    cont = [p for p in people if not _vf_norm_search(p.get("name", "")).startswith(q) and q in _vf_norm_search(p.get("name", ""))]
+                    m = (pref + cont)[:5]
+                    if not m:
+                        sb.set_visible(False)
+                        return
+                    for p in m:
+                        nm = str(p.get("name") or "")
+                        bp = Gtk.Button(label=nm)
+                        bp.add_css_class("pill")
+                        bp.connect("clicked", lambda _btn, e_ref=ent, pnm=nm: (e_ref.set_text(pnm), e_ref.set_position(-1)))
+                        sb.append(bp)
+                    sb.set_visible(True)
+
+                entry.connect("changed", _on_entry_changed)
+                assign_row.append(entry)
+                assign_row.append(chk)
+                assign_row.append(btn_asg)
+                card.append(assign_row)
+                card.append(sug_box)
+                _on_entry_changed(entry)
+
+                row_g = Gtk.ListBoxRow()
+                row_g.set_child(card)
+                self.videoface_groups_list.append(row_g)
+
+        # Desglose técnico: ejecuciones con Deshacer + logs en vivo
+        runs = st.get("runs") or []
+        exp_runs = Adw.ExpanderRow(
+            title=f"{i18n_t('apps.videoface.runs_title', fallback='Últimas ejecuciones')} ({len(runs)})",
+            subtitle=i18n_t("apps.videoface.history_saved_sql", params={"count": snaps_cnt}, fallback=f"Historial SQLite: {snaps_cnt}"),
+        )
+        for r in runs[:8]:
+            rid = int(r.get("id") or 0)
+            rmode = str(r.get("mode") or "")
+            row_r = Adw.ActionRow(title=f"#{rid} · {rmode}", subtitle=str(r.get("notes") or ""))
+            if rmode in ("commit", "promote"):
+                btn_undo = Gtk.Button(label=i18n_t("apps.videoface.btn_undo", fallback="Deshacer"))
+                btn_undo.add_css_class("destructive-action")
+                btn_undo.set_valign(Gtk.Align.CENTER)
+                btn_undo.connect("clicked", lambda _b, x=rid: self._videoface_action("undo", {"run_id": x}))
+                row_r.add_suffix(btn_undo)
+            exp_runs.add_row(row_r)
+        self.videoface_tech_list.append(exp_runs)
+
+        logs = st.get("logs") or []
+        exp_logs = Adw.ExpanderRow(
+            title=i18n_t("apps.videoface.logs_title", fallback="Registro en vivo"),
+            subtitle=str(vf.get("last_log_line") or i18n_t("apps.videoface.logs_empty", fallback="Sin líneas disponibles")),
+        )
+        if logs:
+            lbl_log = Gtk.Label(label="\n".join(logs[-25:]), xalign=0)
+            lbl_log.set_selectable(True)
+            lbl_log.set_wrap(True)
+            lbl_log.add_css_class("monospace")
+            lbl_log.set_margin_top(6)
+            lbl_log.set_margin_bottom(6)
+            lbl_log.set_margin_start(10)
+            lbl_log.set_margin_end(10)
+            row_l = Gtk.ListBoxRow()
+            row_l.set_child(lbl_log)
+            exp_logs.add_row(row_l)
+        self.videoface_tech_list.append(exp_logs)
 
     def update_metrics(self, data):
         if not isinstance(data, dict):
@@ -3188,66 +3915,9 @@ class ProgramsView(Gtk.Box):
                 r.add_suffix(_make_mono_label(f"↓ {fmt_speed(t.get('dlspeed'))}  ↑ {fmt_speed(t.get('upspeed'))}"))
                 self.torrents_list.append(r)
 
-        _clear_list_box(self.videoface_list)
-        vf = data.get("videoface") or {}
-        if not vf.get("installed"):
-            self.videoface_list.append(
-                Adw.ActionRow(title=i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"))
-            )
-        else:
-            active = bool(vf.get("service_active"))
-            scanning = bool(vf.get("batch_running"))
-            st_lbl = (
-                i18n_t("apps.videoface.status_scanning", fallback="Escaneando lote")
-                if scanning
-                else (
-                    i18n_t("apps.videoface.status_active", fallback="Activo")
-                    if active
-                    else i18n_t("apps.videoface.status_inactive", fallback="Detenido")
-                )
-            )
-            imm_lbl = (
-                i18n_t("apps.videoface.immich_online", fallback="Immich conectado")
-                if vf.get("immich_online")
-                else i18n_t("apps.videoface.immich_offline", fallback="Immich desconectado")
-            )
-            model_lbl = str(vf.get("model") or "").strip()
-            recalc_cnt = int(vf.get("immich_face_jobs_pending") or 0)
-            title_parts = [st_lbl, imm_lbl]
-            if model_lbl:
-                title_parts.append(model_lbl)
-            if recalc_cnt > 0:
-                title_parts.append(f"Recalculando fotos ({recalc_cnt})")
-            row_main = Adw.ActionRow(
-                title=" · ".join(title_parts),
-                subtitle=(
-                    f"{i18n_t('apps.videoface.kpi_scanned', fallback='Vídeos')}: {vf.get('scanned_videos', 0)} · "
-                    f"{i18n_t('apps.videoface.kpi_faces', fallback='Caras')}: {vf.get('written_faces', 0)} · "
-                    f"{i18n_t('apps.videoface.kpi_groups', fallback='Grupos')}: {vf.get('unmatched_groups', 0)} · "
-                    f"{i18n_t('apps.videoface.kpi_runs', fallback='Runs')}: {vf.get('total_runs', 0)}"
-                ),
-            )
-            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            btn_box.set_valign(Gtk.Align.CENTER)
-            btn_toggle = Gtk.Button(
-                label=i18n_t("apps.videoface.btn_stop", fallback="Detener") if active else i18n_t("apps.videoface.btn_start", fallback="Iniciar")
-            )
-            btn_toggle.add_css_class("destructive-action" if active else "suggested-action")
-            btn_toggle.connect("clicked", lambda _b, a="stop" if active else "start": self._videoface_action(a))
-            btn_batch = Gtk.Button(label=i18n_t("apps.videoface.btn_scan_batch", fallback="Escanear lote"))
-            btn_batch.set_sensitive(not scanning)
-            btn_batch.connect("clicked", lambda _b: self._videoface_action("scan_batch", {"limit": 10}))
-            btn_box.append(btn_toggle)
-            btn_box.append(btn_batch)
-            row_main.add_suffix(btn_box)
-            self.videoface_list.append(row_main)
-            if vf.get("last_log_line"):
-                self.videoface_list.append(
-                    Adw.ActionRow(
-                        title=i18n_t("apps.videoface.logs_title", fallback="Registro en vivo"),
-                        subtitle=str(vf.get("last_log_line")),
-                    )
-                )
+        self._render_videoface(data.get("videoface") or {})
+        if not self._vf_status and self.stack.get_visible_child_name() == "media" and not self._vf_loading:
+            self.refresh_videoface_status()
 
 
 class SystemView(Gtk.Box):

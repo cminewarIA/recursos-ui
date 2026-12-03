@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Cpu,
   Database,
+  Eye,
+  Film,
+  MapPin,
   Play,
   RefreshCw,
   RotateCw,
@@ -14,8 +19,11 @@ import {
   Undo2,
   User,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
+  VideoFaceGroupDetailPayload,
+  VideoFaceGroupItem,
   VideoFacePersonItem,
   VideoFaceStatusPayload,
   VideoFaceSummary,
@@ -34,6 +42,33 @@ function normalizeSearch(s: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+function formatVideoDuration(durationMs?: number): string {
+  const ms = Number(durationMs || 0);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatTakenAt(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s.slice(0, 16);
+  return d.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 const AuthThumb: React.FC<{
@@ -282,6 +317,410 @@ const ImmichPersonAutocomplete: React.FC<{
   );
 };
 
+const VideoFaceGroupModal: React.FC<{
+  groupNo: number;
+  initialGroup?: VideoFaceGroupItem;
+  people: VideoFacePersonItem[];
+  assignValue: string;
+  createNew: boolean;
+  busy: boolean;
+  onAssignValueChange: (val: string) => void;
+  onCreateNewChange: (checked: boolean) => void;
+  onAssign: (forcedName?: string) => Promise<boolean>;
+  onClose: () => void;
+}> = ({
+  groupNo,
+  initialGroup,
+  people,
+  assignValue,
+  createNew,
+  busy,
+  onAssignValueChange,
+  onCreateNewChange,
+  onAssign,
+  onClose,
+}) => {
+  const { t } = useI18n();
+  const [detail, setDetail] = useState<VideoFaceGroupDetailPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [highlightedAssetId, setHighlightedAssetId] = useState<string | null>(null);
+  const [playingVideos, setPlayingVideos] = useState<Record<string, boolean>>({});
+  const videoCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setErrorMsg('');
+    setHighlightedAssetId(null);
+    setPlayingVideos({});
+
+    void (async () => {
+      try {
+        const res = await apiFetchJson<VideoFaceGroupDetailPayload>(
+          `/api/videoface/group-detail?group_no=${encodeURIComponent(String(groupNo))}`
+        );
+        if (!active) return;
+        if (res.ok && res.data && res.data.ok) {
+          setDetail(res.data);
+        } else {
+          setErrorMsg(res.data?.error || res.error || t('apps.videoface.modal_error'));
+        }
+      } catch {
+        if (active) setErrorMsg(t('apps.videoface.modal_error'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [groupNo, t]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const gMeta = detail?.group;
+  const clusters = detail?.clusters ?? [];
+  const videos = detail?.videos ?? [];
+  const repClusterId = gMeta?.rep_cluster_id ?? initialGroup?.cluster_id ?? 0;
+  const hasRepCrop = Boolean(gMeta?.has_crop ?? initialGroup?.has_crop);
+  const videosCount = gMeta?.videos_count ?? initialGroup?.videos_count ?? videos.length;
+  const clustersCount = gMeta?.clusters_count ?? initialGroup?.clusters_count ?? clusters.length;
+  const observations = gMeta?.observations ?? initialGroup?.observations ?? 0;
+  const bestDist = gMeta?.best_distance ?? initialGroup?.best_distance;
+
+  const jumpToVideo = (assetId: string) => {
+    setHighlightedAssetId(assetId);
+    const el = videoCardRefs.current[assetId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const triggerAssign = async (forcedName?: string) => {
+    const ok = await onAssign(forcedName);
+    if (ok) onClose();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('apps.videoface.group_label', { n: groupNo })}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-5 backdrop-blur-sm"
+    >
+      <div className="cockpit-bento flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden bg-white dark:bg-[#111f13] shadow-2xl border border-slate-200/80 dark:border-slate-700/80">
+        {/* Cabecera del inspector */}
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-3 sm:px-5 dark:border-slate-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <AuthThumb
+              url={`/api/videoface/crop?cluster_id=${repClusterId}`}
+              enabled={Boolean(hasRepCrop && repClusterId)}
+              alt={t('apps.videoface.group_label', { n: groupNo })}
+              className="h-12 w-12 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+              fallback={
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                  <ScanFace className="h-5 w-5" />
+                </div>
+              }
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  {t('apps.videoface.group_label', { n: groupNo })}
+                </h3>
+                {bestDist !== null && bestDist !== undefined && (
+                  <span className="cockpit-subtile rounded-full px-2 py-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    dist {bestDist.toFixed(3)}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {t('apps.videoface.modal_subtitle', {
+                  videos: videosCount,
+                  clusters: clustersCount,
+                  obs: observations,
+                })}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('apps.videoface.modal_close')}
+            className="cockpit-subtile inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Contenido desplazable: todas las caras agrupadas + vídeos */}
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-5">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500 dark:text-slate-400">
+              <RefreshCw className="h-4 w-4 animate-spin" />
+              <span>{t('apps.videoface.modal_loading')}</span>
+            </div>
+          ) : errorMsg ? (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-4 text-center text-xs text-rose-700 dark:text-rose-300">
+              {errorMsg}
+            </div>
+          ) : (
+            <>
+              {/* Bloque 1: Todas las caras agrupadas */}
+              <div>
+                <div className="mb-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    {t('apps.videoface.modal_faces_title', { count: clusters.length })}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('apps.videoface.modal_faces_hint')}
+                  </p>
+                </div>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(76px,1fr))] gap-2">
+                  {clusters.map((cl) => {
+                    const isSelectedVideo = highlightedAssetId === cl.asset_id;
+                    return (
+                      <button
+                        key={cl.cluster_id}
+                        type="button"
+                        onClick={() => jumpToVideo(cl.asset_id)}
+                        title={cl.filename || cl.asset_id}
+                        className={`cockpit-subtile group flex flex-col items-center overflow-hidden rounded-xl p-1 text-center transition-all cursor-pointer ${
+                          isSelectedVideo
+                            ? 'ring-2 ring-[#1e6b38] dark:ring-[#c6f19d]'
+                            : 'hover:ring-1 hover:ring-slate-400 dark:hover:ring-slate-500'
+                        }`}
+                      >
+                        <AuthThumb
+                          url={`/api/videoface/crop?cluster_id=${cl.cluster_id}`}
+                          enabled={Boolean(cl.has_crop)}
+                          alt={cl.filename || `#${cl.cluster_id}`}
+                          className="h-16 w-full rounded-lg object-cover"
+                          fallback={
+                            <div className="flex h-16 w-full items-center justify-center rounded-lg bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                              <ScanFace className="h-5 w-5" />
+                            </div>
+                          }
+                        />
+                        <div className="mt-1 flex w-full items-center justify-between px-0.5 font-mono text-[10px] tabular-nums text-slate-600 dark:text-slate-300">
+                          <span>{cl.observations}×</span>
+                          {cl.best_distance !== null && cl.best_distance !== undefined && (
+                            <span className="text-slate-400">{cl.best_distance.toFixed(2)}</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bloque 2: Lista de vídeos donde se ha detectado */}
+              <div>
+                <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  {t('apps.videoface.modal_videos_title', { count: videos.length })}
+                </h4>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {videos.map((v) => {
+                    const isHighlighted = highlightedAssetId === v.asset_id;
+                    const isPlaying = Boolean(playingVideos[v.asset_id]);
+                    const durLabel = formatVideoDuration(v.duration_ms);
+                    const dateLabel = formatTakenAt(v.taken_at);
+                    return (
+                      <div
+                        key={v.asset_id}
+                        ref={(el) => {
+                          videoCardRefs.current[v.asset_id] = el;
+                        }}
+                        className={`cockpit-subtile flex flex-col gap-2.5 rounded-2xl p-3 transition-all ${
+                          isHighlighted
+                            ? 'ring-2 ring-[#1e6b38] bg-[#1e6b38]/5 dark:ring-[#c6f19d] dark:bg-[#c6f19d]/5'
+                            : ''
+                        }`}
+                      >
+                        {/* Portada o reproductor de vídeo */}
+                        <div className="relative overflow-hidden rounded-xl bg-slate-950/90">
+                          {isPlaying ? (
+                            <div className="flex flex-col">
+                              <video
+                                controls
+                                autoPlay
+                                playsInline
+                                preload="metadata"
+                                className="aspect-video w-full bg-black object-contain"
+                                src={`/api/videoface/asset-video?asset_id=${encodeURIComponent(v.asset_id)}`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPlayingVideos((prev) => ({ ...prev, [v.asset_id]: false }))
+                                }
+                                className="flex items-center justify-center gap-1 bg-slate-900 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                              >
+                                <X className="h-3 w-3" />
+                                <span>{t('apps.videoface.video_hide_player')}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="relative aspect-video w-full">
+                              <AuthThumb
+                                url={`/api/videoface/asset-thumb?asset_id=${encodeURIComponent(v.asset_id)}&size=thumbnail`}
+                                enabled={Boolean(v.asset_id)}
+                                alt={v.filename || v.asset_id}
+                                className="h-full w-full object-cover"
+                                fallback={
+                                  <div className="flex h-full w-full items-center justify-center bg-slate-800 text-slate-400">
+                                    <Film className="h-8 w-8" />
+                                  </div>
+                                }
+                              />
+                              {durLabel && (
+                                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                                  <Clock className="h-2.5 w-2.5" />
+                                  {durLabel}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPlayingVideos((prev) => ({ ...prev, [v.asset_id]: true }))
+                                }
+                                className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-[#1e6b38] px-2.5 py-1 text-[11px] font-semibold text-white shadow hover:bg-[#18562d] dark:bg-[#c6f19d] dark:text-[#0f1f10] dark:hover:bg-[#b7ea88]"
+                              >
+                                <Play className="h-3 w-3 fill-current" />
+                                <span>{t('apps.videoface.video_play')}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Metadatos del vídeo */}
+                        <div className="min-w-0 space-y-1">
+                          <p
+                            className="truncate text-xs font-semibold text-slate-900 dark:text-white"
+                            title={v.filename || v.asset_id}
+                          >
+                            {v.filename || t('apps.videoface.video_unknown_name')}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            {dateLabel && (
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="h-3 w-3 shrink-0" />
+                                <span>{dateLabel}</span>
+                              </span>
+                            )}
+                            {v.location && (
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <MapPin className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{v.location}</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[10px] tabular-nums">
+                            <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 font-semibold text-[#1e6b38] dark:text-[#c6f19d]">
+                              {t('apps.videoface.video_obs', { obs: v.total_observations })}
+                            </span>
+                            <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {t('apps.videoface.video_faces_badge', { count: v.clusters_count })}
+                            </span>
+                            {v.min_distance !== null && v.min_distance !== undefined && (
+                              <span className="rounded-md bg-slate-200/60 px-1.5 py-0.5 text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">
+                                dist {v.min_distance.toFixed(3)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Tira de recortes faciales detectados dentro de este vídeo */}
+                        {v.clusters.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 border-t border-slate-200/60 pt-2 dark:border-slate-800">
+                            {v.clusters.map((vc) => (
+                              <div
+                                key={vc.cluster_id}
+                                className="flex flex-col items-center rounded-lg border border-slate-200/70 bg-white/60 p-0.5 dark:border-slate-700/70 dark:bg-slate-900/50"
+                              >
+                                <AuthThumb
+                                  url={`/api/videoface/crop?cluster_id=${vc.cluster_id}`}
+                                  enabled={Boolean(vc.has_crop)}
+                                  alt={`#${vc.cluster_id}`}
+                                  className="h-11 w-11 rounded-md object-cover"
+                                  fallback={
+                                    <div className="flex h-11 w-11 items-center justify-center rounded-md bg-slate-200 text-slate-500 dark:bg-slate-800">
+                                      <ScanFace className="h-4 w-4" />
+                                    </div>
+                                  }
+                                />
+                                <span className="mt-0.5 font-mono text-[9px] tabular-nums text-slate-500 dark:text-slate-400">
+                                  {vc.observations}×
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Pie: confirmar y asignar nombre de Immich directamente desde el modal */}
+        <div className="border-t border-slate-200/80 bg-slate-50/80 px-4 py-3 sm:px-5 dark:border-slate-800 dark:bg-[#0d190e]/80">
+          <p className="mb-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            {t('apps.videoface.modal_assign_title')}
+          </p>
+          <div className="flex flex-wrap items-start gap-2">
+            <ImmichPersonAutocomplete
+              value={assignValue}
+              people={people}
+              placeholder={t('apps.videoface.person_placeholder')}
+              onChange={onAssignValueChange}
+              onSubmit={(finalVal) => {
+                void triggerAssign(finalVal);
+              }}
+            />
+            <label className="inline-flex min-h-[36px] items-center gap-1.5 px-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createNew}
+                onChange={(e) => onCreateNewChange(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-700"
+              />
+              <span>{t('apps.videoface.create_new_person')}</span>
+            </label>
+            <button
+              type="button"
+              disabled={busy || (!assignValue.trim() && !createNew)}
+              onClick={() => {
+                void triggerAssign();
+              }}
+              className="cockpit-btn-accent inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>{t('apps.videoface.btn_assign')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotify }) => {
   const { t } = useI18n();
   const [statusData, setStatusData] = useState<VideoFaceStatusPayload | null>(null);
@@ -290,6 +729,7 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
   const [showTechnical, setShowTechnical] = useState(false);
   const [assignInputs, setAssignInputs] = useState<Record<number, string>>({});
   const [createNewFlags, setCreateNewFlags] = useState<Record<number, boolean>>({});
+  const [inspectGroupNo, setInspectGroupNo] = useState<number | null>(null);
 
   const loadFullStatus = useCallback(async () => {
     setLoading(true);
@@ -316,7 +756,7 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
   const runAction = async (
     actionKey: string,
     payload: Record<string, unknown>
-  ) => {
+  ): Promise<boolean> => {
     setBusyAction(actionKey);
     try {
       const res = await apiFetchJson<{ ok?: boolean; message?: string; error?: string }>(
@@ -330,9 +770,10 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
       if (res.ok) {
         onNotify?.(res.data?.message || t('apps.videoface.action_ok'));
         await loadFullStatus();
-      } else {
-        onNotify?.(res.data?.error || res.error || t('apps.videoface.action_error'), true);
+        return true;
       }
+      onNotify?.(res.data?.error || res.error || t('apps.videoface.action_error'), true);
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -544,10 +985,10 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
                 {groups.map((grp) => {
                   const inputVal = assignInputs[grp.group_no] || '';
                   const createNew = Boolean(createNewFlags[grp.group_no]);
-                  const handleAssign = (forcedName?: string) => {
+                  const handleAssign = async (forcedName?: string): Promise<boolean> => {
                     const targetName = (forcedName ?? inputVal).trim();
-                    if (!targetName && !createNew) return;
-                    void runAction(`promote-${grp.group_no}`, {
+                    if (!targetName && !createNew) return false;
+                    return runAction(`promote-${grp.group_no}`, {
                       action: 'promote',
                       group_no: grp.group_no,
                       person_name: targetName,
@@ -557,27 +998,43 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
                   return (
                     <div key={grp.group_no} className="cockpit-subtile flex flex-col gap-2.5 p-3">
                       <div className="flex items-center gap-3">
-                        <AuthThumb
-                          url={`/api/videoface/crop?cluster_id=${grp.cluster_id}`}
-                          enabled={Boolean(grp.has_crop && grp.cluster_id)}
-                          alt={t('apps.videoface.group_label', { n: grp.group_no })}
-                          className="h-20 w-20 shrink-0 rounded-xl object-cover border border-slate-200/80 dark:border-slate-700/80"
-                          fallback={
-                            <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
-                              <ScanFace className="h-7 w-7" />
-                            </div>
-                          }
-                        />
+                        <button
+                          type="button"
+                          onClick={() => setInspectGroupNo(grp.group_no)}
+                          title={t('apps.videoface.group_inspect_hint')}
+                          className="shrink-0 rounded-xl transition-all hover:ring-2 hover:ring-[#1e6b38] dark:hover:ring-[#c6f19d] cursor-pointer"
+                        >
+                          <AuthThumb
+                            url={`/api/videoface/crop?cluster_id=${grp.cluster_id}`}
+                            enabled={Boolean(grp.has_crop && grp.cluster_id)}
+                            alt={t('apps.videoface.group_label', { n: grp.group_no })}
+                            className="h-20 w-20 rounded-xl object-cover border border-slate-200/80 dark:border-slate-700/80"
+                            fallback={
+                              <div className="flex h-20 w-20 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
+                                <ScanFace className="h-7 w-7" />
+                              </div>
+                            }
+                          />
+                        </button>
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-semibold text-slate-900 dark:text-white">
                             {t('apps.videoface.group_label', { n: grp.group_no })}
                           </p>
-                          <p className="mt-0.5 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                            {t('apps.videoface.group_stats', {
-                              videos: grp.videos_count,
-                              obs: grp.observations,
-                            })}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setInspectGroupNo(grp.group_no)}
+                            title={t('apps.videoface.group_inspect_hint')}
+                            className="mt-0.5 -ml-1.5 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-mono text-xs tabular-nums text-[#1e6b38] hover:bg-[#1e6b38]/10 dark:text-[#c6f19d] dark:hover:bg-[#c6f19d]/12 cursor-pointer transition-colors"
+                          >
+                            <Film className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {t('apps.videoface.group_stats', {
+                                videos: grp.videos_count,
+                                obs: grp.observations,
+                              })}
+                            </span>
+                            <Eye className="h-3 w-3 shrink-0 opacity-75" />
+                          </button>
                           {grp.best_distance !== null && grp.best_distance !== undefined && (
                             <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-400">
                               dist {grp.best_distance.toFixed(3)}
@@ -712,6 +1169,35 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
             )}
           </div>
         </>
+      )}
+
+      {inspectGroupNo !== null && (
+        <VideoFaceGroupModal
+          groupNo={inspectGroupNo}
+          initialGroup={groups.find((g) => g.group_no === inspectGroupNo)}
+          people={people}
+          assignValue={assignInputs[inspectGroupNo] || ''}
+          createNew={Boolean(createNewFlags[inspectGroupNo])}
+          busy={busyAction !== null}
+          onAssignValueChange={(val) =>
+            setAssignInputs((prev) => ({ ...prev, [inspectGroupNo]: val }))
+          }
+          onCreateNewChange={(checked) =>
+            setCreateNewFlags((prev) => ({ ...prev, [inspectGroupNo]: checked }))
+          }
+          onAssign={(forcedName) => {
+            const targetName = (forcedName ?? assignInputs[inspectGroupNo] ?? '').trim();
+            const cNew = Boolean(createNewFlags[inspectGroupNo]);
+            if (!targetName && !cNew) return Promise.resolve(false);
+            return runAction(`promote-${inspectGroupNo}`, {
+              action: 'promote',
+              group_no: inspectGroupNo,
+              person_name: targetName,
+              create_new: cNew,
+            });
+          }}
+          onClose={() => setInspectGroupNo(null)}
+        />
       )}
     </section>
   );

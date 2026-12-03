@@ -7322,19 +7322,34 @@ function emitStandaloneStaticHtmlPlugin(): Plugin {
       const staticOutPath = path.join(staticDir, 'index.html');
       if (!fs.existsSync(distHtmlPath)) return;
 
-      // Mirror dist/assets -> static/assets so server.py always serves chunks even when run standalone
+      let html = fs.readFileSync(distHtmlPath, 'utf-8');
+      const activeAssets = new Set<string>();
+      for (const m of html.matchAll(/\/assets\/(index-[A-Za-z0-9_-]+\.(?:js|css))/g)) {
+        if (m[1]) activeAssets.add(m[1]);
+      }
+
+      // Mirror active dist/assets -> static/assets and purge stale hashed index-* bundles from both directories
       const distAssetsDir = path.join(distDir, 'assets');
       const staticAssetsDir = path.join(staticDir, 'assets');
       if (fs.existsSync(distAssetsDir)) {
         try {
+          if (activeAssets.size > 0) {
+            for (const existing of fs.readdirSync(distAssetsDir)) {
+              if (/^index-[A-Za-z0-9_-]+\.(js|css)$/.test(existing) && !activeAssets.has(existing)) {
+                fs.unlinkSync(path.join(distAssetsDir, existing));
+              }
+            }
+          }
           fs.mkdirSync(staticAssetsDir, { recursive: true });
-          // Remove stale hashed index-* bundles from static/assets before mirroring fresh build
           for (const existing of fs.readdirSync(staticAssetsDir)) {
             if (/^index-[A-Za-z0-9_-]+\.(js|css)$/.test(existing)) {
               fs.unlinkSync(path.join(staticAssetsDir, existing));
             }
           }
           for (const entry of fs.readdirSync(distAssetsDir)) {
+            if (activeAssets.size > 0 && /^index-[A-Za-z0-9_-]+\.(js|css)$/.test(entry) && !activeAssets.has(entry)) {
+              continue;
+            }
             const srcPath = path.join(distAssetsDir, entry);
             const dstPath = path.join(staticAssetsDir, entry);
             if (fs.statSync(srcPath).isFile()) {
@@ -7345,8 +7360,6 @@ function emitStandaloneStaticHtmlPlugin(): Plugin {
           // Best-effort mirror
         }
       }
-
-      let html = fs.readFileSync(distHtmlPath, 'utf-8');
 
       // Inline compiled stylesheet tags into <style> inside <head>
       html = html.replace(/<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["'][^>]*>/gi, (full, href) => {

@@ -18,6 +18,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -945,6 +946,60 @@ class ServerConnectionManager:
         except Exception as exc:
             return {"error": str(exc)}, 0
 
+    def api_get_bytes(self, path, timeout=10.0):
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return b"", (403 if self.is_revoked else 0), ""
+        url = f"{base}{path if path.startswith('/') else '/' + path}"
+        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                ct = str(resp.headers.get("Content-Type") or "").strip()
+                return raw, resp.status, ct
+        except urllib.error.HTTPError as he:
+            if he.code == 403 and self._is_revocation_response(path, {}):
+                self.is_revoked = True
+                self.pending_unlock_url = base
+                self.active_url = ""
+                self.connection_mode = "REVOKED"
+                self._save_config()
+            return b"", he.code, ""
+        except Exception:
+            return b"", 0, ""
+
+    def api_download_to_temp(self, path, suffix=".mp4", timeout=30.0):
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return "", (403 if self.is_revoked else 0)
+        url = f"{base}{path if path.startswith('/') else '/' + path}"
+        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        tmp_path = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with tempfile.NamedTemporaryFile(delete=False, prefix="recursos_vf_", suffix=suffix) as tf:
+                    tmp_path = tf.name
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        tf.write(chunk)
+                return tmp_path, resp.status
+        except urllib.error.HTTPError as he:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return "", he.code
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return "", 0
+
     def api_delete(self, path, timeout=8.0):
         base = (self.active_url or "").strip().rstrip("/")
         if not base or self.is_revoked:
@@ -974,6 +1029,60 @@ class ServerConnectionManager:
             return err_body, he.code
         except Exception as exc:
             return {"error": str(exc)}, 0
+
+    def api_get_bytes(self, path, timeout=10.0):
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return b"", (403 if self.is_revoked else 0), ""
+        url = f"{base}{path if path.startswith('/') else '/' + path}"
+        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                ct = str(resp.headers.get("Content-Type") or "").strip()
+                return raw, resp.status, ct
+        except urllib.error.HTTPError as he:
+            if he.code == 403 and self._is_revocation_response(path, {}):
+                self.is_revoked = True
+                self.pending_unlock_url = base
+                self.active_url = ""
+                self.connection_mode = "REVOKED"
+                self._save_config()
+            return b"", he.code, ""
+        except Exception:
+            return b"", 0, ""
+
+    def api_download_to_temp(self, path, suffix=".mp4", timeout=30.0):
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return "", (403 if self.is_revoked else 0)
+        url = f"{base}{path if path.startswith('/') else '/' + path}"
+        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        tmp_path = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with tempfile.NamedTemporaryFile(delete=False, prefix="recursos_vf_", suffix=suffix) as tf:
+                    tmp_path = tf.name
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        tf.write(chunk)
+                return tmp_path, resp.status
+        except urllib.error.HTTPError as he:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return "", he.code
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return "", 0
 
     def api_get_metrics_history(self, window_sec=3600, before_ts=None, after_ts=None, limit=180):
         qs = {"window_sec": str(window_sec), "limit": str(int(limit))}

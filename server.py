@@ -26,6 +26,7 @@ import glob
 import shutil
 import urllib.request
 import urllib.parse
+import urllib.error
 
 try:
     import tomllib
@@ -1369,8 +1370,10 @@ def _resolve_tg_data_file(filename, fallback_dir=None):
     ])
     if fallback_dir and os.path.isdir(fallback_dir):
         candidates.append(os.path.join(fallback_dir, filename))
-    elif os.path.isdir("/home/servidor/scripts"):
-        candidates.append(os.path.join("/home/servidor/scripts", filename))
+    else:
+        home_scripts = os.path.join(os.path.expanduser("~"), "scripts")
+        if os.path.isdir(home_scripts):
+            candidates.append(os.path.join(home_scripts, filename))
     for cand in candidates:
         if os.path.exists(cand):
             return cand
@@ -1959,8 +1962,9 @@ def telegram_bot_polling_worker():
                     env_scripts = os.environ.get("RECURSOS_SCRIPTS_DIR", "").strip()
                     if env_scripts:
                         sync_candidates.insert(0, os.path.join(env_scripts, "sync_pihole_devices.py"))
-                    if os.path.isdir("/home/servidor/scripts"):
-                        sync_candidates.append("/home/servidor/scripts/sync_pihole_devices.py")
+                    home_scripts = os.path.join(os.path.expanduser("~"), "scripts")
+                    if os.path.isdir(home_scripts):
+                        sync_candidates.append(os.path.join(home_scripts, "sync_pihole_devices.py"))
                     sync_script = next((p for p in sync_candidates if os.path.isfile(p)), None)
                     if sync_script:
                         try:
@@ -2556,24 +2560,6 @@ def fetch_system_logs(priority_max=3, limit=80, force=False):
         }
 
     return result
-
-def get_system_errors_summary():
-    """Devuelve un resumen ultraligero de fallos para incluirlo en /api/metrics."""
-    data = fetch_system_logs(priority_max=3, limit=50)
-    counts = data.get("counts_by_category", {})
-    total = data.get("total_errors", 0)
-    failed_u = data.get("failed_units_count", 0)
-    return {
-        "total": total,
-        "total_errors": total,
-        "failed_units_count": failed_u,
-        "docker_errors": counts.get("docker", 0),
-        "service_errors": counts.get("service", 0),
-        "kernel_errors": counts.get("kernel", 0),
-        "system_errors": counts.get("system", 0),
-        "healthy": (total == 0 and failed_u == 0),
-        "last_sync": data.get("fetched_at", "--")
-    }
 
 PORT_SERVICE_LABELS = {
     20: "FTP Datos",
@@ -3176,6 +3162,21 @@ def init_geoip_history_db():
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS videoface_group_clusters (
+                    cluster_id INTEGER PRIMARY KEY,
+                    group_no INTEGER NOT NULL,
+                    asset_id TEXT NOT NULL,
+                    run_id INTEGER DEFAULT 0,
+                    filename TEXT DEFAULT '',
+                    duration_ms INTEGER DEFAULT 0,
+                    taken_at TEXT DEFAULT '',
+                    observations INTEGER DEFAULT 0,
+                    best_distance REAL,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_group_clusters_group ON videoface_group_clusters(group_no, observations DESC);")
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS device_series_history (
                     ts REAL NOT NULL,
                     entity_kind TEXT NOT NULL,
@@ -3293,29 +3294,6 @@ def record_service_console_log(message, level="INFO", source="server", command="
                         pass
     finally:
         _SERVICE_CONSOLE_IN_PROGRESS.active = False
-
-
-def prune_service_console_logs(now_ts=None):
-    """Elimina cualquier registro de consola con más de 24 horas de antigüedad."""
-    ts_ref = float(now_ts if now_ts is not None else time.time())
-    cutoff_ts = ts_ref - SERVICE_CONSOLE_RETENTION_SECONDS
-    init_geoip_history_db()
-    with _SERVICE_CONSOLE_LOCK:
-        conn = None
-        try:
-            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
-            cur = conn.execute("DELETE FROM service_console_logs WHERE ts < ?", (cutoff_ts,))
-            deleted = cur.rowcount if cur.rowcount is not None else 0
-            conn.commit()
-            return deleted
-        except Exception:
-            return 0
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
 
 def query_service_console_logs(after_id=0, window="24h", level="", q="", limit=350):
@@ -3510,10 +3488,15 @@ def read_native_client_version(filename):
 
 
 def _parse_semver_tuple(ver_str):
-    nums = [int(p) for p in re.findall(r"\d+", str(ver_str or ""))[:3]]
-    while len(nums) < 3:
-        nums.append(0)
-    return tuple(nums)
+    try:
+        clean = str(ver_str or "0").strip().lstrip("vV")
+        clean = clean.split("-")[0].split("+")[0]
+        nums = [int(p) for p in re.findall(r"\d+", clean)[:3]]
+        while len(nums) < 3:
+            nums.append(0)
+        return tuple(nums)
+    except Exception:
+        return (0, 0, 0)
 
 
 def _extract_asset_version(asset_name, fallback_ver=""):
@@ -8784,16 +8767,17 @@ def detect_system_dns_domain():
         "/etc/nginx/nginx.conf",
         "/etc/crontab"
     ]
-    if os.path.isdir("/home/servidor"):
+    home_dir = os.path.expanduser("~")
+    if home_dir and os.path.isdir(home_dir):
         candidate_files.extend([
-            "/home/servidor/Caddyfile",
-            "/home/servidor/servicios/caddy/Caddyfile",
-            "/home/servidor/docker/caddy/Caddyfile",
-            "/home/servidor/duckdns/duck.sh",
-            "/home/servidor/servicios/duckdns/duck.sh",
+            os.path.join(home_dir, "Caddyfile"),
+            os.path.join(home_dir, "servicios", "caddy", "Caddyfile"),
+            os.path.join(home_dir, "docker", "caddy", "Caddyfile"),
+            os.path.join(home_dir, "duckdns", "duck.sh"),
+            os.path.join(home_dir, "servicios", "duckdns", "duck.sh"),
         ])
 
-    for base_search in ["/etc/nginx/conf.d", "/etc/nginx/sites-enabled", "/home/servidor"]:
+    for base_search in ["/etc/nginx/conf.d", "/etc/nginx/sites-enabled", home_dir]:
         if os.path.isdir(base_search):
             try:
                 for entry in os.listdir(base_search):
@@ -8905,17 +8889,6 @@ def get_display_version(pkg_ver=None):
         return env_disp
     return ver
 
-def _parse_semver_tuple(ver_str):
-    try:
-        clean = str(ver_str or "0").strip().lstrip("vV")
-        clean = clean.split("-")[0].split("+")[0]
-        parts = [int(p) for p in clean.split(".") if p.isdigit()]
-        while len(parts) < 3:
-            parts.append(0)
-        return tuple(parts[:3])
-    except Exception:
-        return (0, 0, 0)
-
 AUTO_INSTALL_CONFIG_FILE = os.path.join(BASE_DIR, "auto_install_config.json")
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_EXEC_LOCK = threading.Lock()
@@ -8976,10 +8949,10 @@ def get_installed_deb_version():
 
 def ensure_local_deb_built_and_installed(target_version=None, force_rebuild=False, allow_install=True):
     """
-    Compila el paquete `dist/recursos-cockpit_${VERSION}_amd64.deb` si no existe (o si force_rebuild=True)
+    Compila el paquete `dist/recursos-cockpit_${UBUNTU_VERSION}_amd64.deb` si no existe (o si force_rebuild=True)
     y lo instala inmediatamente en el sistema operativo cuando corresponde.
     """
-    ver = (target_version or get_app_version()).strip()
+    ver = (target_version or read_native_client_version("UBUNTU_VERSION")).strip()
     deb_rel = os.path.join("dist", f"recursos-cockpit_{ver}_amd64.deb")
     deb_abs = os.path.join(BASE_DIR, deb_rel)
     build_script = os.path.join(BASE_DIR, "packaging", "build_deb.sh")
@@ -9384,13 +9357,19 @@ def perform_auto_update_and_install(trigger_source="auto", do_git_pull=True, for
         in_perm_cooldown = (time.time() < AUTO_INSTALL_STATE.get("perm_cooldown_until", 0.0))
         desktop_installed = os.path.isfile("/usr/bin/recursos-cockpit")
         should_install_deb = bool(desktop_installed or is_manual or trigger_source == "local_package_detected")
+        ubuntu_ver = read_native_client_version("UBUNTU_VERSION")
+        inst_deb_ver = get_installed_deb_version()
         if in_perm_cooldown and not is_manual:
             deb_ok = False
             deb_log = "Instalación del paquete local en espera (sin permisos sudo)."
         else:
+            needs_deb_rebuild = bool(
+                code_updated
+                and (not inst_deb_ver or _parse_semver_tuple(inst_deb_ver) < _parse_semver_tuple(ubuntu_ver))
+            )
             deb_ok, deb_log = ensure_local_deb_built_and_installed(
-                new_ver,
-                force_rebuild=code_updated,
+                ubuntu_ver,
+                force_rebuild=needs_deb_rebuild,
                 allow_install=should_install_deb,
             )
         if deb_log:
@@ -9459,13 +9438,16 @@ def auto_install_watcher_worker():
         try:
             if AUTO_INSTALL_STATE.get("enabled", True):
                 now_ts = time.time()
-                ver_target = get_app_version()
+                ver_target = read_native_client_version("UBUNTU_VERSION")
                 inst_ver = get_installed_deb_version()
                 build_script = os.path.join(BASE_DIR, "packaging", "build_deb.sh")
                 in_perm_cooldown = (now_ts < AUTO_INSTALL_STATE.get("perm_cooldown_until", 0.0))
                 if not in_perm_cooldown and os.path.isfile(build_script) and os.path.isfile("/usr/bin/recursos-cockpit") and (
                     not inst_ver
-                    or _parse_semver_tuple(inst_ver) < _parse_semver_tuple(ver_target)
+                    or (
+                        _is_compatible_native_version(inst_ver, ver_target)
+                        and _parse_semver_tuple(inst_ver) < _parse_semver_tuple(ver_target)
+                    )
                 ):
                     perform_auto_update_and_install(trigger_source="local_package_detected", do_git_pull=False)
 
@@ -12695,11 +12677,6 @@ def _resolve_transport_info(kind, fstype, tran, dev_name):
     return tkey, get_hardware_transport_label(tkey, base_dir=BASE_DIR)
 
 
-def _format_transport_badge(kind, fstype, tran, dev_name):
-    _, label = _resolve_transport_info(kind, fstype, tran, dev_name)
-    return label
-
-
 def _compute_pool_key(kind, dev_name, mpoint, total_bytes, blk_meta=None):
     if kind == "network":
         dn = (dev_name or "").strip()
@@ -13001,6 +12978,8 @@ _VIDEOFACE_PEOPLE_CACHE = {"ts": 0.0, "items": []}
 _VIDEOFACE_UNIT_EXISTS_CACHE = {"ts": 0.0, "unit": "", "exists": False}
 _VIDEOFACE_JOBS_CACHE = {"ts": 0.0, "pending": 0}
 _VIDEOFACE_LAST_SNAPSHOT = {"ts": 0.0, "sig": None}
+_VIDEOFACE_ASSET_META_CACHE = {}
+_VIDEOFACE_ASSET_META_LOCK = threading.Lock()
 
 
 def _discover_videoface_config():
@@ -13511,6 +13490,7 @@ def get_videoface_full_status():
                 groups_list.append({
                     "group_no": int(gr["group_no"]),
                     "cluster_id": int(crop_row["id"]) if crop_row else int(gr["rep_id"]),
+                    "clusters_count": int(gr["clips_count"] or 0),
                     "videos_count": int(gr["videos_count"] or 0),
                     "observations": int(gr["total_observations"] or 0),
                     "best_distance": round(float(gr["min_distance"]), 3) if gr["min_distance"] is not None else None,
@@ -13578,8 +13558,98 @@ def get_videoface_full_status():
     }
 
 
+def _is_valid_uuid(val):
+    return bool(re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(val or "").strip()))
+
+
+def _parse_immich_duration_ms(raw_dur):
+    """Convierte duraciones de Immich (ms numéricos o cadena HH:MM:SS.mmm) a milisegundos."""
+    if raw_dur is None or raw_dur == "":
+        return 0
+    if isinstance(raw_dur, (int, float)):
+        return max(0, int(raw_dur))
+    s = str(raw_dur).strip()
+    if not s:
+        return 0
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            if len(parts) == 3:
+                hrs = float(parts[0])
+                mins = float(parts[1])
+                secs = float(parts[2])
+                return max(0, int((hrs * 3600 + mins * 60 + secs) * 1000))
+            if len(parts) == 2:
+                mins = float(parts[0])
+                secs = float(parts[1])
+                return max(0, int((mins * 60 + secs) * 1000))
+        except Exception:
+            return 0
+    try:
+        return max(0, int(float(s)))
+    except Exception:
+        return 0
+
+
+def _get_immich_asset_meta(cfg, asset_id):
+    """Obtiene metadatos básicos de un vídeo en Immich con caché en memoria (TTL 1800 s)."""
+    aid = str(asset_id or "").strip()
+    default_meta = {
+        "asset_id": aid,
+        "filename": "",
+        "duration_ms": 0,
+        "taken_at": "",
+        "location": "",
+    }
+    if not _is_valid_uuid(aid):
+        return default_meta
+    now_mono = time.monotonic()
+    with _VIDEOFACE_ASSET_META_LOCK:
+        cached = _VIDEOFACE_ASSET_META_CACHE.get(aid)
+        if cached and (now_mono - cached["ts"]) < 1800.0:
+            return dict(cached["data"])
+
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not api_key or not base_url:
+        return default_meta
+
+    meta = dict(default_meta)
+    try:
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/api/assets/{aid}",
+            headers={"x-api-key": api_key, "Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as res:
+            raw = json.loads(res.read().decode("utf-8"))
+        exif = raw.get("exifInfo") or {}
+        city = str(exif.get("city") or "").strip()
+        country = str(exif.get("country") or "").strip()
+        loc = ", ".join(p for p in (city, country) if p)
+        meta = {
+            "asset_id": aid,
+            "filename": str(raw.get("originalFileName") or "").strip(),
+            "duration_ms": _parse_immich_duration_ms(raw.get("duration")),
+            "taken_at": str(exif.get("dateTimeOriginal") or raw.get("localDateTime") or raw.get("fileCreatedAt") or "").strip(),
+            "location": loc,
+        }
+        with _VIDEOFACE_ASSET_META_LOCK:
+            if len(_VIDEOFACE_ASSET_META_CACHE) > 2000:
+                cutoff = now_mono - 900.0
+                stale = [k for k, v in _VIDEOFACE_ASSET_META_CACHE.items() if v["ts"] < cutoff]
+                for k in stale:
+                    _VIDEOFACE_ASSET_META_CACHE.pop(k, None)
+                if len(_VIDEOFACE_ASSET_META_CACHE) > 2000:
+                    _VIDEOFACE_ASSET_META_CACHE.clear()
+            _VIDEOFACE_ASSET_META_CACHE[aid] = {"ts": now_mono, "data": dict(meta)}
+    except Exception:
+        pass
+    return meta
+
+
 def get_videoface_person_thumb(person_id):
-    if not re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(person_id or "").strip()):
+    if not _is_valid_uuid(person_id):
         return None
     cfg = _discover_videoface_config()
     api_key = cfg.get("immich_api_key", "")
@@ -13620,6 +13690,218 @@ def get_videoface_crop_jpeg(cluster_id):
             except Exception:
                 pass
     return None
+
+
+def get_videoface_asset_thumb(asset_id, size="thumbnail"):
+    aid = str(asset_id or "").strip()
+    if not _is_valid_uuid(aid):
+        return None, None
+    sz = "preview" if str(size or "").strip().lower() == "preview" else "thumbnail"
+    cfg = _discover_videoface_config()
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not cfg["installed"] or not api_key or not base_url:
+        return None, None
+    try:
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/api/assets/{aid}/thumbnail?size={sz}",
+            headers={"x-api-key": api_key},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as res:
+            if res.status == 200:
+                ct = res.headers.get("Content-Type") or ("image/jpeg" if sz == "preview" else "image/webp")
+                return res.read(), ct
+    except Exception:
+        pass
+    return None, None
+
+
+def get_videoface_group_detail(group_no):
+    """Devuelve todas las caras agrupadas y vídeos donde aparece un grupo facial."""
+    cfg = _discover_videoface_config()
+    db_path = cfg.get("state_db", "")
+    if not cfg["installed"] or not db_path or not os.path.isfile(db_path):
+        return {"ok": False, "error": "ImmichVideoFace no está disponible."}
+    try:
+        gno = int(group_no)
+    except Exception:
+        gno = 0
+    if gno <= 0:
+        return {"ok": False, "error": "Identificador de grupo inválido."}
+
+    rows = []
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.5)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT
+                id,
+                run_id,
+                asset_id,
+                observations,
+                image_width,
+                image_height,
+                x,
+                y,
+                width,
+                height,
+                best_distance,
+                created_at,
+                CASE WHEN crop_jpeg IS NOT NULL AND length(crop_jpeg) > 0 THEN 1 ELSE 0 END AS has_crop
+            FROM unmatched_clusters
+            WHERE group_no = ? AND promoted_to IS NULL
+            ORDER BY observations DESC, id ASC
+            """,
+            (gno,),
+        ).fetchall()
+    except Exception as exc:
+        return {"ok": False, "error": f"Error leyendo estado local: {exc}"}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if not rows:
+        return {"ok": False, "error": "Grupo no encontrado o ya asignado."}
+
+    unique_assets = list(dict.fromkeys(str(r["asset_id"] or "").strip() for r in rows if str(r["asset_id"] or "").strip()))
+    meta_by_asset = {}
+    if unique_assets:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, len(unique_assets))) as pool:
+            futures = {aid: pool.submit(_get_immich_asset_meta, cfg, aid) for aid in unique_assets}
+            for aid, fut in futures.items():
+                try:
+                    meta_by_asset[aid] = fut.result(timeout=4.0)
+                except Exception:
+                    meta_by_asset[aid] = {
+                        "asset_id": aid,
+                        "filename": "",
+                        "duration_ms": 0,
+                        "taken_at": "",
+                        "location": "",
+                    }
+
+    clusters_list = []
+    videos_map = {}
+    total_obs = 0
+    min_group_dist = None
+    rep_cluster_id = int(rows[0]["id"])
+    has_any_crop = False
+
+    for r in rows:
+        cid = int(r["id"])
+        aid = str(r["asset_id"] or "").strip()
+        obs = int(r["observations"] or 0)
+        dist = round(float(r["best_distance"]), 3) if r["best_distance"] is not None else None
+        has_crop = bool(r["has_crop"])
+        if has_crop and not has_any_crop:
+            rep_cluster_id = cid
+            has_any_crop = True
+        total_obs += obs
+        if dist is not None and (min_group_dist is None or dist < min_group_dist):
+            min_group_dist = dist
+
+        ameta = meta_by_asset.get(aid) or {}
+        c_item = {
+            "cluster_id": cid,
+            "asset_id": aid,
+            "run_id": int(r["run_id"] or 0),
+            "filename": ameta.get("filename", ""),
+            "observations": obs,
+            "best_distance": dist,
+            "has_crop": has_crop,
+            "created_at": float(r["created_at"] or 0),
+            "bbox": {
+                "x": int(r["x"] or 0),
+                "y": int(r["y"] or 0),
+                "width": int(r["width"] or 0),
+                "height": int(r["height"] or 0),
+                "image_width": int(r["image_width"] or 0),
+                "image_height": int(r["image_height"] or 0),
+            },
+        }
+        clusters_list.append(c_item)
+
+        ventry = videos_map.get(aid)
+        if ventry is None:
+            ventry = {
+                "asset_id": aid,
+                "filename": ameta.get("filename", ""),
+                "duration_ms": int(ameta.get("duration_ms") or 0),
+                "taken_at": ameta.get("taken_at", ""),
+                "location": ameta.get("location", ""),
+                "total_observations": 0,
+                "min_distance": None,
+                "clusters_count": 0,
+                "clusters": [],
+            }
+            videos_map[aid] = ventry
+        ventry["total_observations"] += obs
+        ventry["clusters_count"] += 1
+        if dist is not None and (ventry["min_distance"] is None or dist < ventry["min_distance"]):
+            ventry["min_distance"] = dist
+        ventry["clusters"].append(c_item)
+
+    videos_list = sorted(
+        videos_map.values(),
+        key=lambda v: (-int(v["total_observations"]), -int(v["clusters_count"]), str(v.get("filename") or v["asset_id"])),
+    )
+
+    # Persistir detalle de clusters en recursos_history.db para trazabilidad histórica unificada
+    try:
+        init_geoip_history_db()
+        now_ts = time.time()
+        with GEOIP_HISTORY_DB_LOCK:
+            hconn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            try:
+                hconn.execute("DELETE FROM videoface_group_clusters WHERE group_no = ?", (gno,))
+                for c in clusters_list:
+                    ameta = meta_by_asset.get(c["asset_id"]) or {}
+                    hconn.execute(
+                        """
+                        INSERT OR REPLACE INTO videoface_group_clusters
+                            (cluster_id, group_no, asset_id, run_id, filename, duration_ms, taken_at, observations, best_distance, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(c["cluster_id"]),
+                            gno,
+                            str(c["asset_id"]),
+                            int(c["run_id"]),
+                            str(c["filename"] or ""),
+                            int(ameta.get("duration_ms") or 0),
+                            str(ameta.get("taken_at") or ""),
+                            int(c["observations"]),
+                            float(c["best_distance"]) if c["best_distance"] is not None else None,
+                            now_ts,
+                        ),
+                    )
+                hconn.commit()
+            finally:
+                hconn.close()
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "group": {
+            "group_no": gno,
+            "rep_cluster_id": rep_cluster_id,
+            "videos_count": len(videos_list),
+            "clusters_count": len(clusters_list),
+            "observations": total_obs,
+            "best_distance": min_group_dist,
+            "has_crop": has_any_crop,
+        },
+        "clusters": clusters_list,
+        "videos": videos_list,
+    }
 
 
 def _create_immich_person(cfg, person_name):
@@ -13994,8 +14276,9 @@ def fetch_docker_worker():
                     os.path.join(BASE_DIR, "emby", "library.db"),
                     os.path.join(BASE_DIR, "..", "emby", "programdata", "data", "library.db"),
                 ]
-                if os.path.exists("/home/servidor/servicios/emby/programdata/data/library.db"):
-                    emby_candidates.append("/home/servidor/servicios/emby/programdata/data/library.db")
+                home_emby_db = os.path.join(os.path.expanduser("~"), "servicios", "emby", "programdata", "data", "library.db")
+                if os.path.exists(home_emby_db):
+                    emby_candidates.append(home_emby_db)
                 emby_db = next((p for p in emby_candidates if p and os.path.isfile(p)), "")
                 if emby_db and os.path.exists(emby_db):
                     conn_emby = None
@@ -14056,8 +14339,9 @@ def fetch_docker_worker():
                     os.path.join(BASE_DIR, "estado.json"),
                     os.path.join(BASE_DIR, "..", "control_acceso_s10", "estado.json"),
                 ]
-                if os.path.exists("/home/servidor/servicios/control_acceso_s10/estado.json"):
-                    st_candidates.append("/home/servidor/servicios/control_acceso_s10/estado.json")
+                home_st_file = os.path.join(os.path.expanduser("~"), "servicios", "control_acceso_s10", "estado.json")
+                if os.path.exists(home_st_file):
+                    st_candidates.append(home_st_file)
                 st_file = next((p for p in st_candidates if p and os.path.isfile(p)), "")
                 if st_file and os.path.exists(st_file):
                     with open(st_file, "r") as pf:
@@ -14218,7 +14502,8 @@ def _build_duckdns_candidates(filename, extra_paths=None):
     for ep in (extra_paths or []):
         if os.path.exists(ep):
             cands.append(ep)
-    for sp in [f"/home/servidor/servicios/duckdns/{filename}", f"/home/servidor/duckdns/{filename}"]:
+    home_dir = os.path.expanduser("~")
+    for sp in [os.path.join(home_dir, "servicios", "duckdns", filename), os.path.join(home_dir, "duckdns", filename)]:
         if os.path.exists(sp):
             cands.append(sp)
     return cands
@@ -18709,6 +18994,127 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(jpeg_bytes)
             return
 
+        elif clean_path == "/api/videoface/group-detail":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                gno = int((qs.get("group_no") or ["0"])[0])
+            except Exception:
+                gno = 0
+            if gno <= 0:
+                resp = json.dumps({"ok": False, "error": "group_no inválido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            detail_payload = get_videoface_group_detail(gno)
+            status_code = 200 if detail_payload.get("ok") else 404
+            resp = json.dumps(detail_payload).encode('utf-8')
+            self.send_response(status_code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            if auth.get("new_token"):
+                self.send_header('Set-Cookie', get_cookie_header_value(self, auth["new_token"]))
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        elif clean_path == "/api/videoface/asset-thumb":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            aid = str((qs.get("asset_id") or [""])[0]).strip()
+            sz = str((qs.get("size") or ["thumbnail"])[0]).strip()
+            img_bytes, img_ct = get_videoface_asset_thumb(aid, size=sz) if aid else (None, None)
+            if not img_bytes:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', img_ct or 'image/webp')
+            self.send_header('Cache-Control', 'private, max-age=600')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(img_bytes)))
+            self.end_headers()
+            self.wfile.write(img_bytes)
+            return
+
+        elif clean_path == "/api/videoface/asset-video":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            aid = str((qs.get("asset_id") or [""])[0]).strip()
+            if not _is_valid_uuid(aid):
+                self.send_response(400)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            cfg = _discover_videoface_config()
+            api_key = cfg.get("immich_api_key", "")
+            base_url = cfg.get("immich_url", "")
+            if not cfg["installed"] or not api_key or not base_url:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            hdrs = {"x-api-key": api_key}
+            range_hdr = self.headers.get("Range")
+            if range_hdr:
+                hdrs["Range"] = range_hdr
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/api/assets/{aid}/video/playback",
+                headers=hdrs,
+                method="GET",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=15.0) as upstream:
+                    self.send_response(upstream.status)
+                    self.send_header('Content-Type', upstream.headers.get('Content-Type') or 'video/mp4')
+                    if upstream.headers.get('Content-Length'):
+                        self.send_header('Content-Length', upstream.headers.get('Content-Length'))
+                    if upstream.headers.get('Content-Range'):
+                        self.send_header('Content-Range', upstream.headers.get('Content-Range'))
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_header('Cache-Control', 'private, max-age=300')
+                    self.send_security_headers()
+                    self.end_headers()
+                    while True:
+                        chunk = upstream.read(65536)
+                        if not chunk:
+                            break
+                        try:
+                            self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError):
+                            break
+            except urllib.error.HTTPError as he:
+                self.send_response(he.code)
+                if he.headers and he.headers.get('Content-Range'):
+                    self.send_header('Content-Range', he.headers.get('Content-Range'))
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_security_headers()
+                self.end_headers()
+            except Exception:
+                self.send_response(502)
+                self.send_security_headers()
+                self.end_headers()
+            return
+
         # 1.1 CONFIGURACIÓN Y ESTADO DE MOTOR DE MAPAS (OpenStreetMap / ArcGIS Libre sin API Key)
         elif clean_path == "/api/maps/config":
             resp = json.dumps({
@@ -19304,7 +19710,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             clean_path.startswith("/download/recursos-cockpit") and clean_path.endswith(".deb")
         ):
             dist_dir = os.path.join(BASE_DIR, "dist")
-            current_ver = get_app_version()
+            current_ver = read_native_client_version("UBUNTU_VERSION")
             canonical_deb = os.path.join(dist_dir, f"recursos-cockpit_{current_ver}_amd64.deb")
 
             # Si el paquete canónico para la versión activa no existe, compilarlo automáticamente
@@ -19345,7 +19751,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     print(f"[DOWNLOAD DEB ERROR] {e}")
 
             # Redirigir a la release oficial de GitHub si el .deb de la versión activa no está localmente
-            github_deb = f"https://github.com/cminewarIA/recursos-ui/releases/download/v{current_ver}/recursos-cockpit_{current_ver}_amd64.deb"
+            rel_deb = (get_github_native_releases_info().get("deb") or {})
+            github_deb = rel_deb.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/download/native-v{current_ver}/recursos-cockpit_{current_ver}_amd64.deb"
             self.send_response(302)
             self.send_header('Location', github_deb)
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
@@ -19358,7 +19765,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             clean_path.startswith("/download/recursos-cockpit") and clean_path.endswith(".apk")
         ):
             dist_dir = os.path.join(BASE_DIR, "dist")
-            current_ver = get_app_version()
+            current_ver = read_native_client_version("ANDROID_VERSION")
             canonical_apk = os.path.join(dist_dir, f"recursos-cockpit_{current_ver}.apk")
             requested_name = os.path.basename(clean_path)
             apk_file = None
@@ -19390,7 +19797,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     print(f"[DOWNLOAD APK ERROR] {e}")
 
             # Redirigir a la release oficial de GitHub para obtener siempre el APK firmado de la versión activa
-            github_apk = f"https://github.com/cminewarIA/recursos-ui/releases/download/v{current_ver}/recursos-cockpit_{current_ver}.apk"
+            rel_apk = (get_github_native_releases_info().get("apk") or {})
+            github_apk = rel_apk.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/download/native-v{current_ver}/recursos-cockpit_{current_ver}.apk"
             self.send_response(302)
             self.send_header('Location', github_apk)
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')

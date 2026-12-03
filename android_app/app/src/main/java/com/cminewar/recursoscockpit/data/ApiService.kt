@@ -454,6 +454,20 @@ class ApiService(
         return false
     }
 
+    fun buildAuthHeadersMap(): Map<String, String> {
+        val tvFlag = if (isTelevisionDevice()) "; AndroidTV" else ""
+        val map = mutableMapOf(
+            "User-Agent" to "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; ComposeNative; FullAccess)",
+            "X-Recursos-Client" to "android_native"
+        )
+        val token = securePreferences.deviceToken.trim()
+        if (token.isNotEmpty()) {
+            map["X-Device-Token"] = token
+            map["Authorization"] = "Bearer $token"
+        }
+        return map
+    }
+
     private fun applyAuthAndTelemetryHeaders(reqBuilder: Request.Builder, includeTelemetry: Boolean = true) {
         val tvFlag = if (isTelevisionDevice()) "; AndroidTV" else ""
         reqBuilder.header("User-Agent", "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; ComposeNative; FullAccess)")
@@ -671,6 +685,30 @@ class ApiService(
         } catch (e: Exception) {
             Log.w("RecursosCockpit", "GET $normPath falló: ${e.message}")
             Pair(null, 0)
+        }
+    }
+
+    suspend fun apiGetBytes(
+        baseUrl: String,
+        path: String,
+        timeoutMs: Long = 8000L
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return@withContext null
+        val normPath = if (path.startsWith("/")) path else "/$path"
+        try {
+            val reqBuilder = Request.Builder().url("$cleanBase$normPath")
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val callClient = if (timeoutMs != 4500L) {
+                client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            } else {
+                client
+            }
+            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (response.isSuccessful) response.body?.bytes() else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

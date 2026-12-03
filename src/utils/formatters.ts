@@ -230,11 +230,3 @@ export function formatCanonicalRoute(view: AppViewId, subTab?: string): string {
   const slug = CANONICAL_SUBTAB_SLUG[view]?.[normalized] || normalized;
   return `/${viewSlug}/${slug}`;
 }
-
-export function normalizeExternalRoute(pathStr: string): AppViewId {
-  return resolveAppRoute(pathStr).view;
-}
-
-export function extractInitialSubTabFromRoute(pathStr: string): string | undefined {
-  return resolveAppRoute(pathStr).subTab;
-}

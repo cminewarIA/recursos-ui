@@ -109,56 +109,6 @@ export const AnimatedMetricValue: React.FC<AnimatedMetricValueProps> = ({
   );
 };
 
-interface BentoCardProps {
-  children: React.ReactNode;
-  className?: string;
-  index?: number;
-  hoverLift?: boolean;
-  onClick?: () => void;
-}
-
-/**
- * Tarjeta Bento con entrada escalonada suave sin deformación al pasar el ratón ni al pulsar.
- */
-export const BentoCard: React.FC<BentoCardProps> = ({
-  children,
-  className = '',
-  index = 0,
-  onClick,
-}) => {
-  const prefersReduced = useReducedMotion();
-  return (
-    <motion.section
-      initial={prefersReduced ? false : { opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={
-        prefersReduced
-          ? { duration: 0.01 }
-          : {
-              ...COCKPIT_SPRING,
-              delay: Math.min(index * 0.035, 0.28),
-            }
-      }
-      onClick={onClick}
-      role={onClick ? 'button' : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onKeyDown={
-        onClick
-          ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onClick();
-              }
-            }
-          : undefined
-      }
-      className={className}
-    >
-      {children}
-    </motion.section>
-  );
-};
-
 interface ViewStageProps {
   tabKey: string;
   children: React.ReactNode;

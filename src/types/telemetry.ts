@@ -1307,11 +1307,59 @@ export interface VideoFaceRunItem {
 export interface VideoFaceGroupItem {
   group_no: number;
   cluster_id: number;
+  clusters_count?: number;
   videos_count: number;
   observations: number;
   best_distance?: number | null;
   has_crop?: boolean;
   sample_asset_id?: string;
+}
+
+export interface VideoFaceClusterDetail {
+  cluster_id: number;
+  asset_id: string;
+  run_id: number;
+  filename?: string;
+  observations: number;
+  best_distance?: number | null;
+  has_crop?: boolean;
+  created_at?: number;
+  bbox?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    image_width: number;
+    image_height: number;
+  };
+}
+
+export interface VideoFaceGroupVideoItem {
+  asset_id: string;
+  filename?: string;
+  duration_ms?: number;
+  taken_at?: string;
+  location?: string;
+  total_observations: number;
+  min_distance?: number | null;
+  clusters_count: number;
+  clusters: VideoFaceClusterDetail[];
+}
+
+export interface VideoFaceGroupDetailPayload {
+  ok: boolean;
+  error?: string;
+  group?: {
+    group_no: number;
+    rep_cluster_id: number;
+    videos_count: number;
+    clusters_count: number;
+    observations: number;
+    best_distance?: number | null;
+    has_crop?: boolean;
+  };
+  clusters?: VideoFaceClusterDetail[];
+  videos?: VideoFaceGroupVideoItem[];
 }
 
 export interface VideoFacePersonItem {

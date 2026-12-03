@@ -47,15 +47,6 @@ function readRawAuthConfig(): AuthPersistenceConfig {
   return { ...DEFAULT_AUTH_CONFIG };
 }
 
-export function getAuthPersistenceConfig(): AuthPersistenceConfig {
-  const cfg = readRawAuthConfig();
-  const token = getStoredToken();
-  return {
-    ...cfg,
-    token: token || cfg.token,
-  };
-}
-
 export function saveAuthPersistenceConfig(patch: Partial<AuthPersistenceConfig>): AuthPersistenceConfig {
   const current = readRawAuthConfig();
   const next: AuthPersistenceConfig = {
