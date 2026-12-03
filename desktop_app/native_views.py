@@ -2814,6 +2814,13 @@ class ProgramsView(Gtk.Box):
         self.tor_grp = Adw.PreferencesGroup(title="Torrents Activos (qBittorrent)")
         self.tor_grp.add(self.torrents_list)
         media_box.append(self.tor_grp)
+
+        self.videoface_list = Gtk.ListBox()
+        self.videoface_list.add_css_class("boxed-list")
+        self.videoface_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.videoface_grp = Adw.PreferencesGroup(title=i18n_t("apps.videoface.title", fallback="Immich VideoFace"))
+        self.videoface_grp.add(self.videoface_list)
+        media_box.append(self.videoface_grp)
         self.stack.add_named(media_box, "media")
 
         # --- Bot Telegram ---
@@ -3121,6 +3128,19 @@ class ProgramsView(Gtk.Box):
             lambda res: self.on_toast(_resp_msg(res, f"Acción '{action}' → {target}") if _is_http_ok(res) else _resp_msg(res, f"Error en {target}")),
         )
 
+    def _videoface_action(self, action, extra=None):
+        payload = {"action": action}
+        if isinstance(extra, dict):
+            payload.update(extra)
+        _run_bg(
+            lambda: self.conn.api_post("/api/videoface/action", payload, timeout=20.0),
+            lambda res: self.on_toast(
+                _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
+                if _is_http_ok(res)
+                else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
+            ),
+        )
+
     def update_metrics(self, data):
         if not isinstance(data, dict):
             return
@@ -3167,6 +3187,67 @@ class ProgramsView(Gtk.Box):
                 r = Adw.ActionRow(title=str(t.get("name") or "Torrent"), subtitle=f"{t.get('state') or ''} · {prog:.1f}% · {size_s}{ratio_s}")
                 r.add_suffix(_make_mono_label(f"↓ {fmt_speed(t.get('dlspeed'))}  ↑ {fmt_speed(t.get('upspeed'))}"))
                 self.torrents_list.append(r)
+
+        _clear_list_box(self.videoface_list)
+        vf = data.get("videoface") or {}
+        if not vf.get("installed"):
+            self.videoface_list.append(
+                Adw.ActionRow(title=i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"))
+            )
+        else:
+            active = bool(vf.get("service_active"))
+            scanning = bool(vf.get("batch_running"))
+            st_lbl = (
+                i18n_t("apps.videoface.status_scanning", fallback="Escaneando lote")
+                if scanning
+                else (
+                    i18n_t("apps.videoface.status_active", fallback="Activo")
+                    if active
+                    else i18n_t("apps.videoface.status_inactive", fallback="Detenido")
+                )
+            )
+            imm_lbl = (
+                i18n_t("apps.videoface.immich_online", fallback="Immich conectado")
+                if vf.get("immich_online")
+                else i18n_t("apps.videoface.immich_offline", fallback="Immich desconectado")
+            )
+            model_lbl = str(vf.get("model") or "").strip()
+            recalc_cnt = int(vf.get("immich_face_jobs_pending") or 0)
+            title_parts = [st_lbl, imm_lbl]
+            if model_lbl:
+                title_parts.append(model_lbl)
+            if recalc_cnt > 0:
+                title_parts.append(f"Recalculando fotos ({recalc_cnt})")
+            row_main = Adw.ActionRow(
+                title=" · ".join(title_parts),
+                subtitle=(
+                    f"{i18n_t('apps.videoface.kpi_scanned', fallback='Vídeos')}: {vf.get('scanned_videos', 0)} · "
+                    f"{i18n_t('apps.videoface.kpi_faces', fallback='Caras')}: {vf.get('written_faces', 0)} · "
+                    f"{i18n_t('apps.videoface.kpi_groups', fallback='Grupos')}: {vf.get('unmatched_groups', 0)} · "
+                    f"{i18n_t('apps.videoface.kpi_runs', fallback='Runs')}: {vf.get('total_runs', 0)}"
+                ),
+            )
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn_box.set_valign(Gtk.Align.CENTER)
+            btn_toggle = Gtk.Button(
+                label=i18n_t("apps.videoface.btn_stop", fallback="Detener") if active else i18n_t("apps.videoface.btn_start", fallback="Iniciar")
+            )
+            btn_toggle.add_css_class("destructive-action" if active else "suggested-action")
+            btn_toggle.connect("clicked", lambda _b, a="stop" if active else "start": self._videoface_action(a))
+            btn_batch = Gtk.Button(label=i18n_t("apps.videoface.btn_scan_batch", fallback="Escanear lote"))
+            btn_batch.set_sensitive(not scanning)
+            btn_batch.connect("clicked", lambda _b: self._videoface_action("scan_batch", {"limit": 10}))
+            btn_box.append(btn_toggle)
+            btn_box.append(btn_batch)
+            row_main.add_suffix(btn_box)
+            self.videoface_list.append(row_main)
+            if vf.get("last_log_line"):
+                self.videoface_list.append(
+                    Adw.ActionRow(
+                        title=i18n_t("apps.videoface.logs_title", fallback="Registro en vivo"),
+                        subtitle=str(vf.get("last_log_line")),
+                    )
+                )
 
 
 class SystemView(Gtk.Box):

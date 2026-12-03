@@ -10,15 +10,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION")"
+UBUNTU_VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/UBUNTU_VERSION")"
+ANDROID_VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/ANDROID_VERSION")"
 KEY_ASC="$PROJECT_ROOT/packaging/keys/recursos-cockpit-signing-key.asc"
 
 echo "============================================================"
-echo "🚀 Despliegue Unificado v${VERSION}: Ordenador (.deb) + Android TV (.apk)"
+echo "🚀 Despliegue Unificado (Server v${VERSION}): Ordenador (v${UBUNTU_VERSION} .deb) + Android TV (v${ANDROID_VERSION} .apk)"
 echo "============================================================"
 
 # 1. Compilar e instalar paquete nativo Linux (.deb) en el ordenador
 bash "$SCRIPT_DIR/build_deb.sh"
-DEB_FILE="$PROJECT_ROOT/dist/recursos-cockpit_${VERSION}_amd64.deb"
+DEB_FILE="$PROJECT_ROOT/dist/recursos-cockpit_${UBUNTU_VERSION}_amd64.deb"
 echo "📥 Instalando paquete Debian local: $DEB_FILE"
 sudo apt-get install --reinstall -y "$DEB_FILE"
 
@@ -28,7 +30,7 @@ dpkg -l | grep recursos-cockpit
 
 # 2. Compilar APK release firmada y desplegar automáticamente en Android TV (LAN ADB)
 bash "$SCRIPT_DIR/build_apk.sh"
-bash "$SCRIPT_DIR/install_tv_apk.sh" "$PROJECT_ROOT/dist/recursos-cockpit_${VERSION}.apk"
+bash "$SCRIPT_DIR/install_tv_apk.sh" "$PROJECT_ROOT/dist/recursos-cockpit_${ANDROID_VERSION}.apk"
 
 # Preservar clave ASCII pública limpia si build_deb la regeneró en Git
 if command -v git >/dev/null 2>&1 && git -C "$PROJECT_ROOT" ls-files --error-unmatch "$KEY_ASC" >/dev/null 2>&1; then
@@ -38,6 +40,6 @@ if command -v git >/dev/null 2>&1 && git -C "$PROJECT_ROOT" ls-files --error-unm
 fi
 
 echo "============================================================"
-echo "🎉 Ordenador (.deb) y Android TV (.apk) actualizados a v${VERSION}"
+echo "🎉 Ordenador (.deb v${UBUNTU_VERSION}) y Android TV (.apk v${ANDROID_VERSION}) actualizados"
 echo "============================================================"
 

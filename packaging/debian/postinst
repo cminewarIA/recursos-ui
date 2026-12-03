@@ -179,6 +179,53 @@ conn.execute("""
     )
 """)
 conn.execute("CREATE INDEX IF NOT EXISTS idx_dev_series_lookup ON device_series_history(entity_kind, entity_id, ts DESC);")
+conn.execute("""
+    CREATE TABLE IF NOT EXISTS videoface_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts REAL NOT NULL,
+        action TEXT NOT NULL,
+        detail TEXT DEFAULT '',
+        ok INTEGER NOT NULL DEFAULT 1,
+        message TEXT DEFAULT ''
+    )
+""")
+conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_events_ts ON videoface_events(ts DESC);")
+conn.execute("""
+    CREATE TABLE IF NOT EXISTS videoface_snapshots (
+        ts REAL PRIMARY KEY,
+        model TEXT DEFAULT '',
+        service_state TEXT DEFAULT '',
+        scanned_videos INTEGER DEFAULT 0,
+        failed_videos INTEGER DEFAULT 0,
+        written_faces INTEGER DEFAULT 0,
+        pending_writes INTEGER DEFAULT 0,
+        unmatched_groups INTEGER DEFAULT 0,
+        total_runs INTEGER DEFAULT 0
+    )
+""")
+conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_snapshots_ts ON videoface_snapshots(ts DESC);")
+conn.execute("""
+    CREATE TABLE IF NOT EXISTS videoface_runs (
+        run_id INTEGER PRIMARY KEY,
+        started_at REAL NOT NULL,
+        finished_at REAL,
+        mode TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        synced_at REAL NOT NULL
+    )
+""")
+conn.execute("""
+    CREATE TABLE IF NOT EXISTS videoface_groups (
+        group_no INTEGER PRIMARY KEY,
+        cluster_id INTEGER DEFAULT 0,
+        videos_count INTEGER DEFAULT 0,
+        observations INTEGER DEFAULT 0,
+        best_distance REAL,
+        assigned_person TEXT DEFAULT '',
+        status TEXT DEFAULT 'pending',
+        updated_at REAL NOT NULL
+    )
+""")
 conn.commit()
 conn.close()
 

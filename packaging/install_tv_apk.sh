@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION")"
+VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/ANDROID_VERSION")"
 PKG_ID="com.cminewar.recursoscockpit"
 
 APK_PATH="${1:-$PROJECT_ROOT/dist/recursos-cockpit_${VERSION}.apk}"

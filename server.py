@@ -28,6 +28,11 @@ import urllib.request
 import urllib.parse
 
 try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+try:
     from i18n_catalog import (
         get_canonical_version,
         get_dictionary_bytes,
@@ -166,7 +171,7 @@ def _resolve_uid_name(uids_val):
 DOCKER_CACHE = []
 DOCKER_LOCK = threading.Lock()
 SYSTEMD_CACHE = []
-EXTRAS_CACHE = {"torrents": [], "torrent_stats": {}, "emby": {}, "parental": {}}
+EXTRAS_CACHE = {"torrents": [], "torrent_stats": {}, "emby": {}, "parental": {}, "videoface": {}}
 
 DISKS_CACHE = []
 DISKS_LOCK = threading.Lock()
@@ -3123,6 +3128,53 @@ def init_geoip_history_db():
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_speedtest_history_ts ON speedtest_history(ts DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS videoface_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    action TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    ok INTEGER NOT NULL DEFAULT 1,
+                    message TEXT DEFAULT ''
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_events_ts ON videoface_events(ts DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS videoface_snapshots (
+                    ts REAL PRIMARY KEY,
+                    model TEXT DEFAULT '',
+                    service_state TEXT DEFAULT '',
+                    scanned_videos INTEGER DEFAULT 0,
+                    failed_videos INTEGER DEFAULT 0,
+                    written_faces INTEGER DEFAULT 0,
+                    pending_writes INTEGER DEFAULT 0,
+                    unmatched_groups INTEGER DEFAULT 0,
+                    total_runs INTEGER DEFAULT 0
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_snapshots_ts ON videoface_snapshots(ts DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS videoface_runs (
+                    run_id INTEGER PRIMARY KEY,
+                    started_at REAL NOT NULL,
+                    finished_at REAL,
+                    mode TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    synced_at REAL NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS videoface_groups (
+                    group_no INTEGER PRIMARY KEY,
+                    cluster_id INTEGER DEFAULT 0,
+                    videos_count INTEGER DEFAULT 0,
+                    observations INTEGER DEFAULT 0,
+                    best_distance REAL,
+                    assigned_person TEXT DEFAULT '',
+                    status TEXT DEFAULT 'pending',
+                    updated_at REAL NOT NULL
+                )
+            """)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS device_series_history (
                     ts REAL NOT NULL,
@@ -9308,10 +9360,11 @@ def perform_auto_update_and_install(trigger_source="auto", do_git_pull=True, for
             except Exception:
                 pass
 
-        # Limpiar APKs obsoletos en dist/ que no correspondan a la versión activa
+        # Limpiar APKs obsoletos en dist/ que no correspondan a la versión activa de Android
         try:
             dist_dir_ota = os.path.join(BASE_DIR, "dist")
-            expected_apk_name = f"recursos-cockpit_{new_ver}.apk"
+            android_ver = read_native_client_version("ANDROID_VERSION") or new_ver
+            expected_apk_name = f"recursos-cockpit_{android_ver}.apk"
             if os.path.isdir(dist_dir_ota):
                 for stale_apk in glob.glob(os.path.join(dist_dir_ota, "recursos-cockpit_*.apk")):
                     if os.path.basename(stale_apk) != expected_apk_name:
@@ -12936,6 +12989,801 @@ SYSTEMD_MONITORED_UNITS = [
     ("services-monitor.service", "Monitor de Salud Telegram", "🤖 Alertas 24/7")
 ]
 
+VIDEOFACE_BATCH_LOCK = threading.Lock()
+VIDEOFACE_BATCH_STATE = {
+    "running": False,
+    "last_started_at": 0.0,
+    "last_finished_at": 0.0,
+    "last_ok": None,
+    "last_message": "",
+}
+_VIDEOFACE_PEOPLE_CACHE = {"ts": 0.0, "items": []}
+_VIDEOFACE_UNIT_EXISTS_CACHE = {"ts": 0.0, "unit": "", "exists": False}
+_VIDEOFACE_JOBS_CACHE = {"ts": 0.0, "pending": 0}
+_VIDEOFACE_LAST_SNAPSHOT = {"ts": 0.0, "sig": None}
+
+
+def _discover_videoface_config():
+    """Descubre dinámicamente la instalación local de ImmichVideoFace sin hardcoding."""
+    env_dir = os.environ.get("RECURSOS_VIDEOFACE_DIR", "").strip()
+    candidates = [
+        env_dir,
+        os.path.abspath(os.path.join(BASE_DIR, "..", "immich-videoface")),
+        os.path.expanduser("~/servicios/immich-videoface"),
+        "/opt/immich-videoface",
+    ]
+    service_dir = ""
+    for cand in candidates:
+        if cand and os.path.isdir(cand) and (
+            os.path.isfile(os.path.join(cand, "config.toml"))
+            or os.path.isfile(os.path.join(cand, "ivf.sh"))
+        ):
+            service_dir = cand
+            break
+
+    unit_name = os.environ.get("RECURSOS_VIDEOFACE_UNIT", "immich-videoface-scanner.service").strip() or "immich-videoface-scanner.service"
+    now_mono = time.monotonic()
+    if (now_mono - _VIDEOFACE_UNIT_EXISTS_CACHE["ts"]) > 30.0 or _VIDEOFACE_UNIT_EXISTS_CACHE["unit"] != unit_name:
+        unit_exists = False
+        try:
+            chk = subprocess.run(
+                ["systemctl", "list-unit-files", unit_name],
+                capture_output=True, text=True, timeout=2
+            )
+            unit_exists = unit_name in (chk.stdout or "")
+        except Exception:
+            unit_exists = False
+        _VIDEOFACE_UNIT_EXISTS_CACHE.update({"ts": now_mono, "unit": unit_name, "exists": unit_exists})
+    unit_exists = bool(_VIDEOFACE_UNIT_EXISTS_CACHE["exists"])
+
+    if not service_dir:
+        return {
+            "installed": False,
+            "service_dir": "",
+            "ivf_bin": "",
+            "state_db": "",
+            "report_dir": "",
+            "immich_url": "",
+            "immich_api_key": "",
+            "log_file": "",
+            "unit_name": unit_name if unit_exists else "",
+            "model": "",
+            "det_size": 0,
+            "min_fps": 0.0,
+            "max_long_edge": 0,
+        }
+
+    cfg_path = os.path.join(service_dir, "config.toml")
+    parsed = {}
+    if os.path.isfile(cfg_path) and tomllib is not None:
+        try:
+            with open(cfg_path, "rb") as tf:
+                parsed = tomllib.load(tf)
+        except Exception:
+            parsed = {}
+
+    raw_db = str(parsed.get("state_db") or "ivf-state.sqlite3")
+    state_db = raw_db if os.path.isabs(raw_db) else os.path.abspath(os.path.join(service_dir, raw_db))
+
+    raw_rep = str(parsed.get("report_dir") or "reports")
+    report_dir = raw_rep if os.path.isabs(raw_rep) else os.path.abspath(os.path.join(service_dir, raw_rep))
+
+    immich_sec = parsed.get("immich") if isinstance(parsed.get("immich"), dict) else {}
+    immich_url = str(immich_sec.get("url") or os.environ.get("IMMICH_URL") or "http://127.0.0.1:2283").rstrip("/")
+    immich_api_key = str(immich_sec.get("api_key") or os.environ.get("IMMICH_API_KEY") or "").strip()
+
+    env_log_file = ""
+    env_path = os.path.join(service_dir, ".env")
+    if os.path.isfile(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as ef:
+                for line in ef:
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    k_clean = k.strip()
+                    v_clean = v.strip().strip('"').strip("'")
+                    if k_clean == "IMMICH_API_KEY" and not immich_api_key:
+                        immich_api_key = v_clean
+                    elif k_clean == "IVF_LOG_FILE" and not env_log_file:
+                        env_log_file = v_clean
+        except Exception:
+            pass
+
+    ivf_sh = os.path.join(service_dir, "ivf.sh")
+    ivf_venv = os.path.join(service_dir, ".venv", "bin", "ivf")
+    ivf_bin = ivf_sh if os.path.isfile(ivf_sh) else (ivf_venv if os.path.isfile(ivf_venv) else "")
+
+    log_candidates = [
+        os.environ.get("RECURSOS_VIDEOFACE_LOG", "").strip(),
+        env_log_file,
+        "/var/log/immich-videoface/full_scan.log",
+        os.path.join(os.path.dirname(state_db), "full_scan.log"),
+        os.path.join(service_dir, "full_scan.log"),
+    ]
+    log_file = next((p for p in log_candidates if p and os.path.isfile(p)), "")
+
+    detect_sec = parsed.get("detect") if isinstance(parsed.get("detect"), dict) else {}
+    sampling_sec = parsed.get("sampling") if isinstance(parsed.get("sampling"), dict) else {}
+    try:
+        det_size = int(detect_sec.get("det_size") or 640)
+    except Exception:
+        det_size = 640
+    try:
+        min_fps = float(sampling_sec.get("min_fps") or 8.0)
+    except Exception:
+        min_fps = 8.0
+    try:
+        max_long_edge = int(sampling_sec.get("max_long_edge") or 960)
+    except Exception:
+        max_long_edge = 960
+
+    return {
+        "installed": True,
+        "service_dir": service_dir,
+        "ivf_bin": ivf_bin,
+        "state_db": state_db,
+        "report_dir": report_dir,
+        "immich_url": immich_url,
+        "immich_api_key": immich_api_key,
+        "log_file": log_file,
+        "unit_name": unit_name if unit_exists else "",
+        "model": str(detect_sec.get("model") or "buffalo_l"),
+        "det_size": det_size,
+        "min_fps": min_fps,
+        "max_long_edge": max_long_edge,
+    }
+
+
+def _check_immich_online(immich_url):
+    if not immich_url:
+        return False
+    try:
+        req = urllib.request.Request(f"{immich_url.rstrip('/')}/api/server/ping", method="GET")
+        with urllib.request.urlopen(req, timeout=1.0) as res:
+            return res.status == 200
+    except Exception:
+        return False
+
+
+def _tail_text_lines(filepath, max_lines=40):
+    if not filepath or not os.path.isfile(filepath):
+        return []
+    try:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+            lines = collections.deque(f, maxlen=max_lines)
+        return [ln.rstrip("\r\n") for ln in lines if ln.strip()]
+    except Exception:
+        return []
+
+
+def record_videoface_event(action, detail="", ok=True, message=""):
+    """Registra acciones de VideoFace en recursos_history.db."""
+    try:
+        init_geoip_history_db()
+        with GEOIP_HISTORY_DB_LOCK:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            try:
+                conn.execute(
+                    "INSERT INTO videoface_events (ts, action, detail, ok, message) VALUES (?, ?, ?, ?, ?)",
+                    (time.time(), str(action)[:64], str(detail)[:256], 1 if ok else 0, str(message)[:512]),
+                )
+                conn.execute(
+                    "DELETE FROM videoface_events WHERE id NOT IN (SELECT id FROM videoface_events ORDER BY ts DESC LIMIT 200)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+
+def _get_immich_face_jobs_pending(cfg):
+    now_mono = time.monotonic()
+    if (now_mono - _VIDEOFACE_JOBS_CACHE["ts"]) < 10.0:
+        return int(_VIDEOFACE_JOBS_CACHE["pending"])
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not api_key or not base_url:
+        return 0
+    pending = 0
+    try:
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/api/jobs",
+            headers={"x-api-key": api_key, "Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as res:
+            jobs = json.loads(res.read().decode("utf-8"))
+        for qname in ("faceDetection", "facialRecognition"):
+            counts = (jobs.get(qname) or {}).get("jobCounts") or {}
+            pending += int(counts.get("active", 0) or 0) + int(counts.get("waiting", 0) or 0)
+    except Exception:
+        pending = int(_VIDEOFACE_JOBS_CACHE.get("pending") or 0)
+    _VIDEOFACE_JOBS_CACHE.update({"ts": now_mono, "pending": pending})
+    return pending
+
+
+def _sync_videoface_to_history_db(summary, runs=None, groups=None, assigned_group=None):
+    """Persiste instantáneas, ejecuciones y grupos de VideoFace en recursos_history.db."""
+    try:
+        init_geoip_history_db()
+        now_ts = time.time()
+        sig = (
+            summary.get("model", ""),
+            summary.get("service_state", ""),
+            summary.get("scanned_videos", 0),
+            summary.get("failed_videos", 0),
+            summary.get("written_faces", 0),
+            summary.get("pending_writes", 0),
+            summary.get("unmatched_groups", 0),
+            summary.get("total_runs", 0),
+        )
+        should_snap = (
+            summary.get("installed")
+            and ((now_ts - _VIDEOFACE_LAST_SNAPSHOT["ts"]) >= 60.0 or _VIDEOFACE_LAST_SNAPSHOT["sig"] != sig)
+        )
+        if not should_snap and not runs and not groups and not assigned_group:
+            return
+        with GEOIP_HISTORY_DB_LOCK:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            try:
+                if should_snap:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO videoface_snapshots
+                            (ts, model, service_state, scanned_videos, failed_videos, written_faces, pending_writes, unmatched_groups, total_runs)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            now_ts,
+                            str(summary.get("model") or ""),
+                            str(summary.get("service_state") or ""),
+                            int(summary.get("scanned_videos") or 0),
+                            int(summary.get("failed_videos") or 0),
+                            int(summary.get("written_faces") or 0),
+                            int(summary.get("pending_writes") or 0),
+                            int(summary.get("unmatched_groups") or 0),
+                            int(summary.get("total_runs") or 0),
+                        ),
+                    )
+                    conn.execute(
+                        "DELETE FROM videoface_snapshots WHERE ts NOT IN (SELECT ts FROM videoface_snapshots ORDER BY ts DESC LIMIT 10000)"
+                    )
+                    _VIDEOFACE_LAST_SNAPSHOT["ts"] = now_ts
+                    _VIDEOFACE_LAST_SNAPSHOT["sig"] = sig
+                if runs:
+                    for r in runs:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO videoface_runs
+                                (run_id, started_at, finished_at, mode, notes, synced_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(r["id"]),
+                                float(r["started_at"]),
+                                float(r["finished_at"]) if r.get("finished_at") is not None else None,
+                                str(r.get("mode") or ""),
+                                str(r.get("notes") or ""),
+                                now_ts,
+                            ),
+                        )
+                if groups:
+                    for g in groups:
+                        gno = int(g["group_no"])
+                        prev = conn.execute(
+                            "SELECT assigned_person, status FROM videoface_groups WHERE group_no = ?", (gno,)
+                        ).fetchone()
+                        assigned_name = prev[0] if prev else ""
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO videoface_groups
+                                (group_no, cluster_id, videos_count, observations, best_distance, assigned_person, status, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                gno,
+                                int(g.get("cluster_id") or 0),
+                                int(g.get("videos_count") or 0),
+                                int(g.get("observations") or 0),
+                                float(g["best_distance"]) if g.get("best_distance") is not None else None,
+                                assigned_name,
+                                "pending",
+                                now_ts,
+                            ),
+                        )
+                if assigned_group:
+                    gno, pname = assigned_group
+                    conn.execute(
+                        """
+                        INSERT INTO videoface_groups (group_no, assigned_person, status, updated_at)
+                        VALUES (?, ?, 'assigned', ?)
+                        ON CONFLICT(group_no) DO UPDATE SET
+                            assigned_person = excluded.assigned_person,
+                            status = 'assigned',
+                            updated_at = excluded.updated_at
+                        """,
+                        (int(gno), str(pname or ""), now_ts),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+
+def get_videoface_summary():
+    """Resumen ligero de ImmichVideoFace para /api/metrics."""
+    cfg = _discover_videoface_config()
+    if not cfg["installed"]:
+        return {
+            "installed": False,
+            "service_unit": "",
+            "service_active": False,
+            "service_state": "not_installed",
+            "immich_online": False,
+            "immich_face_jobs_pending": 0,
+            "model": "",
+            "det_size": 0,
+            "min_fps": 0.0,
+            "max_long_edge": 0,
+            "scanned_videos": 0,
+            "failed_videos": 0,
+            "written_faces": 0,
+            "pending_writes": 0,
+            "unmatched_groups": 0,
+            "total_runs": 0,
+            "last_run_at": None,
+            "batch_running": False,
+            "last_log_line": "",
+        }
+
+    unit_name = cfg["unit_name"]
+    svc_state = "unknown"
+    svc_active = False
+    if unit_name:
+        try:
+            p = subprocess.run(["systemctl", "is-active", unit_name], capture_output=True, text=True, timeout=2)
+            svc_state = (p.stdout or "").strip() or "inactive"
+            svc_active = (svc_state == "active")
+        except Exception:
+            svc_state = "unknown"
+
+    scanned_videos = 0
+    failed_videos = 0
+    written_faces = 0
+    pending_writes = 0
+    unmatched_groups = 0
+    total_runs = 0
+    last_run_at = None
+
+    db_path = cfg["state_db"]
+    if db_path and os.path.isfile(db_path):
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END), 0) FROM scanned_assets WHERE settled = 1"
+            ).fetchone()
+            if row:
+                scanned_videos = int(row[0] or 0)
+                failed_videos = int(row[1] or 0)
+            row = cur.execute("SELECT COUNT(*) FROM written_faces WHERE revoked_at IS NULL").fetchone()
+            if row:
+                written_faces = int(row[0] or 0)
+            row = cur.execute("SELECT COUNT(*) FROM pending_writes WHERE committed_at IS NULL").fetchone()
+            if row:
+                pending_writes = int(row[0] or 0)
+            row = cur.execute(
+                "SELECT COUNT(DISTINCT group_no) FROM unmatched_clusters WHERE promoted_to IS NULL AND group_no IS NOT NULL"
+            ).fetchone()
+            if row:
+                unmatched_groups = int(row[0] or 0)
+            row = cur.execute("SELECT COUNT(*), MAX(started_at) FROM runs").fetchone()
+            if row:
+                total_runs = int(row[0] or 0)
+                last_run_at = float(row[1]) if row[1] is not None else None
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    tail = _tail_text_lines(cfg["log_file"], max_lines=1)
+    immich_ok = _check_immich_online(cfg["immich_url"])
+    face_jobs_pending = _get_immich_face_jobs_pending(cfg) if immich_ok else 0
+    summary = {
+        "installed": True,
+        "service_unit": unit_name,
+        "service_active": svc_active,
+        "service_state": svc_state,
+        "immich_online": immich_ok,
+        "immich_face_jobs_pending": face_jobs_pending,
+        "model": cfg.get("model", "buffalo_l"),
+        "det_size": cfg.get("det_size", 640),
+        "min_fps": cfg.get("min_fps", 8.0),
+        "max_long_edge": cfg.get("max_long_edge", 960),
+        "scanned_videos": scanned_videos,
+        "failed_videos": failed_videos,
+        "written_faces": written_faces,
+        "pending_writes": pending_writes,
+        "unmatched_groups": unmatched_groups,
+        "total_runs": total_runs,
+        "last_run_at": last_run_at,
+        "batch_running": bool(VIDEOFACE_BATCH_STATE.get("running")),
+        "last_log_line": tail[-1] if tail else "",
+    }
+    _sync_videoface_to_history_db(summary)
+    return summary
+
+
+def _get_immich_people_cached(cfg):
+    now_mono = time.monotonic()
+    if _VIDEOFACE_PEOPLE_CACHE["items"] and (now_mono - _VIDEOFACE_PEOPLE_CACHE["ts"]) < 30.0:
+        return _VIDEOFACE_PEOPLE_CACHE["items"]
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not api_key or not base_url:
+        return []
+    items = []
+    try:
+        page = 1
+        while page <= 10:
+            url = f"{base_url}/api/people?page={page}&size=500&withHidden=false"
+            req = urllib.request.Request(url, headers={"x-api-key": api_key, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=4.0) as res:
+                data = json.loads(res.read().decode("utf-8"))
+            for p in data.get("people") or []:
+                name = str(p.get("name") or "").strip()
+                pid = str(p.get("id") or "").strip()
+                if pid and name:
+                    items.append({
+                        "id": pid,
+                        "name": name,
+                        "has_thumb": bool(str(p.get("thumbnailPath") or "").strip()),
+                    })
+            if not data.get("hasNextPage"):
+                break
+            page += 1
+        seen_names = set()
+        deduped = []
+        for item in sorted(items, key=lambda x: x["name"].lower()):
+            key_n = item["name"].lower()
+            if key_n not in seen_names:
+                seen_names.add(key_n)
+                deduped.append(item)
+        _VIDEOFACE_PEOPLE_CACHE["ts"] = now_mono
+        _VIDEOFACE_PEOPLE_CACHE["items"] = deduped
+    except Exception:
+        pass
+    return _VIDEOFACE_PEOPLE_CACHE["items"]
+
+
+def get_videoface_full_status():
+    """Devuelve estado completo, runs, grupos pendientes, personas de Immich y logs."""
+    cfg = _discover_videoface_config()
+    summary = get_videoface_summary()
+    runs_list = []
+    groups_list = []
+    db_path = cfg.get("state_db", "")
+    if cfg["installed"] and db_path and os.path.isfile(db_path):
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            conn.row_factory = sqlite3.Row
+            for r in conn.execute(
+                "SELECT id, started_at, finished_at, mode, notes FROM runs ORDER BY id DESC LIMIT 15"
+            ).fetchall():
+                runs_list.append({
+                    "id": int(r["id"]),
+                    "started_at": float(r["started_at"]),
+                    "finished_at": float(r["finished_at"]) if r["finished_at"] is not None else None,
+                    "mode": str(r["mode"] or ""),
+                    "notes": str(r["notes"] or ""),
+                })
+            group_rows = conn.execute("""
+                SELECT
+                    group_no,
+                    MIN(id) AS rep_id,
+                    COUNT(*) AS clips_count,
+                    COUNT(DISTINCT asset_id) AS videos_count,
+                    COALESCE(SUM(observations), 0) AS total_observations,
+                    MIN(best_distance) AS min_distance,
+                    MAX(CASE WHEN crop_jpeg IS NOT NULL AND length(crop_jpeg) > 0 THEN 1 ELSE 0 END) AS has_crop,
+                    MIN(asset_id) AS sample_asset_id
+                FROM unmatched_clusters
+                WHERE promoted_to IS NULL AND group_no IS NOT NULL
+                GROUP BY group_no
+                ORDER BY videos_count DESC, total_observations DESC, group_no ASC
+                LIMIT 24
+            """).fetchall()
+            for gr in group_rows:
+                crop_row = conn.execute(
+                    "SELECT id FROM unmatched_clusters WHERE group_no = ? AND promoted_to IS NULL AND crop_jpeg IS NOT NULL AND length(crop_jpeg) > 0 ORDER BY observations DESC LIMIT 1",
+                    (gr["group_no"],),
+                ).fetchone()
+                groups_list.append({
+                    "group_no": int(gr["group_no"]),
+                    "cluster_id": int(crop_row["id"]) if crop_row else int(gr["rep_id"]),
+                    "videos_count": int(gr["videos_count"] or 0),
+                    "observations": int(gr["total_observations"] or 0),
+                    "best_distance": round(float(gr["min_distance"]), 3) if gr["min_distance"] is not None else None,
+                    "has_crop": bool(gr["has_crop"]),
+                    "sample_asset_id": str(gr["sample_asset_id"] or ""),
+                })
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    _sync_videoface_to_history_db(summary, runs=runs_list, groups=groups_list)
+
+    recent_events = []
+    history_snapshots = []
+    try:
+        if os.path.isfile(RECURSOS_HISTORY_DB_FILE):
+            with GEOIP_HISTORY_DB_LOCK:
+                hconn = sqlite3.connect(f"file:{RECURSOS_HISTORY_DB_FILE}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    hconn.row_factory = sqlite3.Row
+                    for ev in hconn.execute(
+                        "SELECT ts, action, detail, ok, message FROM videoface_events ORDER BY ts DESC LIMIT 12"
+                    ).fetchall():
+                        recent_events.append({
+                            "ts": float(ev["ts"]),
+                            "action": str(ev["action"]),
+                            "detail": str(ev["detail"] or ""),
+                            "ok": bool(ev["ok"]),
+                            "message": str(ev["message"] or ""),
+                        })
+                    for sn in hconn.execute(
+                        "SELECT ts, model, service_state, scanned_videos, written_faces, unmatched_groups, total_runs FROM videoface_snapshots ORDER BY ts DESC LIMIT 48"
+                    ).fetchall():
+                        history_snapshots.append({
+                            "ts": float(sn["ts"]),
+                            "model": str(sn["model"] or ""),
+                            "service_state": str(sn["service_state"] or ""),
+                            "scanned_videos": int(sn["scanned_videos"] or 0),
+                            "written_faces": int(sn["written_faces"] or 0),
+                            "unmatched_groups": int(sn["unmatched_groups"] or 0),
+                            "total_runs": int(sn["total_runs"] or 0),
+                        })
+                finally:
+                    hconn.close()
+    except Exception:
+        pass
+
+    people = _get_immich_people_cached(cfg) if cfg["installed"] else []
+    logs = _tail_text_lines(cfg.get("log_file", ""), max_lines=50)
+    return {
+        "ok": True,
+        "summary": summary,
+        "runs": runs_list,
+        "groups": groups_list,
+        "people": people,
+        "logs": logs,
+        "recent_events": recent_events,
+        "history_snapshots": history_snapshots,
+        "batch_state": dict(VIDEOFACE_BATCH_STATE),
+    }
+
+
+def get_videoface_person_thumb(person_id):
+    if not re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", str(person_id or "").strip()):
+        return None
+    cfg = _discover_videoface_config()
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not cfg["installed"] or not api_key or not base_url:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/api/people/{person_id.strip()}/thumbnail",
+            headers={"x-api-key": api_key},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as res:
+            if res.status == 200:
+                return res.read()
+    except Exception:
+        pass
+    return None
+
+
+def get_videoface_crop_jpeg(cluster_id):
+    cfg = _discover_videoface_config()
+    db_path = cfg.get("state_db", "")
+    if not cfg["installed"] or not db_path or not os.path.isfile(db_path):
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        row = conn.execute("SELECT crop_jpeg FROM unmatched_clusters WHERE id = ?", (int(cluster_id),)).fetchone()
+        if row and row[0]:
+            return bytes(row[0])
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return None
+
+
+def _create_immich_person(cfg, person_name):
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not api_key or not base_url:
+        return None
+    body = json.dumps({"name": person_name}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/api/people",
+        data=body,
+        headers={"x-api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=8.0) as res:
+        data = json.loads(res.read().decode("utf-8"))
+        return str(data.get("id") or "").strip() or None
+
+
+def execute_videoface_action(action, params):
+    """Ejecuta acciones seguras (allowlist) sobre ImmichVideoFace."""
+    cfg = _discover_videoface_config()
+    if not cfg["installed"]:
+        return False, "ImmichVideoFace no está instalado en este servidor."
+
+    action = str(action or "").strip().lower()
+    if action in ("start", "stop", "restart"):
+        unit = cfg.get("unit_name", "")
+        if not unit:
+            return False, "No se encontró unidad systemd para ImmichVideoFace."
+        res = subprocess.run(["sudo", "-n", "systemctl", action, unit], capture_output=True, text=True, timeout=25)
+        ok = (res.returncode == 0)
+        msg = f"Servicio {unit}: {action}" if ok else (res.stderr.strip() or res.stdout.strip() or "Error systemctl")
+        record_videoface_event(action, unit, ok, msg)
+        return ok, msg
+
+    ivf_bin = cfg.get("ivf_bin", "")
+    if not ivf_bin:
+        return False, "No se encontró el binario ejecutable ivf."
+
+    if action == "scan_batch":
+        try:
+            limit = max(1, min(25, int((params or {}).get("limit", 10))))
+        except Exception:
+            limit = 10
+        if not VIDEOFACE_BATCH_LOCK.acquire(blocking=False):
+            return False, "Ya hay un lote manual de VideoFace en ejecución."
+
+        def _run_batch():
+            VIDEOFACE_BATCH_STATE.update({
+                "running": True,
+                "last_started_at": time.time(),
+                "last_message": f"Escaneando lote de {limit} vídeos...",
+            })
+            ok_b = False
+            msg_b = ""
+            try:
+                res_scan = subprocess.run(
+                    [ivf_bin, "scan", "--limit", str(limit), "--no-report"],
+                    cwd=cfg["service_dir"],
+                    capture_output=True, text=True, timeout=1800,
+                )
+                out_scan = (res_scan.stdout or "") + "\n" + (res_scan.stderr or "")
+                if res_scan.returncode == 0:
+                    if "staged 0 " not in out_scan and "staged " in out_scan:
+                        res_com = subprocess.run(
+                            [ivf_bin, "commit", "--yes"],
+                            cwd=cfg["service_dir"],
+                            capture_output=True, text=True, timeout=120,
+                        )
+                        ok_b = (res_com.returncode == 0)
+                        msg_b = (res_com.stdout or res_com.stderr or "Lote escaneado y aplicado").strip()[-300:]
+                    else:
+                        ok_b = True
+                        msg_b = "Lote completado sin nuevas caras pendientes."
+                else:
+                    msg_b = (out_scan.strip() or "Error en ivf scan")[-300:]
+            except Exception as exc:
+                msg_b = str(exc)[:300]
+            finally:
+                VIDEOFACE_BATCH_STATE.update({
+                    "running": False,
+                    "last_finished_at": time.time(),
+                    "last_ok": ok_b,
+                    "last_message": msg_b,
+                })
+                record_videoface_event("scan_batch", f"limit={limit}", ok_b, msg_b)
+                VIDEOFACE_BATCH_LOCK.release()
+
+        threading.Thread(target=_run_batch, daemon=True).start()
+        return True, f"Escaneo manual de lote ({limit} vídeos) iniciado en segundo plano."
+
+    if action == "commit":
+        res = subprocess.run(
+            [ivf_bin, "commit", "--yes"],
+            cwd=cfg["service_dir"],
+            capture_output=True, text=True, timeout=120,
+        )
+        ok = (res.returncode == 0)
+        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:] or ("Cambios aplicados" if ok else "Error en commit")
+        record_videoface_event("commit", "", ok, msg)
+        return ok, msg
+
+    if action == "check":
+        res = subprocess.run(
+            [ivf_bin, "check"],
+            cwd=cfg["service_dir"],
+            capture_output=True, text=True, timeout=30,
+        )
+        ok = (res.returncode == 0)
+        msg = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()[-800:]
+        record_videoface_event("check", "", ok, "Diagnóstico ejecutado" if ok else msg[:200])
+        return ok, msg
+
+    if action == "promote":
+        try:
+            group_no = int((params or {}).get("group_no"))
+            if group_no <= 0:
+                raise ValueError()
+        except Exception:
+            return False, "Número de grupo inválido."
+        person_name = re.sub(r"[\x00-\x1f\x7f]", "", str((params or {}).get("person_name") or "")).strip()
+        create_new = bool((params or {}).get("create_new", False))
+        cmd = [ivf_bin, "promote", str(group_no)]
+        if person_name:
+            people = _get_immich_people_cached(cfg)
+            matched = next((p for p in people if p["name"].lower() == person_name.lower()), None)
+            if matched:
+                cmd.extend(["--into", matched["id"]])
+            elif create_new:
+                new_id = _create_immich_person(cfg, person_name)
+                if not new_id:
+                    return False, f"No se pudo crear la persona '{person_name}' en Immich."
+                _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
+                cmd.extend(["--into", new_id])
+            else:
+                cmd.extend(["--into", person_name])
+        res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=120)
+        ok = (res.returncode == 0)
+        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        if ok:
+            _sync_videoface_to_history_db(get_videoface_summary(), assigned_group=(group_no, person_name or "nuevo"))
+        record_videoface_event("promote", f"group={group_no} person={person_name or 'nuevo'}", ok, msg)
+        return ok, msg or ("Grupo promovido" if ok else "Error al promover grupo")
+
+    if action == "undo":
+        try:
+            run_id = int((params or {}).get("run_id"))
+            if run_id <= 0:
+                raise ValueError()
+        except Exception:
+            return False, "ID de ejecución inválido."
+        res = subprocess.run(
+            [ivf_bin, "undo", "--run", str(run_id), "--yes"],
+            cwd=cfg["service_dir"],
+            capture_output=True, text=True, timeout=120,
+        )
+        ok = (res.returncode == 0)
+        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        record_videoface_event("undo", f"run={run_id}", ok, msg)
+        return ok, msg or ("Ejecución revertida" if ok else "Error al revertir")
+
+    return False, "Acción no permitida."
+
 def fetch_docker_worker():
     global DOCKER_CACHE
     while True:
@@ -13042,13 +13890,17 @@ def fetch_docker_worker():
             # 3. Estado de servicios Systemd principales (consulta única ultraligera)
             sysd_list = []
             try:
-                unit_names = [u[0] for u in SYSTEMD_MONITORED_UNITS]
+                monitored_units = list(SYSTEMD_MONITORED_UNITS)
+                vf_cfg = _discover_videoface_config()
+                if vf_cfg.get("unit_name") and not any(u[0] == vf_cfg["unit_name"] for u in monitored_units):
+                    monitored_units.append((vf_cfg["unit_name"], "Immich VideoFace", "🎭 Reconocimiento Facial"))
+                unit_names = [u[0] for u in monitored_units]
                 p_sys = subprocess.run(
                     ['systemctl', 'is-active'] + unit_names,
                     capture_output=True, text=True, timeout=3
                 )
                 states = p_sys.stdout.strip().split('\n')
-                for idx, (unit_id, friendly_name, role_tag) in enumerate(SYSTEMD_MONITORED_UNITS):
+                for idx, (unit_id, friendly_name, role_tag) in enumerate(monitored_units):
                     st = states[idx].strip() if idx < len(states) else "unknown"
                     role_key = unit_id.replace(".service", "")
                     localized_role = get_systemd_role_label(role_key, base_dir=BASE_DIR) or role_tag
@@ -13222,6 +14074,8 @@ def fetch_docker_worker():
             except Exception:
                 pass
 
+            videoface_summary = get_videoface_summary()
+
             with DOCKER_LOCK:
                 DOCKER_CACHE = sorted_c
                 SYSTEMD_CACHE[:] = sysd_list
@@ -13229,6 +14083,7 @@ def fetch_docker_worker():
                 EXTRAS_CACHE["torrent_stats"] = torrent_stats
                 EXTRAS_CACHE["emby"] = emby_data
                 EXTRAS_CACHE["parental"] = parental_info
+                EXTRAS_CACHE["videoface"] = videoface_summary
         except Exception:
             pass
         time.sleep(3.5)
@@ -16477,6 +17332,7 @@ def background_collector():
                 torrent_stats_act = dict(EXTRAS_CACHE.get("torrent_stats", {}))
                 emby_act = dict(EXTRAS_CACHE.get("emby", {}))
                 parental_acts = dict(EXTRAS_CACHE.get("parental", {}))
+                videoface_act = dict(EXTRAS_CACHE.get("videoface", {}))
 
             with TELEGRAM_BOT_LOCK:
                 telegram_bot_act = dict(TELEGRAM_BOT_CACHE)
@@ -16503,6 +17359,7 @@ def background_collector():
                 "torrents": torrents_acts,
                 "torrent_stats": torrent_stats_act,
                 "emby": emby_act,
+                "videoface": videoface_act,
                 "parental_control": parental_acts,
                 "system_processes": cached_procs,
                 "wifi_clients": wifi_data.get("clients", []),
@@ -16590,6 +17447,7 @@ VALID_WEB_PREFIXES = (
     "/systemd",
     "/multimedia",
     "/media",
+    "/videoface",
     "/descargas",
     "/downloads",
     "/procesos",
@@ -17780,6 +18638,75 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
+            return
+
+        # 1e. ESTADO COMPLETO Y MINIATURAS DE IMMICH VIDEOFACE
+        elif clean_path == "/api/videoface/status":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            vf_payload = get_videoface_full_status()
+            resp = json.dumps(vf_payload).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            if auth.get("new_token"):
+                self.send_header('Set-Cookie', get_cookie_header_value(self, auth["new_token"]))
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        elif clean_path == "/api/videoface/crop":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                cid = int((qs.get("cluster_id") or ["0"])[0])
+            except Exception:
+                cid = 0
+            jpeg_bytes = get_videoface_crop_jpeg(cid) if cid > 0 else None
+            if not jpeg_bytes:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'private, max-age=300')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(jpeg_bytes)))
+            self.end_headers()
+            self.wfile.write(jpeg_bytes)
+            return
+
+        elif clean_path == "/api/videoface/person-thumb":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            pid = str((qs.get("person_id") or [""])[0]).strip()
+            jpeg_bytes = get_videoface_person_thumb(pid) if pid else None
+            if not jpeg_bytes:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'private, max-age=600')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(jpeg_bytes)))
+            self.end_headers()
+            self.wfile.write(jpeg_bytes)
             return
 
         # 1.1 CONFIGURACIÓN Y ESTADO DE MOTOR DE MAPAS (OpenStreetMap / ArcGIS Libre sin API Key)
@@ -19526,6 +20453,31 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             resp = json.dumps({"success": True, "message": "Historial de mensajes vaciado"}).encode('utf-8')
             self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        # Acciones sobre ImmichVideoFace (Zero-Trust)
+        elif clean_path == "/api/videoface/action":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body, err_code = self._read_json_body(max_bytes=16384)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            data = body if isinstance(body, dict) else {}
+            ok, msg = execute_videoface_action(data.get("action"), data)
+            resp = json.dumps({"ok": ok, "success": ok, "message": msg, "error": "" if ok else msg}).encode('utf-8')
+            self.send_response(200 if ok else 400)
             self.send_header('Content-Type', 'application/json')
             self.send_security_headers()
             self.send_header('Content-Length', str(len(resp)))

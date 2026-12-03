@@ -104,7 +104,7 @@ Toda la plataforma se organiza en **5 dominios funcionales sin duplicidades**, c
    - **`/programas/procesos`**: Gráfico de áreas apiladas de 24 horas (`ProcessHistoryStackedChart`) para CPU, RAM, VRAM y E/S junto al inspector de procesos en vivo con ordenación y filtrado rápido.
    - **`/programas/contenedores`**: Monitorización de contenedores Docker (estado `running`/`exited`, imagen, uso de CPU y memoria).
    - **`/programas/servicios`**: Unidades Systemd prioritarias con control de ciclo de vida (`start`, `restart`, `stop`) protegido por confirmación.
-   - **`/programas/multimedia`**: Telemetría de clientes de descarga (`qBittorrent`) y servidores multimedia (`Emby`), mostrando progreso y velocidades activas.
+   - **`/programas/multimedia`**: Telemetría de clientes de descarga (`qBittorrent`), servidores multimedia (`Emby`) y reconocimiento facial en vídeos (`ImmichVideoFace`) con perfil de precisión activa (`antelopev2` CUDA), persistencia histórica unificada en `recursos_history.db`, autocompletado inteligente de personas de Immich con miniaturas, lotes manuales, historial de ejecuciones y registro en vivo.
    - **`/programas/bots`**: Estado del bot de Telegram de avisos del sistema, verificación de conectividad y registro de actividad en vivo.
 
 </details>

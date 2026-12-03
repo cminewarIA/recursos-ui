@@ -1274,6 +1274,86 @@ export interface TelegramBotStatusPayload {
   }>;
 }
 
+export interface VideoFaceSummary {
+  installed: boolean;
+  service_unit?: string;
+  service_active?: boolean;
+  service_state?: string;
+  immich_online?: boolean;
+  immich_face_jobs_pending?: number;
+  model?: string;
+  det_size?: number;
+  min_fps?: number;
+  max_long_edge?: number;
+  scanned_videos?: number;
+  failed_videos?: number;
+  written_faces?: number;
+  pending_writes?: number;
+  unmatched_groups?: number;
+  total_runs?: number;
+  last_run_at?: number | null;
+  batch_running?: boolean;
+  last_log_line?: string;
+}
+
+export interface VideoFaceRunItem {
+  id: number;
+  started_at: number;
+  finished_at?: number | null;
+  mode: string;
+  notes?: string;
+}
+
+export interface VideoFaceGroupItem {
+  group_no: number;
+  cluster_id: number;
+  videos_count: number;
+  observations: number;
+  best_distance?: number | null;
+  has_crop?: boolean;
+  sample_asset_id?: string;
+}
+
+export interface VideoFacePersonItem {
+  id: string;
+  name: string;
+  has_thumb?: boolean;
+}
+
+export interface VideoFaceHistorySnapshot {
+  ts: number;
+  model: string;
+  service_state: string;
+  scanned_videos: number;
+  written_faces: number;
+  unmatched_groups: number;
+  total_runs: number;
+}
+
+export interface VideoFaceStatusPayload {
+  ok: boolean;
+  summary: VideoFaceSummary;
+  runs: VideoFaceRunItem[];
+  groups: VideoFaceGroupItem[];
+  people: VideoFacePersonItem[];
+  logs: string[];
+  recent_events?: Array<{
+    ts: number;
+    action: string;
+    detail?: string;
+    ok: boolean;
+    message?: string;
+  }>;
+  history_snapshots?: VideoFaceHistorySnapshot[];
+  batch_state?: {
+    running?: boolean;
+    last_started_at?: number;
+    last_finished_at?: number;
+    last_ok?: boolean | null;
+    last_message?: string;
+  };
+}
+
 export interface MetricsPayload {
   system?: SystemInfo;
   cpu?: CpuInfo;
@@ -1287,6 +1367,7 @@ export interface MetricsPayload {
   torrents?: TorrentItem[];
   torrent_stats?: TorrentStats;
   emby?: EmbyData;
+  videoface?: VideoFaceSummary;
   system_processes?: SystemProcess[];
   wifi_clients?: WifiClient[];
   wifi_summary?: WifiSummary;
