@@ -668,6 +668,18 @@ def _vf_norm_search(text):
     return "".join(ch for ch in s if unicodedata.category(ch) != "Mn").lower().strip()
 
 
+def _vf_resolve_immich_name(raw_text, people):
+    clean = str(raw_text or "").strip()
+    q = _vf_norm_search(clean)
+    if not q or not people:
+        return clean
+    for p in people:
+        pname = str(p.get("name") or "").strip()
+        if pname and _vf_norm_search(pname) == q:
+            return pname
+    return clean
+
+
 def _vf_fmt_duration(duration_ms):
     try:
         ms = int(duration_ms or 0)
@@ -719,6 +731,258 @@ def _vf_make_async_picture(conn, path, width, height, cache_dict=None):
 
     _run_bg(_req, _done)
     return pic
+
+
+class ImmichPersonAutocompleteBox(Gtk.Box):
+    """Selector GTK 4 con autocompletado inline y sugerencias con avatares reales de Immich."""
+
+    def __init__(self, conn, people, tex_cache, initial_value="", on_change=None, on_submit=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.set_hexpand(True)
+        self.conn = conn
+        self.people = people or []
+        self.tex_cache = tex_cache if isinstance(tex_cache, dict) else {}
+        self.on_change = on_change
+        self.on_submit = on_submit
+        self._internal_update = False
+        self._last_typed = str(initial_value or "")
+        self._active_suggestion = None
+
+        self.entry = Gtk.Entry()
+        self.entry.set_hexpand(True)
+        self.entry.set_placeholder_text(
+            i18n_t("apps.videoface.person_placeholder", fallback="Nombre de persona en Immich...")
+        )
+        if initial_value:
+            self._internal_update = True
+            self.entry.set_text(str(initial_value))
+            self._internal_update = False
+        self.append(self.entry)
+
+        self.lbl_status = Gtk.Label(xalign=0)
+        self.lbl_status.add_css_class("caption")
+        self.lbl_status.set_visible(False)
+        self.append(self.lbl_status)
+
+        self.sug_list = Gtk.ListBox()
+        self.sug_list.add_css_class("boxed-list")
+        self.sug_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.sug_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.sug_frame.append(self.sug_list)
+        self.sug_frame.set_visible(False)
+        self.append(self.sug_frame)
+
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.entry.add_controller(key_ctrl)
+
+        focus_ctrl = Gtk.EventControllerFocus()
+        focus_ctrl.connect("enter", lambda _c: self._refresh_ui(show_dropdown=True))
+        self.entry.add_controller(focus_ctrl)
+
+        self.entry.connect("changed", self._on_changed)
+        self.entry.connect("activate", self._on_activate)
+        self._refresh_ui(show_dropdown=False)
+
+    def get_text(self):
+        return self.entry.get_text()
+
+    def get_resolved_text(self):
+        return _vf_resolve_immich_name(self.entry.get_text(), self.people)
+
+    def _set_text_with_selection(self, full_text, sel_start, sel_end):
+        self._internal_update = True
+        try:
+            self.entry.set_text(full_text)
+        finally:
+            self._internal_update = False
+        GLib.idle_add(lambda: (self.entry.select_region(sel_start, sel_end), False)[1])
+
+    def _accept_name(self, full_name):
+        clean_name = str(full_name or "").strip()
+        if not clean_name:
+            return
+        self._internal_update = True
+        try:
+            self.entry.set_text(clean_name)
+            self.entry.set_position(-1)
+        finally:
+            self._internal_update = False
+        self._last_typed = clean_name
+        if callable(self.on_change):
+            self.on_change(clean_name)
+        self._refresh_ui(show_dropdown=False)
+
+    def _compute_matches(self, query_norm):
+        if not self.people:
+            return [], None
+        if not query_norm:
+            return self.people[:6], None
+        pref = []
+        cont = []
+        exact = None
+        for p in self.people:
+            pname = str(p.get("name") or "")
+            np = _vf_norm_search(pname)
+            if not np:
+                continue
+            if np == query_norm and exact is None:
+                exact = p
+            if np.startswith(query_norm):
+                pref.append(p)
+            elif query_norm in np:
+                cont.append(p)
+        return (pref + cont)[:6], exact
+
+    def _on_changed(self, _entry):
+        if self._internal_update:
+            return
+        raw = self.entry.get_text()
+        prev = self._last_typed
+        is_forward = len(raw) > len(prev)
+        at_end = self.entry.get_position() == len(raw)
+        q = _vf_norm_search(raw)
+
+        if is_forward and at_end and q and self.people:
+            matches, exact = self._compute_matches(q)
+            prefix_match = next(
+                (p for p in matches if _vf_norm_search(p.get("name", "")).startswith(q)),
+                None,
+            )
+            if prefix_match and len(str(prefix_match.get("name") or "")) > len(raw):
+                full_name = str(prefix_match["name"])
+                self._last_typed = raw
+                self._set_text_with_selection(full_name, len(raw), len(full_name))
+                if callable(self.on_change):
+                    self.on_change(full_name)
+                self._refresh_ui(show_dropdown=True, query_override=raw)
+                return
+            if exact:
+                exact_name = str(exact["name"])
+                self._last_typed = exact_name
+                if exact_name != raw:
+                    self._accept_name(exact_name)
+                    return
+
+        self._last_typed = raw
+        if callable(self.on_change):
+            self.on_change(raw)
+        self._refresh_ui(show_dropdown=True)
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, _state):
+        cur_txt = self.entry.get_text()
+        sel_bounds = self.entry.get_selection_bounds()
+        has_inline_sel = bool(sel_bounds and len(sel_bounds) == 2 and sel_bounds[1] == len(cur_txt) and sel_bounds[0] > 0)
+        if keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+            if has_inline_sel:
+                self._accept_name(cur_txt)
+                return True
+            if self._active_suggestion:
+                sug_name = str(self._active_suggestion.get("name") or "")
+                if sug_name and _vf_norm_search(sug_name) != _vf_norm_search(cur_txt):
+                    self._accept_name(sug_name)
+                    return True
+        elif keyval == Gdk.KEY_Right and has_inline_sel:
+            self._accept_name(cur_txt)
+            return True
+        elif keyval == Gdk.KEY_Escape:
+            self.sug_frame.set_visible(False)
+            return True
+        return False
+
+    def _on_activate(self, _entry):
+        cur_txt = self.entry.get_text()
+        sel_bounds = self.entry.get_selection_bounds()
+        has_inline_sel = bool(sel_bounds and len(sel_bounds) == 2 and sel_bounds[1] == len(cur_txt) and sel_bounds[0] > 0)
+        if has_inline_sel:
+            self._accept_name(cur_txt)
+            return
+        if self.sug_frame.get_visible() and self._active_suggestion:
+            sug_name = str(self._active_suggestion.get("name") or "")
+            if sug_name and _vf_norm_search(sug_name) != _vf_norm_search(cur_txt):
+                self._accept_name(sug_name)
+                return
+        resolved = self.get_resolved_text()
+        if resolved and resolved != cur_txt:
+            self._accept_name(resolved)
+        self.sug_frame.set_visible(False)
+        if callable(self.on_submit):
+            self.on_submit(resolved)
+
+    def _refresh_ui(self, show_dropdown=False, query_override=None):
+        raw_val = query_override if query_override is not None else self.entry.get_text()
+        q = _vf_norm_search(raw_val)
+        matches, exact = self._compute_matches(q)
+        if not exact:
+            # Comprobar también coincidencia exacta sobre el texto completo ya autocompletado
+            full_q = _vf_norm_search(self.entry.get_text())
+            if full_q:
+                _, exact = self._compute_matches(full_q)
+        self._active_suggestion = matches[0] if matches else None
+
+        if not self.entry.get_text().strip():
+            self.lbl_status.set_visible(False)
+        elif exact:
+            ename = str(exact.get("name") or "")
+            self.lbl_status.set_text(
+                f"✓ {i18n_t('apps.videoface.autocomplete_match', params={'name': ename}, fallback=f'Immich: {ename}')}"
+            )
+            self.lbl_status.remove_css_class("warning")
+            self.lbl_status.add_css_class("success")
+            self.lbl_status.set_visible(True)
+        elif self._active_suggestion:
+            sname = str(self._active_suggestion.get("name") or "")
+            self.lbl_status.set_text(
+                f"{sname} · {i18n_t('apps.videoface.autocomplete_hint', fallback='Tab o Enter para completar')}"
+            )
+            self.lbl_status.remove_css_class("success")
+            self.lbl_status.remove_css_class("warning")
+            self.lbl_status.set_visible(True)
+        else:
+            self.lbl_status.set_text(
+                i18n_t("apps.videoface.autocomplete_no_match", fallback="Sin coincidencia exacta en Immich")
+            )
+            self.lbl_status.remove_css_class("success")
+            self.lbl_status.add_css_class("warning")
+            self.lbl_status.set_visible(True)
+
+        _clear_list_box(self.sug_list)
+        if show_dropdown and matches:
+            for p in matches:
+                pid = str(p.get("id") or "")
+                pname = str(p.get("name") or "")
+                row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row_box.set_margin_top(3)
+                row_box.set_margin_bottom(3)
+                row_box.set_margin_start(6)
+                row_box.set_margin_end(6)
+                if p.get("has_thumb") and pid:
+                    row_box.append(
+                        _vf_make_async_picture(
+                            self.conn,
+                            f"/api/videoface/person-thumb?person_id={urllib.parse.quote(pid)}",
+                            26,
+                            26,
+                            self.tex_cache,
+                        )
+                    )
+                else:
+                    ico = Gtk.Image.new_from_icon_name("avatar-default-symbolic")
+                    ico.set_pixel_size(22)
+                    row_box.append(ico)
+                lbl = Gtk.Label(label=pname, xalign=0)
+                lbl.set_hexpand(True)
+                lbl.set_ellipsize(3)
+                row_box.append(lbl)
+
+                btn_row = Gtk.Button()
+                btn_row.add_css_class("flat")
+                btn_row.set_child(row_box)
+                btn_row.connect("clicked", lambda _b, nm=pname: self._accept_name(nm))
+                self.sug_list.append(btn_row)
+            self.sug_frame.set_visible(True)
+        else:
+            self.sug_frame.set_visible(False)
 
 
 class VideoFaceGroupDialog(Adw.Dialog):
@@ -780,26 +1044,24 @@ class VideoFaceGroupDialog(Adw.Dialog):
         foot.set_margin_end(14)
 
         foot_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.entry_assign = Gtk.Entry()
-        self.entry_assign.set_hexpand(True)
-        self.entry_assign.set_placeholder_text(i18n_t("apps.videoface.person_placeholder", fallback="Nombre de persona en Immich..."))
-        self.entry_assign.set_text(str(assign_value or ""))
+        self.person_autocomplete = ImmichPersonAutocompleteBox(
+            conn=self.conn,
+            people=self.people,
+            tex_cache=self.tex_cache,
+            initial_value=str(assign_value or ""),
+            on_submit=lambda _nm: self._submit_assign(),
+        )
         self.chk_new = Gtk.CheckButton(label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe"))
         self.chk_new.set_active(bool(create_new))
+        self.chk_new.set_valign(Gtk.Align.START)
         self.btn_assign = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
         self.btn_assign.add_css_class("suggested-action")
+        self.btn_assign.set_valign(Gtk.Align.START)
         self.btn_assign.connect("clicked", lambda _b: self._submit_assign())
-        self.entry_assign.connect("activate", lambda _e: self._submit_assign())
-        foot_row.append(self.entry_assign)
+        foot_row.append(self.person_autocomplete)
         foot_row.append(self.chk_new)
         foot_row.append(self.btn_assign)
         foot.append(foot_row)
-
-        self.sug_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.sug_box.set_visible(False)
-        foot.append(self.sug_box)
-        self.entry_assign.connect("changed", lambda _e: self._update_suggestions())
-        self._update_suggestions()
 
         outer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         outer.append(foot)
@@ -808,29 +1070,8 @@ class VideoFaceGroupDialog(Adw.Dialog):
         self.set_child(tb)
         self._load_detail()
 
-    def _update_suggestions(self):
-        while child := self.sug_box.get_first_child():
-            self.sug_box.remove(child)
-        q = _vf_norm_search(self.entry_assign.get_text())
-        if not q or not self.people:
-            self.sug_box.set_visible(False)
-            return
-        pref = [p for p in self.people if _vf_norm_search(p.get("name", "")).startswith(q)]
-        cont = [p for p in self.people if not _vf_norm_search(p.get("name", "")).startswith(q) and q in _vf_norm_search(p.get("name", ""))]
-        matches = (pref + cont)[:5]
-        if not matches:
-            self.sug_box.set_visible(False)
-            return
-        for p in matches:
-            pname = str(p.get("name") or "")
-            b = Gtk.Button(label=pname)
-            b.add_css_class("pill")
-            b.connect("clicked", lambda _btn, nm=pname: (self.entry_assign.set_text(nm), self.entry_assign.set_position(-1)))
-            self.sug_box.append(b)
-        self.sug_box.set_visible(True)
-
     def _submit_assign(self):
-        name = self.entry_assign.get_text().strip()
+        name = self.person_autocomplete.get_resolved_text()
         create_new = self.chk_new.get_active()
         if not name and not create_new:
             return
@@ -3766,65 +4007,40 @@ class ProgramsView(Gtk.Box):
                 card.append(hdr_row)
 
                 assign_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                entry = Gtk.Entry()
-                entry.set_hexpand(True)
-                entry.set_placeholder_text(i18n_t("apps.videoface.person_placeholder", fallback="Nombre de persona en Immich..."))
-                entry.set_text(str(self._vf_assign_inputs.get(gno, "")))
-
                 chk = Gtk.CheckButton(label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe"))
                 chk.set_active(bool(self._vf_create_new.get(gno, False)))
+                chk.set_valign(Gtk.Align.START)
                 chk.connect("toggled", lambda cb, n=gno: self._vf_create_new.__setitem__(n, cb.get_active()))
+
+                ac_box = ImmichPersonAutocompleteBox(
+                    conn=self.conn,
+                    people=people,
+                    tex_cache=self._vf_tex_cache,
+                    initial_value=str(self._vf_assign_inputs.get(gno, "")),
+                    on_change=lambda val, n=gno: self._vf_assign_inputs.__setitem__(n, val),
+                    on_submit=lambda nm, n=gno, c=chk: self._videoface_action(
+                        "promote",
+                        {"group_no": n, "person_name": nm, "create_new": c.get_active()},
+                    ) if (nm or c.get_active()) else None,
+                )
 
                 btn_asg = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
                 btn_asg.add_css_class("suggested-action")
+                btn_asg.set_valign(Gtk.Align.START)
                 btn_asg.connect(
                     "clicked",
-                    lambda _b, n=gno, e=entry, c=chk: self._videoface_action(
-                        "promote",
-                        {"group_no": n, "person_name": e.get_text().strip(), "create_new": c.get_active()},
-                    ) if (e.get_text().strip() or c.get_active()) else None,
-                )
-                entry.connect(
-                    "activate",
-                    lambda e, n=gno, c=chk: self._videoface_action(
-                        "promote",
-                        {"group_no": n, "person_name": e.get_text().strip(), "create_new": c.get_active()},
-                    ) if (e.get_text().strip() or c.get_active()) else None,
+                    lambda _b, n=gno, a=ac_box, c=chk: (
+                        lambda nm: self._videoface_action(
+                            "promote",
+                            {"group_no": n, "person_name": nm, "create_new": c.get_active()},
+                        ) if (nm or c.get_active()) else None
+                    )(a.get_resolved_text()),
                 )
 
-                sug_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                sug_box.set_visible(False)
-
-                def _on_entry_changed(ent, n=gno, sb=sug_box):
-                    val = ent.get_text()
-                    self._vf_assign_inputs[n] = val
-                    while ch := sb.get_first_child():
-                        sb.remove(ch)
-                    q = _vf_norm_search(val)
-                    if not q or not people:
-                        sb.set_visible(False)
-                        return
-                    pref = [p for p in people if _vf_norm_search(p.get("name", "")).startswith(q)]
-                    cont = [p for p in people if not _vf_norm_search(p.get("name", "")).startswith(q) and q in _vf_norm_search(p.get("name", ""))]
-                    m = (pref + cont)[:5]
-                    if not m:
-                        sb.set_visible(False)
-                        return
-                    for p in m:
-                        nm = str(p.get("name") or "")
-                        bp = Gtk.Button(label=nm)
-                        bp.add_css_class("pill")
-                        bp.connect("clicked", lambda _btn, e_ref=ent, pnm=nm: (e_ref.set_text(pnm), e_ref.set_position(-1)))
-                        sb.append(bp)
-                    sb.set_visible(True)
-
-                entry.connect("changed", _on_entry_changed)
-                assign_row.append(entry)
+                assign_row.append(ac_box)
                 assign_row.append(chk)
                 assign_row.append(btn_asg)
                 card.append(assign_row)
-                card.append(sug_box)
-                _on_entry_changed(entry)
 
                 row_g = Gtk.ListBoxRow()
                 row_g.set_child(card)

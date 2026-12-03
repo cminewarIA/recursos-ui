@@ -12,22 +12,38 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +80,15 @@ internal object VideoFaceBitmapCache {
 private fun vfNormalizeSearch(s: String): String {
     val nfd = Normalizer.normalize(s, Normalizer.Form.NFD)
     return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").lowercase().trim()
+}
+
+private fun vfResolveImmichName(raw: String, people: List<JSONObject>): String {
+    val clean = raw.trim()
+    val q = vfNormalizeSearch(clean)
+    if (q.isEmpty() || people.isEmpty()) return clean
+    val match = people.firstOrNull { vfNormalizeSearch(it.optString("name", "")) == q }
+    val matchedName = match?.optString("name", "")?.trim().orEmpty()
+    return matchedName.ifEmpty { clean }
 }
 
 private fun vfFormatDuration(durationMs: Long): String {
@@ -141,14 +166,20 @@ internal fun VideoFaceAuthImage(
 internal fun ImmichPersonAutocompleteField(
     value: String,
     people: List<JSONObject>,
+    apiService: ApiService,
+    activeUrl: String,
     placeholder: String,
-    onValueChange: (String) -> Unit
+    onValueChange: (String) -> Unit,
+    onSubmit: ((String) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
+    var hasFocus by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+
     val normQ = remember(value) { vfNormalizeSearch(value) }
     val suggestions = remember(normQ, people) {
         if (normQ.isBlank()) {
-            emptyList()
+            people.take(6)
         } else {
             val pref = mutableListOf<JSONObject>()
             val cont = mutableListOf<JSONObject>()
@@ -158,27 +189,144 @@ internal fun ImmichPersonAutocompleteField(
                 if (nn.startsWith(normQ)) pref.add(p)
                 else if (nn.contains(normQ)) cont.add(p)
             }
-            (pref + cont).take(6)
+            (pref + cont).take(8)
         }
     }
     val exactMatch = remember(normQ, people) {
         if (normQ.isBlank()) null
         else people.firstOrNull { vfNormalizeSearch(it.optString("name", "")) == normQ }
     }
+    val topSuggestion = suggestions.firstOrNull()
+    val topPrefixName = remember(value, normQ, topSuggestion) {
+        val raw = value
+        if (raw.isBlank() || topSuggestion == null) {
+            ""
+        } else {
+            val sugName = topSuggestion.optString("name", "")
+            if (vfNormalizeSearch(sugName).startsWith(normQ) && sugName.length > raw.length) sugName else ""
+        }
+    }
+
+    val ghostTransformation = remember(topPrefixName) {
+        if (topPrefixName.isEmpty()) {
+            VisualTransformation.None
+        } else {
+            VisualTransformation { original ->
+                val origStr = original.text
+                if (origStr.isEmpty() || topPrefixName.length <= origStr.length) {
+                    TransformedText(original, OffsetMapping.Identity)
+                } else {
+                    val typedStyled = topPrefixName.substring(0, origStr.length)
+                    val ghostPart = topPrefixName.substring(origStr.length)
+                    val builder = AnnotatedString.Builder()
+                    builder.append(typedStyled)
+                    builder.pushStyle(SpanStyle(color = Color(0xFF94A3B8)))
+                    builder.append(ghostPart)
+                    builder.pop()
+                    val offsetMap = object : OffsetMapping {
+                        override fun originalToTransformed(offset: Int): Int =
+                            offset.coerceIn(0, origStr.length)
+
+                        override fun transformedToOriginal(offset: Int): Int =
+                            offset.coerceIn(0, origStr.length)
+                    }
+                    TransformedText(builder.toAnnotatedString(), offsetMap)
+                }
+            }
+        }
+    }
+
+    fun acceptSuggestion(person: JSONObject) {
+        val fullName = person.optString("name", "").trim()
+        if (fullName.isNotEmpty()) {
+            onValueChange(fullName)
+            expanded = false
+        }
+    }
+
+    fun handleCompleteOrSubmit() {
+        val top = topSuggestion
+        if (top != null && normQ.isNotEmpty() && vfNormalizeSearch(top.optString("name", "")) != normQ) {
+            acceptSuggestion(top)
+        } else {
+            val resolved = vfResolveImmichName(value, people)
+            if (resolved.isNotEmpty() && resolved != value) {
+                onValueChange(resolved)
+            }
+            expanded = false
+            if (resolved.isNotEmpty()) {
+                onSubmit?.invoke(resolved)
+            }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(
             value = value,
-            onValueChange = onValueChange,
+            onValueChange = { next ->
+                val resolved = if (next.isNotBlank()) vfResolveImmichName(next, people) else next
+                val finalNext = if (vfNormalizeSearch(next) == vfNormalizeSearch(resolved) && resolved.isNotEmpty() && next.trim().length == next.length) {
+                    resolved
+                } else {
+                    next
+                }
+                onValueChange(finalNext)
+                expanded = true
+            },
             singleLine = true,
+            visualTransformation = ghostTransformation,
             label = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.fillMaxWidth()
+            trailingIcon = {
+                val sugName = topSuggestion?.optString("name", "").orEmpty()
+                if (value.isNotBlank() && topSuggestion != null && vfNormalizeSearch(sugName) != normQ) {
+                    IconButton(onClick = { acceptSuggestion(topSuggestion) }) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = sugName,
+                            tint = Color(0xFF1E6B38)
+                        )
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { handleCompleteOrSubmit() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { fs ->
+                    hasFocus = fs.isFocused
+                    expanded = fs.isFocused
+                }
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            Key.Tab -> {
+                                val top = topSuggestion
+                                if (top != null && value.isNotBlank() && vfNormalizeSearch(top.optString("name", "")) != normQ) {
+                                    acceptSuggestion(top)
+                                    true
+                                } else false
+                            }
+                            Key.DirectionRight -> {
+                                if (topPrefixName.isNotEmpty() && topSuggestion != null) {
+                                    acceptSuggestion(topSuggestion)
+                                    true
+                                } else false
+                            }
+                            Key.Escape -> {
+                                expanded = false
+                                true
+                            }
+                            else -> false
+                        }
+                    } else false
+                }
         )
+
         if (value.isNotBlank()) {
             val hintText = if (exactMatch != null) {
                 "✓ ${I18nDictionary.t(ctx, "apps.videoface.autocomplete_match", "Immich: {name}").replace("{name}", exactMatch.optString("name", ""))}"
-            } else if (suggestions.isNotEmpty()) {
-                suggestions.first().optString("name", "")
+            } else if (topSuggestion != null) {
+                "${topSuggestion.optString("name", "")} · ${I18nDictionary.t(ctx, "apps.videoface.autocomplete_hint", "Tab o Enter para completar")}"
             } else {
                 I18nDictionary.t(ctx, "apps.videoface.autocomplete_no_match", "Sin coincidencia exacta en Immich")
             }
@@ -187,24 +335,70 @@ internal fun ImmichPersonAutocompleteField(
                 fontSize = 11.sp,
                 color = if (exactMatch != null) Color(0xFF1E6B38) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (exactMatch == null && topSuggestion != null) {
+                    Modifier.clickable { acceptSuggestion(topSuggestion) }
+                } else Modifier
             )
         }
-        if (suggestions.isNotEmpty() && exactMatch == null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+        if ((expanded || hasFocus) && suggestions.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                suggestions.forEach { p ->
-                    val pname = p.optString("name", "")
-                    if (pname.isNotBlank()) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { onValueChange(pname) },
-                            label = { Text(pname, fontSize = 12.sp, maxLines = 1) }
-                        )
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    suggestions.forEach { p ->
+                        val pid = p.optString("id", "")
+                        val pname = p.optString("name", "")
+                        val hasThumb = p.optBoolean("has_thumb", false)
+                        if (pname.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { acceptSuggestion(p) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                VideoFaceAuthImage(
+                                    apiService = apiService,
+                                    activeUrl = activeUrl,
+                                    path = "/api/videoface/person-thumb?person_id=${Uri.encode(pid)}",
+                                    enabled = hasThumb && pid.isNotBlank(),
+                                    contentDescription = pname,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape),
+                                    fallback = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Person,
+                                                contentDescription = pname,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                )
+                                Text(
+                                    text = pname,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -584,8 +778,15 @@ internal fun VideoFaceGroupInspectorDialog(
                     ImmichPersonAutocompleteField(
                         value = assignValue,
                         people = people,
+                        apiService = apiService,
+                        activeUrl = activeUrl,
                         placeholder = I18nDictionary.t(ctx, "apps.videoface.person_placeholder", "Nombre de persona en Immich..."),
-                        onValueChange = onAssignValueChange
+                        onValueChange = onAssignValueChange,
+                        onSubmit = { resolvedName ->
+                            scope.launch {
+                                if (onAssign(resolvedName)) onDismiss()
+                            }
+                        }
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -603,7 +804,8 @@ internal fun VideoFaceGroupInspectorDialog(
                             enabled = !busy && (assignValue.isNotBlank() || createNew),
                             onClick = {
                                 scope.launch {
-                                    if (onAssign(null)) onDismiss()
+                                    val resolved = vfResolveImmichName(assignValue, people)
+                                    if (onAssign(resolved.ifBlank { null })) onDismiss()
                                 }
                             }
                         ) {
@@ -917,8 +1119,22 @@ internal fun NativeVideoFaceSection(
                                 ImmichPersonAutocompleteField(
                                     value = assignVal,
                                     people = peopleList,
+                                    apiService = apiService,
+                                    activeUrl = activeUrl,
                                     placeholder = I18nDictionary.t(ctx, "apps.videoface.person_placeholder", "Nombre de persona en Immich..."),
-                                    onValueChange = { next -> assignInputs = assignInputs + (gno to next) }
+                                    onValueChange = { next -> assignInputs = assignInputs + (gno to next) },
+                                    onSubmit = { resolvedName ->
+                                        scope.launch {
+                                            runVfAction(
+                                                mapOf(
+                                                    "action" to "promote",
+                                                    "group_no" to gno,
+                                                    "person_name" to resolvedName,
+                                                    "create_new" to cNew
+                                                )
+                                            )
+                                        }
+                                    }
                                 )
 
                                 Row(
@@ -940,11 +1156,12 @@ internal fun NativeVideoFaceSection(
                                         enabled = !busyAction && (assignVal.isNotBlank() || cNew),
                                         onClick = {
                                             scope.launch {
+                                                val resolved = vfResolveImmichName(assignVal, peopleList)
                                                 runVfAction(
                                                     mapOf(
                                                         "action" to "promote",
                                                         "group_no" to gno,
-                                                        "person_name" to assignVal.trim(),
+                                                        "person_name" to resolved,
                                                         "create_new" to cNew
                                                     )
                                                 )
@@ -1003,7 +1220,7 @@ internal fun NativeVideoFaceSection(
                                     onClick = { scope.launch { runVfAction(mapOf("action" to "undo", "run_id" to rid)) } },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Icon(Icons.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(I18nDictionary.t(ctx, "apps.videoface.btn_undo", "Deshacer"), fontSize = 11.sp)
                                 }
