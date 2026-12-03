@@ -52,7 +52,7 @@ jobs:
       - name: 📥 Clonar Repositorio
         uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: 🧭 Analizar Rutas Modificadas
         id: detect
@@ -76,7 +76,12 @@ jobs:
             BUILD_UBUNTU="true"
             BUILD_ANDROID="true"
           else
-            CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff-tree --no-commit-id --name-only -r HEAD)
+            BEFORE_SHA="${{ github.event.before }}"
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              CHANGED=$(git diff --name-only "$BEFORE_SHA..${{ github.sha }}" 2>/dev/null || git diff --name-only HEAD~1 HEAD 2>/dev/null)
+            else
+              CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff-tree --no-commit-id --name-only -r HEAD)
+            fi
             echo "Archivos modificados:"
             echo "$CHANGED"
             if echo "$CHANGED" | grep -qE '^(desktop_app/|packaging/build_deb\.sh$|packaging/debian/|packaging/sign_deb\.py$|UBUNTU_VERSION$)'; then

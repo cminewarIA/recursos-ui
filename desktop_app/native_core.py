@@ -412,7 +412,7 @@ class ServerConnectionManager:
             config_dir = os.path.expanduser("~/.config/recursos-cockpit")
         self.config_dir = config_dir
         self.config_file = os.path.join(self.config_dir, "client_config.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.active_url = ""
         self.pending_unlock_url = ""
         self.connection_mode = "DISCONNECTED"  # DISCONNECTED, SCANNING, LAN, WAN, REVOKED
@@ -457,43 +457,53 @@ class ServerConnectionManager:
             pass
 
     def _save_config(self):
-        try:
-            os.makedirs(self.config_dir, exist_ok=True)
-            tmp_file = f"{self.config_file}.tmp"
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "device_token": self.device_token,
-                        "saved_host": self.saved_host,
-                        "node_port": self.node_port,
-                        "wan_domain": self.wan_domain,
-                        "is_revoked": self.is_revoked,
-                        "ui_theme": self.ui_theme,
-                        "ui_locale": self.ui_locale,
-                        "hardware_id": self.device_telemetry.get("hardware_id", ""),
-                    },
-                    f,
-                    indent=2,
-                )
+        with self.lock:
             try:
-                os.chmod(tmp_file, 0o600)
+                os.makedirs(self.config_dir, exist_ok=True)
+                tmp_file = f"{self.config_file}.tmp"
+                payload = {
+                    "device_token": self.device_token,
+                    "saved_host": self.saved_host,
+                    "node_port": self.node_port,
+                    "wan_domain": self.wan_domain,
+                    "is_revoked": self.is_revoked,
+                    "ui_theme": self.ui_theme,
+                    "ui_locale": self.ui_locale,
+                    "hardware_id": self.device_telemetry.get("hardware_id", ""),
+                }
+                fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, indent=2)
+                try:
+                    os.chmod(tmp_file, 0o600)
+                except Exception:
+                    pass
+                os.replace(tmp_file, self.config_file)
             except Exception:
                 pass
-            os.replace(tmp_file, self.config_file)
-        except Exception:
-            pass
+
+    def _mark_revoked(self, pending_url=""):
+        with self.lock:
+            self.is_revoked = True
+            if pending_url:
+                self.pending_unlock_url = pending_url
+            self.active_url = ""
+            self.connection_mode = "REVOKED"
+            self._save_config()
 
     def set_theme_pref(self, mode):
         if mode in ("system", "light", "dark"):
-            self.ui_theme = mode
-            self._save_config()
+            with self.lock:
+                self.ui_theme = mode
+                self._save_config()
 
     def set_locale_pref(self, loc):
         clean = str(loc or "").strip().lower()
         if clean:
-            self.ui_locale = clean
-            set_active_locale(clean)
-            self._save_config()
+            with self.lock:
+                self.ui_locale = clean
+                set_active_locale(clean)
+                self._save_config()
 
     def refresh_device_telemetry(self):
         self.device_telemetry = collect_native_device_telemetry()
@@ -502,7 +512,9 @@ class ServerConnectionManager:
 
     def _build_auth_headers(self, extra=None):
         ver = get_app_version()
-        tel = self.device_telemetry if isinstance(self.device_telemetry, dict) else {}
+        with self.lock:
+            tel = dict(self.device_telemetry) if isinstance(self.device_telemetry, dict) else {}
+            tok = self.device_token
         headers = {
             "User-Agent": f"RecursosCockpit-Linux/{ver} (Ubuntu; GTK4-Libadwaita; FullAccess)",
             "Accept-Encoding": "gzip",
@@ -515,9 +527,9 @@ class ServerConnectionManager:
         dev_name = str(tel.get("hostname") or tel.get("name") or "").strip()
         if dev_name:
             headers["X-Recursos-Device-Name"] = dev_name[:48]
-        if self.device_token:
-            headers["X-Device-Token"] = self.device_token
-            headers["Authorization"] = f"Bearer {self.device_token}"
+        if tok:
+            headers["X-Device-Token"] = tok
+            headers["Authorization"] = f"Bearer {tok}"
         if extra:
             headers.update(extra)
         return headers
@@ -540,9 +552,11 @@ class ServerConnectionManager:
                             or ""
                         ).strip()
                         pub_dom = str(parsed.get("public_domain") or "").strip()
-                        if _is_valid_wan_domain(pub_dom) and pub_dom != self.wan_domain:
-                            self.wan_domain = pub_dom
-                            self._save_config()
+                        if _is_valid_wan_domain(pub_dom):
+                            with self.lock:
+                                if pub_dom != self.wan_domain:
+                                    self.wan_domain = pub_dom
+                                    self._save_config()
                     except Exception:
                         pass
                     is_rec = "Recursos" in body or "version" in body or "current_version" in body
@@ -733,9 +747,10 @@ class ServerConnectionManager:
                 self.discovered_nodes = found_list
                 return self._accept_discovered_url(wan_cand, "WAN", is_rev=is_rev)
 
-        self.discovered_nodes = found_list
-        self.active_url = ""
-        self.connection_mode = "DISCONNECTED"
+        with self.lock:
+            self.discovered_nodes = found_list
+            self.active_url = ""
+            self.connection_mode = "DISCONNECTED"
         return ""
 
     def set_manual_host(self, raw_host, port=None):
@@ -850,18 +865,15 @@ class ServerConnectionManager:
                 if resp.status == 200:
                     data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
                     tok = str(data.get("token") or "").strip()
-                    if tok and tok != self.device_token:
-                        self.device_token = tok
-                        self.is_revoked = False
-                        self._save_config()
+                    with self.lock:
+                        if tok and tok != self.device_token:
+                            self.device_token = tok
+                            self.is_revoked = False
+                            self._save_config()
                     return True
         except urllib.error.HTTPError as he:
             if he.code == 403:
-                self.is_revoked = True
-                self.pending_unlock_url = target_base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
+                self._mark_revoked(target_base)
         except Exception:
             pass
         return False
@@ -889,9 +901,11 @@ class ServerConnectionManager:
         return clean_path in ("/api/metrics", "/api/auth/status", "/api/version", "/api/auth/register-device")
 
     def api_get(self, path, timeout=5.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return None, 403 if self.is_revoked else 0
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+        if not base or revoked:
+            return None, 403 if revoked else 0
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         req = urllib.request.Request(url, headers=self._build_auth_headers())
         try:
@@ -905,19 +919,17 @@ class ServerConnectionManager:
             except Exception:
                 err_parsed = {"error": f"HTTP {he.code}"}
             if he.code == 403 and self._is_revocation_response(path, err_parsed):
-                self.is_revoked = True
-                self.pending_unlock_url = base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
+                self._mark_revoked(base)
             return err_parsed if isinstance(err_parsed, (dict, list)) else None, he.code
         except Exception as exc:
             return {"_error": str(exc)}, 0
 
     def api_post(self, path, payload=None, timeout=8.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return {"error": "No conectado"}, 403 if self.is_revoked else 0
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+        if not base or revoked:
+            return {"error": "No conectado"}, 403 if revoked else 0
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         raw = json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -937,19 +949,17 @@ class ServerConnectionManager:
             except Exception:
                 err_body = {"error": f"HTTP {he.code}"}
             if he.code == 403 and self._is_revocation_response(path, err_body):
-                self.is_revoked = True
-                self.pending_unlock_url = base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
+                self._mark_revoked(base)
             return err_body, he.code
         except Exception as exc:
             return {"error": str(exc)}, 0
 
     def api_get_bytes(self, path, timeout=10.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return b"", (403 if self.is_revoked else 0), ""
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+        if not base or revoked:
+            return b"", (403 if revoked else 0), ""
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         req = urllib.request.Request(url, headers=self._build_auth_headers())
         try:
@@ -959,19 +969,17 @@ class ServerConnectionManager:
                 return raw, resp.status, ct
         except urllib.error.HTTPError as he:
             if he.code == 403 and self._is_revocation_response(path, {}):
-                self.is_revoked = True
-                self.pending_unlock_url = base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
+                self._mark_revoked(base)
             return b"", he.code, ""
         except Exception:
             return b"", 0, ""
 
     def api_download_to_temp(self, path, suffix=".mp4", timeout=30.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return "", (403 if self.is_revoked else 0)
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+        if not base or revoked:
+            return "", (403 if revoked else 0)
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         req = urllib.request.Request(url, headers=self._build_auth_headers())
         tmp_path = ""
@@ -986,6 +994,8 @@ class ServerConnectionManager:
                         tf.write(chunk)
                 return tmp_path, resp.status
         except urllib.error.HTTPError as he:
+            if he.code == 403 and self._is_revocation_response(path, {}):
+                self._mark_revoked(base)
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
@@ -1001,9 +1011,11 @@ class ServerConnectionManager:
             return "", 0
 
     def api_delete(self, path, timeout=8.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return {"error": "No conectado"}, 403 if self.is_revoked else 0
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+        if not base or revoked:
+            return {"error": "No conectado"}, 403 if revoked else 0
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         req = urllib.request.Request(
             url,
@@ -1021,68 +1033,10 @@ class ServerConnectionManager:
             except Exception:
                 err_body = {"error": f"HTTP {he.code}"}
             if he.code == 403 and self._is_revocation_response(path, err_body):
-                self.is_revoked = True
-                self.pending_unlock_url = base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
+                self._mark_revoked(base)
             return err_body, he.code
         except Exception as exc:
             return {"error": str(exc)}, 0
-
-    def api_get_bytes(self, path, timeout=10.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return b"", (403 if self.is_revoked else 0), ""
-        url = f"{base}{path if path.startswith('/') else '/' + path}"
-        req = urllib.request.Request(url, headers=self._build_auth_headers())
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read()
-                ct = str(resp.headers.get("Content-Type") or "").strip()
-                return raw, resp.status, ct
-        except urllib.error.HTTPError as he:
-            if he.code == 403 and self._is_revocation_response(path, {}):
-                self.is_revoked = True
-                self.pending_unlock_url = base
-                self.active_url = ""
-                self.connection_mode = "REVOKED"
-                self._save_config()
-            return b"", he.code, ""
-        except Exception:
-            return b"", 0, ""
-
-    def api_download_to_temp(self, path, suffix=".mp4", timeout=30.0):
-        base = (self.active_url or "").strip().rstrip("/")
-        if not base or self.is_revoked:
-            return "", (403 if self.is_revoked else 0)
-        url = f"{base}{path if path.startswith('/') else '/' + path}"
-        req = urllib.request.Request(url, headers=self._build_auth_headers())
-        tmp_path = ""
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                with tempfile.NamedTemporaryFile(delete=False, prefix="recursos_vf_", suffix=suffix) as tf:
-                    tmp_path = tf.name
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        tf.write(chunk)
-                return tmp_path, resp.status
-        except urllib.error.HTTPError as he:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            return "", he.code
-        except Exception:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            return "", 0
 
     def api_get_metrics_history(self, window_sec=3600, before_ts=None, after_ts=None, limit=180):
         qs = {"window_sec": str(window_sec), "limit": str(int(limit))}
@@ -1141,7 +1095,7 @@ class ServerConnectionManager:
             dl_mb = 8
             t_dl0 = time.perf_counter()
             req_dl = urllib.request.Request(
-                f"{base}/api/net/speedtest/payload?mb={dl_mb}",
+                f"{base}/api/net/speedtest/payload?bytes={dl_mb * 1024 * 1024}",
                 headers=self._build_auth_headers(),
             )
             dl_bytes = 0
@@ -1186,23 +1140,23 @@ class ServerConnectionManager:
     def fetch_metrics(self):
         data, code = self.api_get("/api/metrics", timeout=4.0)
         if code == 200 and isinstance(data, dict):
-            cfg_changed = False
             new_token = str((data.get("auth_status") or {}).get("token") or "").strip()
-            if new_token and new_token != self.device_token:
-                self.device_token = new_token
-                self.is_revoked = False
-                cfg_changed = True
             pub_dom = str(
                 (data.get("version_info") or {}).get("public_domain")
                 or (data.get("system") or {}).get("public_domain")
                 or ""
             ).strip()
-            if pub_dom and pub_dom != self.wan_domain and _is_valid_wan_domain(pub_dom):
-                self.wan_domain = pub_dom
-                cfg_changed = True
-            if cfg_changed:
-                self._save_config()
             with self.lock:
+                cfg_changed = False
+                if new_token and new_token != self.device_token:
+                    self.device_token = new_token
+                    self.is_revoked = False
+                    cfg_changed = True
+                if pub_dom and pub_dom != self.wan_domain and _is_valid_wan_domain(pub_dom):
+                    self.wan_domain = pub_dom
+                    cfg_changed = True
+                if cfg_changed:
+                    self._save_config()
                 self.latest_metrics = data
             return data, 200
         return None, code

@@ -622,7 +622,7 @@ class ApiService(
                     false
                 }
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
@@ -630,9 +630,10 @@ class ApiService(
     private fun isRevocationResponse(body: String): Boolean {
         return try {
             val trimmed = body.trim()
+            if (trimmed.isEmpty()) return true
             if (!trimmed.startsWith("{")) return false
             val obj = org.json.JSONObject(trimmed)
-            if (obj.optBoolean("revoked", false)) return true
+            if (obj.optBoolean("revoked", false) || obj.optBoolean("is_trusted", true) == false) return true
             val code = obj.optString("code", "").lowercase(Locale.ROOT)
             val err = (obj.optString("error", "") + " " + obj.optString("message", "")).lowercase(Locale.ROOT)
             code.contains("revoked") || code.contains("unauthorized") || code.contains("cert") ||
@@ -759,23 +760,6 @@ class ApiService(
         }
     }
 
-    suspend fun fetchEntityHistory(
-        baseUrl: String,
-        kind: String,
-        entityId: String,
-        windowSec: Int = 3600,
-        limit: Int = 240
-    ): Pair<org.json.JSONObject?, Int> {
-        val encKind = java.net.URLEncoder.encode(kind, "UTF-8")
-        val encId = java.net.URLEncoder.encode(entityId, "UTF-8")
-        val qWindow = if (windowSec > 0) "window_sec=$windowSec" else "window_sec=all"
-        return apiGetJson(
-            baseUrl,
-            "/api/metrics/entity-history?kind=$encKind&id=$encId&$qWindow&limit=$limit",
-            timeoutMs = 8000L
-        )
-    }
-
     suspend fun fetchProcessHistory(
         baseUrl: String,
         metric: String = "cpu",
@@ -799,11 +783,11 @@ class ApiService(
             return@withContext result.put("ok", false).put("error", "No server")
         }
         try {
-            // 1. Medición de descarga + latencia local
+            // 1. Medición de latencia local (/api/version) y descarga (/api/net/speedtest/payload?bytes=...)
             val latencies = mutableListOf<Double>()
             repeat(3) {
                 val t0 = System.nanoTime()
-                val reqPing = Request.Builder().url("$cleanBase/api/health").get()
+                val reqPing = Request.Builder().url("$cleanBase/api/version").get()
                 applyAuthAndTelemetryHeaders(reqPing, includeTelemetry = false)
                 client.newCall(reqPing.build()).execute().use { r ->
                     r.body?.close()
@@ -817,10 +801,11 @@ class ApiService(
                 latencies.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average()
             } else 0.0
 
+            val dlSizeBytes = sizeMb.coerceIn(2, 32) * 1024 * 1024
             val tDlStart = System.nanoTime()
             var dlBytes = 0L
             val dlClient = client.newBuilder().readTimeout(25, TimeUnit.SECONDS).build()
-            val reqDl = Request.Builder().url("$cleanBase/api/net/speedtest/payload?mb=${sizeMb.coerceIn(2, 64)}").get()
+            val reqDl = Request.Builder().url("$cleanBase/api/net/speedtest/payload?bytes=$dlSizeBytes").get()
             applyAuthAndTelemetryHeaders(reqDl, includeTelemetry = false)
             dlClient.newCall(reqDl.build()).execute().use { r ->
                 if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
@@ -1108,7 +1093,7 @@ class ApiService(
         val outFile = File(updatesDir, safeName)
         val tmpFile = File(updatesDir, "$safeName.part")
         try {
-            val dlClient = OkHttpClient.Builder()
+            val dlClient = client.newBuilder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .followRedirects(true)

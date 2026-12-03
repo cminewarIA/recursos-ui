@@ -359,6 +359,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.content_stack.set_visible_child_name(nav_id)
         _lbl, key, fb = self._nav_labels.get(nav_id, (None, "app.brand", "Recursos"))
         self.content_title.set_title(i18n_t(key, fallback=fb))
+        self.view_network.set_page_active(nav_id == "red")
+        self.view_system.set_page_active(nav_id == "sistema")
         if nav_id == "equipo":
             self.view_equipment.on_shown()
             if self._last_metrics:
@@ -374,7 +376,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         elif nav_id == "dex":
             self.view_dex.refresh_usb()
         elif nav_id == "sistema":
-            self.view_system.on_shown()
             if self._last_metrics:
                 self.view_system.update_metrics(self._last_metrics)
         self.split_view.set_show_content(True)

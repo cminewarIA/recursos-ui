@@ -441,20 +441,33 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   const handleOverviewSimplifyFaults = async () => {
     setSimplifyingOverviewFaults(true);
+    const faults = (metrics?.system_errors_summary?.failed_units ?? []).map((u) =>
+      typeof u === 'string'
+        ? { unit: u || 'systemd', category: 'service', level: 'CRIT', message: `systemd unit failed: ${u} (failed)` }
+        : {
+            unit: u.unit || 'systemd',
+            category: 'service',
+            level: 'CRIT',
+            message: `systemd unit failed: ${u.description || u.unit || 'systemd'} (${u.sub || 'failed'})`,
+            signature: u.signature,
+          }
+    );
     const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        failed_units: metrics?.system_errors_summary?.failed_units ?? [],
-        locale,
+        faults,
+        lang: locale,
       }),
     });
     setSimplifyingOverviewFaults(false);
-    if (res.ok && res.data?.status === 'ok') {
-      if (Array.isArray(res.data.ai_fault_history)) {
-        setLocalFaultHistory(res.data.ai_fault_history);
-      } else if (res.data.ai_fault_insights) {
-        setLocalFaultHistory(Object.values(res.data.ai_fault_insights));
+    if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
+      const hist = res.data.history ?? res.data.ai_fault_history;
+      const ins = res.data.insights ?? res.data.ai_fault_insights;
+      if (Array.isArray(hist)) {
+        setLocalFaultHistory(hist);
+      } else if (ins) {
+        setLocalFaultHistory(Object.values(ins));
       }
     }
   };

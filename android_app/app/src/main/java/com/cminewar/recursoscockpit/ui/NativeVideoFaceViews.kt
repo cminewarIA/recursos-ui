@@ -2,6 +2,7 @@ package com.cminewar.recursoscockpit.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
@@ -59,21 +60,17 @@ import org.json.JSONObject
 import java.text.Normalizer
 
 internal object VideoFaceBitmapCache {
-    private val map = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
-
-    @Synchronized
-    fun get(key: String): ImageBitmap? = map[key]
-
-    @Synchronized
-    fun put(key: String, bmp: ImageBitmap) {
-        if (map.size > 160) {
-            val iter = map.entries.iterator()
-            if (iter.hasNext()) {
-                iter.next()
-                iter.remove()
-            }
+    private val cache = object : LruCache<String, ImageBitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            val bytes = value.width.toLong() * value.height.toLong() * 4L
+            return (bytes / 1024L).toInt().coerceAtLeast(1)
         }
-        map[key] = bmp
+    }
+
+    fun get(key: String): ImageBitmap? = cache.get(key)
+
+    fun put(key: String, bmp: ImageBitmap) {
+        cache.put(key, bmp)
     }
 }
 
@@ -135,7 +132,15 @@ internal fun VideoFaceAuthImage(
         if (raw != null && raw.isNotEmpty()) {
             val decoded = withContext(Dispatchers.Default) {
                 try {
-                    BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
+                    var sampleSize = 1
+                    val maxDim = 512
+                    while (boundsOpts.outWidth / sampleSize > maxDim * 2 || boundsOpts.outHeight / sampleSize > maxDim * 2) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts)?.asImageBitmap()
                 } catch (_: Exception) {
                     null
                 }
@@ -803,6 +808,11 @@ internal fun VideoFaceGroupInspectorDialog(
                                                         start()
                                                     }
                                                 }
+                                            },
+                                            onRelease = { vv ->
+                                                try {
+                                                    vv.stopPlayback()
+                                                } catch (_: Exception) {}
                                             },
                                             modifier = Modifier
                                                 .fillMaxWidth()

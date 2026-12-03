@@ -165,6 +165,8 @@ export function App() {
   const [netHistoryError, setNetHistoryError] = useState<boolean>(false);
   const netHistorySeqRef = useRef(0);
   const didRegisterCertifiedRef = useRef(false);
+  const metricsInFlightRef = useRef(false);
+  const metricsSeqRef = useRef(0);
 
   const [expandedChart, setExpandedChart] = useState<ExpandChartSpec | null>(null);
   const [pendingMac, setPendingMac] = useState<string | null>(null);
@@ -192,31 +194,41 @@ export function App() {
   }, []);
 
   // Fetch telemetry with strict Zero-Trust LAN gate
-  const fetchMetrics = useCallback(async () => {
-    const res = await apiFetchJson<MetricsPayload>('/api/metrics');
-    setLoading(false);
-    if (res.ok && res.data) {
-      if (res.data.auth_status?.is_trusted === false) {
+  const fetchMetrics = useCallback(async (force = false) => {
+    if (metricsInFlightRef.current && !force) return;
+    metricsInFlightRef.current = true;
+    const reqSeq = ++metricsSeqRef.current;
+    try {
+      const res = await apiFetchJson<MetricsPayload>('/api/metrics');
+      if (reqSeq !== metricsSeqRef.current) return;
+      setLoading(false);
+      if (res.ok && res.data) {
+        if (res.data.auth_status?.is_trusted === false) {
+          purgeSensitiveState();
+          clearStoredToken();
+          setCertState('locked');
+          setConnError(t('status.verify_lan_required'));
+          return;
+        }
+        recordProcessCpuSamples(res.data.system_processes);
+        setMetrics(res.data);
+        setCertState('certified');
+        setConnError(null);
+        if (res.data.auth_status?.token) {
+          setStoredToken(res.data.auth_status.token);
+        }
+      } else if (res.status === 401 || res.status === 403) {
         purgeSensitiveState();
         clearStoredToken();
         setCertState('locked');
         setConnError(t('status.verify_lan_required'));
-        return;
+      } else {
+        setConnError(t('status.reconnecting_server'));
       }
-      recordProcessCpuSamples(res.data.system_processes);
-      setMetrics(res.data);
-      setCertState('certified');
-      setConnError(null);
-      if (res.data.auth_status?.token) {
-        setStoredToken(res.data.auth_status.token);
+    } finally {
+      if (reqSeq === metricsSeqRef.current) {
+        metricsInFlightRef.current = false;
       }
-    } else if (res.status === 401 || res.status === 403) {
-      purgeSensitiveState();
-      clearStoredToken();
-      setCertState('locked');
-      setConnError(t('status.verify_lan_required'));
-    } else {
-      setConnError(t('status.reconnecting_server'));
     }
   }, [purgeSensitiveState, t]);
 

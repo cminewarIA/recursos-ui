@@ -83,8 +83,8 @@ const AuthThumb: React.FC<{
   const [src, setSrc] = useState<string>('');
 
   useEffect(() => {
+    setSrc('');
     if (!enabled || !url) {
-      setSrc('');
       return;
     }
     let active = true;
@@ -116,6 +116,73 @@ const AuthThumb: React.FC<{
 
   if (!src) return <>{fallback}</>;
   return <img src={src} alt={alt} className={className} />;
+};
+
+const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
+  const directUrl = `/api/videoface/asset-video?asset_id=${encodeURIComponent(assetId)}`;
+  const [src, setSrc] = useState<string>(directUrl);
+  const triedBlobRef = useRef(false);
+  const blobUrlRef = useRef<string>('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    triedBlobRef.current = false;
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = '';
+    }
+    setSrc(`/api/videoface/asset-video?asset_id=${encodeURIComponent(assetId)}`);
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = '';
+      }
+    };
+  }, [assetId]);
+
+  const handleVideoError = () => {
+    if (triedBlobRef.current) return;
+    triedBlobRef.current = true;
+    const requestedId = assetId;
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/videoface/asset-video?asset_id=${encodeURIComponent(requestedId)}`,
+          { headers: buildApiHeaders(), credentials: 'same-origin' }
+        );
+        if (!res.ok || !mountedRef.current) return;
+        const blob = await res.blob();
+        if (!mountedRef.current) return;
+        const objUrl = URL.createObjectURL(blob);
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+        }
+        blobUrlRef.current = objUrl;
+        setSrc(objUrl);
+      } catch {
+        // fallback exhausto
+      }
+    })();
+  };
+
+  return (
+    <video
+      controls
+      autoPlay
+      playsInline
+      preload="metadata"
+      onError={handleVideoError}
+      className="aspect-video w-full bg-black object-contain"
+      src={src}
+    />
+  );
 };
 
 const ImmichPersonAutocomplete: React.FC<{
@@ -358,23 +425,30 @@ const VideoFaceGroupModal: React.FC<{
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const videoCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const loadSeqRef = useRef(0);
 
   const loadDetail = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg('');
     try {
       const res = await apiFetchJson<VideoFaceGroupDetailPayload>(
         `/api/videoface/group-detail?group_no=${encodeURIComponent(String(groupNo))}`
       );
+      if (seq !== loadSeqRef.current) return;
       if (res.ok && res.data && res.data.ok) {
         setDetail(res.data);
       } else {
         setErrorMsg(res.data?.error || res.error || t('apps.videoface.modal_error'));
       }
     } catch {
-      setErrorMsg(t('apps.videoface.modal_error'));
+      if (seq === loadSeqRef.current) {
+        setErrorMsg(t('apps.videoface.modal_error'));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [groupNo, t]);
 
@@ -768,14 +842,7 @@ const VideoFaceGroupModal: React.FC<{
                         <div className="relative overflow-hidden rounded-xl bg-slate-950/90">
                           {isPlaying ? (
                             <div className="flex flex-col">
-                              <video
-                                controls
-                                autoPlay
-                                playsInline
-                                preload="metadata"
-                                className="aspect-video w-full bg-black object-contain"
-                                src={`/api/videoface/asset-video?asset_id=${encodeURIComponent(v.asset_id)}`}
-                              />
+                              <AuthVideoPlayer assetId={v.asset_id} />
                               <button
                                 type="button"
                                 onClick={() =>

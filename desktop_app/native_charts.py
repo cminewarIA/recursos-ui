@@ -256,11 +256,13 @@ class AreaChartWidget(Gtk.DrawingArea):
         motion.connect("leave", self._on_leave)
         self.add_controller(motion)
 
+        self._expand_click_ctrl = None
         if callable(on_expand):
             self.set_cursor_from_name("pointer")
             click = Gtk.GestureClick.new()
-            click.connect("pressed", lambda *_: self._on_expand())
+            click.connect("pressed", lambda *_: self._on_expand() if callable(self._on_expand) else None)
             self.add_controller(click)
+            self._expand_click_ctrl = click
 
     def set_title(self, title):
         self._title = str(title or "")
@@ -268,11 +270,20 @@ class AreaChartWidget(Gtk.DrawingArea):
 
     def set_on_expand(self, cb):
         self._on_expand = cb
+        if self._expand_click_ctrl is not None:
+            try:
+                self.remove_controller(self._expand_click_ctrl)
+            except Exception:
+                pass
+            self._expand_click_ctrl = None
         if callable(cb):
             self.set_cursor_from_name("pointer")
             click = Gtk.GestureClick.new()
-            click.connect("pressed", lambda *_: self._on_expand())
+            click.connect("pressed", lambda *_: self._on_expand() if callable(self._on_expand) else None)
             self.add_controller(click)
+            self._expand_click_ctrl = click
+        else:
+            self.set_cursor(None)
 
     @staticmethod
     def _clean_series(arr):

@@ -12,7 +12,8 @@ PKG_NAME="recursos-cockpit"
 VERSION="$(cat "$PROJECT_ROOT/UBUNTU_VERSION" | tr -d '[:space:]')"
 SERVER_VERSION="$(cat "$PROJECT_ROOT/VERSION" | tr -d '[:space:]')"
 ARCH="amd64"
-BUILD_DIR="$PROJECT_ROOT/build_deb"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PKG_NAME}-deb.XXXXXX")"
+trap 'rm -rf "$BUILD_DIR"' EXIT
 OUTPUT_DIR="$PROJECT_ROOT/dist"
 PKG_DIR="$BUILD_DIR/${PKG_NAME}_${VERSION}_${ARCH}"
 
@@ -20,8 +21,7 @@ echo "============================================================"
 echo "📦 Construyendo paquete Debian (Ubuntu client): ${PKG_NAME}_${VERSION}_${ARCH}.deb (Web/Server: v${SERVER_VERSION})"
 echo "============================================================"
 
-# Limpiar compilaciones previas y paquetes obsoletos
-rm -rf "$BUILD_DIR"
+# Limpiar paquetes .deb previos sin tocar otros artefactos (.apk)
 mkdir -p "$OUTPUT_DIR"
 rm -f "$OUTPUT_DIR"/*.deb "$OUTPUT_DIR"/*.deb.asc
 mkdir -p "$PKG_DIR/DEBIAN"
@@ -158,7 +158,13 @@ cd "$OUTPUT_DIR"
 if command -v python3 >/dev/null 2>&1 && command -v gpg >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/sign_deb.py" ]; then
     python3 "$SCRIPT_DIR/sign_deb.py" "$DEB_OUT"
 fi
-sha256sum "${PKG_NAME}_${VERSION}_${ARCH}.deb" > "SHA256SUMS.txt"
+SHA_TARGETS=()
+for f in ${PKG_NAME}_*_amd64.deb ${PKG_NAME}_*.apk; do
+    [ -f "$f" ] && SHA_TARGETS+=("$f")
+done
+if [ "${#SHA_TARGETS[@]}" -gt 0 ]; then
+    sha256sum "${SHA_TARGETS[@]}" > "SHA256SUMS.txt"
+fi
 if command -v python3 >/dev/null 2>&1 && command -v gpg >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/sign_deb.py" ]; then
     python3 "$SCRIPT_DIR/sign_deb.py" --sha-only "$OUTPUT_DIR/SHA256SUMS.txt"
 fi

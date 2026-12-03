@@ -199,6 +199,14 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [aiFaultHistory, setAiFaultHistory] = useState<AiSystemFaultInsight[]>(
     () => metrics?.system_errors_summary?.ai_fault_history ?? []
   );
+  const pendingTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      pendingTimersRef.current.forEach((tid) => window.clearTimeout(tid));
+      pendingTimersRef.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     const incomingInsights = metrics?.system_errors_summary?.ai_fault_insights;
@@ -325,33 +333,60 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const handleSimplifyFaultsWithAi = async () => {
     setSimplifyingFaults(true);
     const effSummary = logsMeta || metrics?.system_errors_summary;
+    const faults = [
+      ...(effSummary?.failed_units ?? []).map((u) =>
+        typeof u === 'string'
+          ? { unit: u || 'systemd', category: 'service', level: 'CRIT', message: `systemd unit failed: ${u} (failed)` }
+          : {
+              unit: u.unit || 'systemd',
+              category: 'service',
+              level: 'CRIT',
+              message: `systemd unit failed: ${u.description || u.unit || 'systemd'} (${u.sub || 'failed'})`,
+              signature: u.signature,
+            }
+      ),
+      ...sysLogs.map((lg) => ({
+        unit: lg.unit || lg.source || 'system',
+        category: lg.category || 'system',
+        level: lg.level || 'ERR',
+        message: lg.message || '',
+        signature: lg.signature,
+      })),
+    ].filter((it) => Boolean(it.message && String(it.message).trim()));
     const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        logs: sysLogs,
-        failed_units: effSummary?.failed_units ?? [],
-        locale,
+        faults,
+        lang: locale,
       }),
     });
     setSimplifyingFaults(false);
-    if (res.ok && res.data?.status === 'ok') {
-      if (res.data.ai_fault_insights) {
-        setAiFaultInsights((prev) => ({ ...prev, ...res.data!.ai_fault_insights }));
+    if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
+      const insightsObj = res.data.insights ?? res.data.ai_fault_insights;
+      if (insightsObj) {
+        setAiFaultInsights((prev) => ({ ...prev, ...insightsObj }));
       }
-      if (Array.isArray(res.data.ai_fault_history)) {
-        setAiFaultHistory(res.data.ai_fault_history);
+      const histArr = res.data.history ?? res.data.ai_fault_history;
+      if (Array.isArray(histArr)) {
+        setAiFaultHistory(histArr);
       }
+      const itemsList = Object.values(insightsObj || {});
+      const cachedCount =
+        res.data.cached_count ?? itemsList.filter((it) => Boolean(it?.cached_from_db)).length;
+      const freshCount =
+        res.data.newly_analyzed_count ?? Math.max(0, itemsList.length - cachedCount);
       onNotify(
         t('more.ai_fault_done_toast', {
-          cached: res.data.cached_count ?? 0,
-          fresh: res.data.newly_analyzed_count ?? 0,
+          cached: cachedCount,
+          fresh: freshCount,
         })
       );
       await loadLogs();
       onRefreshMetrics();
     } else {
       const errMsg =
+        res.data?.code === 'MISSING_API_KEY' ||
         res.data?.error_key === 'network.ai_error_missing_key'
           ? t('network.ai_error_missing_key')
           : res.data?.error || res.error || t('more.ack_logs_err');
@@ -527,9 +562,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
         onNotify(res.data?.message || t('more.update_restarting'));
       } else if (res.data?.restarting || res.data?.web_synced || res.data?.code_updated) {
         const delayMs = res.data?.restarting ? 2500 : 900;
-        setTimeout(() => {
+        const tid = window.setTimeout(() => {
           window.location.reload();
         }, delayMs);
+        pendingTimersRef.current.push(tid);
       } else {
         void loadVersion(true);
       }
@@ -555,26 +591,27 @@ export const MoreView: React.FC<MoreViewProps> = ({
         setVersionInfo(res.data.version_info);
         onVersionChange?.(res.data.version_info);
       } else {
-        setVersionInfo((prev) => {
-          if (!prev) return prev;
+        const baseVer = versionInfo || activeVer;
+        if (baseVer) {
           const updated: VersionInfo = {
-            ...prev,
+            ...baseVer,
             auto_install_enabled: res.data?.auto_install_enabled ?? next,
-            auto_install_in_progress: res.data?.auto_install_in_progress ?? prev.auto_install_in_progress,
+            auto_install_in_progress: res.data?.auto_install_in_progress ?? baseVer.auto_install_in_progress,
             auto_install_status:
               res.data?.status ||
               (next ? t('more.auto_enabled_status') : t('more.auto_paused_status')),
           };
+          setVersionInfo(updated);
           onVersionChange?.(updated);
-          return updated;
-        });
+        }
       }
       onNotify(next ? t('more.auto_on_toast') : t('more.auto_off_toast'));
       if (next) {
-        setTimeout(() => {
+        const tid = window.setTimeout(() => {
           void loadVersion(false);
           onRefreshMetrics();
         }, 1200);
+        pendingTimersRef.current.push(tid);
       }
     } else {
       onNotify(res.error || t('more.update_failed'), true);

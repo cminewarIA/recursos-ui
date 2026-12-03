@@ -411,13 +411,14 @@ function getConnAiSignature(c: GeoConnectionItem): string {
   return `${dir}|${proto}|${lPort}|${rIp}|${rPort}|${dom}|${svc}|${proc}|${isp}`;
 }
 
-function isHomeDeviceConn(c: GeoConnectionItem, serverLocalIp?: string): boolean {
+function isHomeDeviceConn(c: GeoConnectionItem, serverLocalIp?: string, serverHostname?: string): boolean {
   if (c.is_server_node) return false;
   const locIp = String(c.local_ip || '').trim();
   if (!locIp || locIp === '127.0.0.1' || locIp === '::1') return false;
   if (serverLocalIp && locIp === serverLocalIp) return false;
   const host = String(c.local_hostname || '').trim().toLowerCase();
-  if (host && host !== 'servidor' && host !== 'localhost') return true;
+  const srvHost = String(serverHostname || '').trim().toLowerCase();
+  if (host && host !== 'localhost' && (!srvHost || host !== srvHost)) return true;
   if (String(c.process || '').toLowerCase().includes('pi-hole')) return true;
   return Boolean(serverLocalIp && locIp !== serverLocalIp);
 }
@@ -642,6 +643,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     lng: null,
   });
   const isRedrawingMapRef = useRef(false);
+  const redrawTimerRef = useRef<number | null>(null);
   const handleBanIpRef = useRef<(ipToBan?: string, jailOverride?: string) => Promise<void>>(async () => {});
   const handleUnbanIpRef = useRef<(ip: string, jail?: string) => Promise<void>>(async () => {});
   const renderPopupHtmlForClusterRef = useRef<(cluster: DynamicGeoCluster, selectedConnKey: string | null) => string>(() => '');
@@ -933,7 +935,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
       if (isBlk) blocked++;
       else if (c.direction === 'incoming') incoming++;
       else outgoing++;
-      if (isHomeDeviceConn(c, serverLocalIp)) devices++;
+      if (isHomeDeviceConn(c, serverLocalIp, metrics?.system?.hostname)) devices++;
     }
     return {
       all: mapContextFiltered.filter((c) => !c.is_server_node).length,
@@ -942,7 +944,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
       devices,
       blocked,
     };
-  }, [mapContextFiltered, bannedIpSet, serverLocalIp]);
+  }, [mapContextFiltered, bannedIpSet, serverLocalIp, metrics?.system?.hostname]);
 
   const geoConnections = useMemo(() => {
     return mapContextFiltered.filter((c) => {
@@ -951,11 +953,11 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
       const isBlk = c.direction === 'blocked' || c.state === 'BANNED' || (ip ? bannedIpSet.has(ip) : false);
       if (mapFilter === 'incoming' && (c.direction !== 'incoming' || isBlk)) return false;
       if (mapFilter === 'outgoing' && (c.direction === 'incoming' || isBlk)) return false;
-      if (mapFilter === 'devices' && !isHomeDeviceConn(c, serverLocalIp)) return false;
+      if (mapFilter === 'devices' && !isHomeDeviceConn(c, serverLocalIp, metrics?.system?.hostname)) return false;
       if (mapFilter === 'blocked' && !isBlk) return false;
       return true;
     });
-  }, [mapContextFiltered, mapFilter, bannedIpSet, serverLocalIp]);
+  }, [mapContextFiltered, mapFilter, bannedIpSet, serverLocalIp, metrics?.system?.hostname]);
 
   const serviceBreakdown = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1659,10 +1661,11 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     const primary = items[0] || {};
     const placeName = [primary.city, primary.country].filter(Boolean).join(', ') || t('hardware.net.geo.location_fallback');
 
+    const serverHostLabel = metrics?.system?.hostname || t('network.map_server_node_title');
     if (isNode) {
       const srvIp = escapeMapHtml(primary.public_ip || primary.ip || serverLocalIp || '--');
       const locIp = escapeMapHtml(primary.ip || serverLocalIp || '--');
-      const org = escapeMapHtml(primary.org || primary.isp || metrics?.system?.hostname || 'Servidor');
+      const org = escapeMapHtml(primary.org || primary.isp || serverHostLabel);
       return `<div style="min-width:235px;max-width:320px;font-size:12px;line-height:1.4;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
           <strong style="font-size:12.5px;color:#10b981;">● ${escapeMapHtml(t('network.map_server_node_title'))}</strong>
@@ -1696,7 +1699,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
       const aiInsight = aiSimplifiedView ? aiInsights[getConnAiSignature(c)] : undefined;
       const svc = escapeMapHtml(aiInsight?.app_name || c.service || t('hardware.net.geo.conn_generic'));
       const domain = c.domain ? escapeMapHtml(c.domain) : '';
-      const localHost = escapeMapHtml(c.local_hostname || (c.local_ip === serverLocalIp ? 'Servidor' : c.local_ip || 'Servidor'));
+      const localHost = escapeMapHtml(c.local_hostname || (c.local_ip === serverLocalIp ? serverHostLabel : c.local_ip || serverHostLabel));
       const localEndpoint = escapeMapHtml(`${c.local_ip || serverLocalIp || ''}${c.local_port ? `:${c.local_port}` : ''}`);
       const remoteEndpoint = escapeMapHtml(`${remoteIp}${c.remote_port || c.port ? `:${c.remote_port || c.port}` : ''}`);
       const proc = escapeMapHtml(c.process || c.protocol || 'TCP');
@@ -1803,7 +1806,10 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         const subLine = escapeMapHtml(
           aiInsight?.summary || `${c.domain || remoteIp}${c.domain && remoteIp ? ` (${remoteIp})` : ''}`
         );
-        const localHost = c.local_hostname && c.local_hostname !== 'Servidor' ? ` · 📱 ${escapeMapHtml(c.local_hostname)}` : '';
+        const srvHostNorm = String(metrics?.system?.hostname || '').trim().toLowerCase();
+        const rawLocalHost = String(c.local_hostname || '').trim();
+        const isDistinctHost = Boolean(rawLocalHost) && rawLocalHost.toLowerCase() !== srvHostNorm && rawLocalHost !== t('network.map_server_node_title');
+        const localHost = isDistinctHost ? ` · 📱 ${escapeMapHtml(rawLocalHost)}` : '';
         const hitChip = c.is_history && c.hit_count ? `<span style="color:#d97706;font-family:ui-monospace,monospace;font-size:10px;font-weight:700;">${c.hit_count}×</span>` : '';
         const spd = (c.rx_speed || 0) + (c.tx_speed || 0);
         const spdBadge = spd > 0 ? `<span style="color:#10b981;font-family:ui-monospace,monospace;font-size:10px;">${escapeMapHtml(formatSpeed(spd))}</span>` : '';
@@ -1866,7 +1872,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         attributionControl: false,
         tapTolerance: 24,
         closePopupOnClick: false,
-      }).setView([40.4, -3.7], 3);
+      }).setView([20, 0], 2);
       const layer = L.tileLayer(primaryTileUrl, { maxZoom: 18 });
       switchedToOsmRef.current = false;
       layer.on('tileerror', () => {
@@ -2006,6 +2012,23 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     };
   }, [subTab, theme, mapContainerEl]);
 
+  useEffect(() => {
+    return () => {
+      if (redrawTimerRef.current !== null) {
+        window.clearTimeout(redrawTimerRef.current);
+        redrawTimerRef.current = null;
+      }
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        markersLayerRef.current = null;
+        linesLayerRef.current = null;
+        tileLayerRef.current = null;
+        markerRegistryRef.current.clear();
+      }
+    };
+  }, []);
+
   // Agrupamiento dinámico por distancia en píxeles (< 48px) + polilíneas + persistencia multicriterio de popups
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -2109,7 +2132,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
               return c.direction === 'blocked' || c.state === 'BANNED' || (ip ? bannedIpSet.has(ip) : false);
             });
             const hasIncoming = cluster.items.some((c) => c.direction === 'incoming');
-            const hasDevice = cluster.items.some((c) => isHomeDeviceConn(c, serverLocalIp));
+            const hasDevice = cluster.items.some((c) => isHomeDeviceConn(c, serverLocalIp, metrics?.system?.hostname));
             const lineColor = hasBlocked
               ? '#ef4444'
               : hasIncoming
@@ -2163,7 +2186,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
             return c.direction === 'blocked' || c.state === 'BANNED' || (ip ? bannedIpSet.has(ip) : false);
           });
         const hasIncoming = !isNode && items.some((c) => c.direction === 'incoming');
-        const hasDevice = !isNode && items.some((c) => isHomeDeviceConn(c, serverLocalIp));
+        const hasDevice = !isNode && items.some((c) => isHomeDeviceConn(c, serverLocalIp, metrics?.system?.hostname));
 
         const strokeColor = isNode
           ? '#059669'
@@ -2377,11 +2400,15 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         map._fittedOnce = true;
       }
     } finally {
-      window.setTimeout(() => {
+      if (redrawTimerRef.current !== null) {
+        window.clearTimeout(redrawTimerRef.current);
+      }
+      redrawTimerRef.current = window.setTimeout(() => {
+        redrawTimerRef.current = null;
         isRedrawingMapRef.current = false;
       }, 60);
     }
-  }, [geoConnections, metrics?.net?.connections_map?.server_node, bannedIpSet, serverLocalIp, subTab, mapContainerEl, mapZoomTick, aiInsights, aiSimplifiedView, locale, t]);
+  }, [geoConnections, metrics?.net?.connections_map?.server_node, metrics?.system?.hostname, bannedIpSet, serverLocalIp, subTab, mapContainerEl, mapZoomTick, aiInsights, aiSimplifiedView, locale, t]);
 
   const handleFitAllBounds = () => {
     const map = mapInstanceRef.current;
@@ -3949,7 +3976,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
                 .map((c, idx) => {
                   const remoteIp = (c.remote_ip || c.ip || '').trim();
                   const isBanned = Boolean(remoteIp && (bannedIpSet.has(remoteIp) || c.direction === 'blocked' || c.state === 'BANNED'));
-                  const isHomeDev = isHomeDeviceConn(c, serverLocalIp);
+                  const isHomeDev = isHomeDeviceConn(c, serverLocalIp, metrics?.system?.hostname);
                   const hasCoords =
                     typeof c.lat === 'number' &&
                     typeof c.lng === 'number' &&

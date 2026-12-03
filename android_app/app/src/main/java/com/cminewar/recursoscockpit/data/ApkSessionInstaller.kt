@@ -1,6 +1,7 @@
 package com.cminewar.recursoscockpit.data
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -11,6 +12,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+
+class ApkInstallStatusReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val fwd = Intent(ApkSessionInstaller.ACTION_INSTALL_STATUS).apply {
+            setPackage(context.packageName)
+            intent.extras?.let { putExtras(it) }
+        }
+        context.sendBroadcast(fwd)
+    }
+}
 
 /**
  * Instalador oficial in-app de Android mediante PackageInstaller.Session.
@@ -29,6 +40,7 @@ object ApkSessionInstaller {
         val packageInstaller = context.packageManager.packageInstaller
         var session: PackageInstaller.Session? = null
         var sessionId = -1
+        var committed = false
         try {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
@@ -52,9 +64,9 @@ object ApkSessionInstaller {
                 }
             }
 
-            // Intent explícito restringido al propio paquete para recibir el estado del instalador
-            val callbackIntent = Intent(ACTION_INSTALL_STATUS).apply {
-                setPackage(context.packageName)
+            // Intent explícito al BroadcastReceiver del paquete (obligatorio con FLAG_MUTABLE en API 34+)
+            val callbackIntent = Intent(context, ApkInstallStatusReceiver::class.java).apply {
+                action = ACTION_INSTALL_STATUS
             }
             val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -69,19 +81,21 @@ object ApkSessionInstaller {
             )
 
             activeSession.commit(pendingIntent.intentSender)
+            committed = true
             activeSession.close()
-            session = null
             Result.success(sessionId)
         } catch (e: Exception) {
             Log.e("RecursosCockpit", "Error en PackageInstaller.Session: ${e.message}", e)
-            try {
-                session?.abandon()
-                session?.close()
-            } catch (_: Exception) {}
-            if (sessionId >= 0) {
+            if (!committed) {
                 try {
-                    packageInstaller.abandonSession(sessionId)
+                    session?.abandon()
+                    session?.close()
                 } catch (_: Exception) {}
+                if (sessionId >= 0) {
+                    try {
+                        packageInstaller.abandonSession(sessionId)
+                    } catch (_: Exception) {}
+                }
             }
             Result.failure(e)
         }

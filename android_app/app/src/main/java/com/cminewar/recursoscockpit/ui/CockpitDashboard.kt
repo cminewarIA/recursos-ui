@@ -592,8 +592,7 @@ fun CockpitDashboard(
                                                     color = if (rowFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
                                                     shape = RoundedCornerShape(12.dp)
                                                 )
-                                                .onFocusChanged { rowFocused = it.isFocused }
-                                                .focusable()
+                                                .onFocusChanged { rowFocused = it.hasFocus }
                                                 .clickable {
                                                     forwardedSearchQuery = if (hit.category != "Vista") hit.title else ""
                                                     showGlobalSearch = false
@@ -816,8 +815,7 @@ fun CockpitDashboard(
                                                     color = MaterialTheme.colorScheme.primary,
                                                     shape = RoundedCornerShape(14.dp)
                                                 )
-                                                .onFocusChanged { focused = it.isFocused }
-                                                .focusable()
+                                                .onFocusChanged { focused = it.hasFocus }
                                                 .clickable { onSelectDiscoveredServer(node.url) }
                                         ) {
                                             Row(

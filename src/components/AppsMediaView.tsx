@@ -477,9 +477,6 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
                 </div>
               )}
             </section>
-
-            {/* Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
-            <VideoFacePanel summary={metrics?.videoface} onNotify={onNotify} />
           </div>
         )}
 
@@ -555,9 +552,6 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
                 </div>
               )}
             </section>
-
-            {/* Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
-            <VideoFacePanel summary={metrics?.videoface} onNotify={onNotify} />
           </div>
         )}
 

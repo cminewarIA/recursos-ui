@@ -238,7 +238,7 @@ fun NativeProgramsTab(
                                         if (!running) {
                                             Button(onClick = {
                                                 scope.launch {
-                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "start"))
+                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "docker", "target" to nm, "action" to "start"))
                                                     onToast(formatApiError(r, code, "Iniciando $nm"))
                                                 }
                                             }) { Text(I18nDictionary.t(ctx, "apps.start", "Iniciar"), fontSize = 11.sp) }
@@ -246,7 +246,7 @@ fun NativeProgramsTab(
                                             OutlinedButton(onClick = {
                                                 confirmReq = Triple("Reiniciar $nm", "El contenedor se reiniciará brevemente.", {
                                                     scope.launch {
-                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "restart"))
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "docker", "target" to nm, "action" to "restart"))
                                                         onToast(formatApiError(r, code, "Reiniciando $nm"))
                                                     }
                                                 })
@@ -254,7 +254,7 @@ fun NativeProgramsTab(
                                             TextButton(onClick = {
                                                 confirmReq = Triple("Detener $nm", "¿Detener el contenedor Docker?", {
                                                     scope.launch {
-                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "stop"))
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "docker", "target" to nm, "action" to "stop"))
                                                         onToast(formatApiError(r, code, "Detenido $nm"))
                                                     }
                                                 })
@@ -310,7 +310,7 @@ fun NativeProgramsTab(
                                         if (!isActive) {
                                             Button(onClick = {
                                                 scope.launch {
-                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "start"))
+                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "systemd", "target" to unit, "action" to "start"))
                                                     onToast(formatApiError(r, code, "Iniciado $unit"))
                                                 }
                                             }) { Text(I18nDictionary.t(ctx, "apps.start", "Iniciar"), fontSize = 11.sp) }
@@ -318,7 +318,7 @@ fun NativeProgramsTab(
                                             OutlinedButton(onClick = {
                                                 confirmReq = Triple("Reiniciar $unit", "¿Reiniciar servicio systemd?", {
                                                     scope.launch {
-                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "restart"))
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "systemd", "target" to unit, "action" to "restart"))
                                                         onToast(formatApiError(r, code, "Reiniciado $unit"))
                                                     }
                                                 })
@@ -326,7 +326,7 @@ fun NativeProgramsTab(
                                             TextButton(onClick = {
                                                 confirmReq = Triple("Detener $unit", "¿Detener servicio systemd?", {
                                                     scope.launch {
-                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "stop"))
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/service/action", mapOf("type" to "systemd", "target" to unit, "action" to "stop"))
                                                         onToast(formatApiError(r, code, "Detenido $unit"))
                                                     }
                                                 })
@@ -353,7 +353,11 @@ fun NativeProgramsTab(
                                     I18nDictionary.t(ctx, "apps.movies", "Catálogo"),
                                     "Películas ${emby?.optInt("movies_count", 0)} · Series ${emby?.optInt("series_count", 0)} · Ep ${emby?.optInt("episodes_count", 0)}"
                                 )
-                                InfoMetricRow(I18nDictionary.t(ctx, "apps.emby_streams", "Streams activos"), "${emby?.optInt("active_streams", sessions.size)}")
+                                val activeStreams = emby?.optInt("active_streams", sessions.size) ?: sessions.size
+                                InfoMetricRow(
+                                    I18nDictionary.t(ctx, "apps.emby_streams", "Streams activos", mapOf("name" to embyName, "count" to activeStreams)),
+                                    "$activeStreams"
+                                )
                                 sessions.take(6).forEach { s ->
                                     InfoMetricRow(s.optString("user", "Usuario"), "${s.optString("title", s.optString("now_playing", ""))} (${s.optString("client", "")})")
                                 }
@@ -374,23 +378,18 @@ fun NativeProgramsTab(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${I18nDictionary.t(ctx, "apps.downloads_title", "Torrents")} (${torrentsArr.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             torrentStats?.let { ts ->
+                                val dlStr = formatRateNative(ts.optDouble("dl_info_speed", ts.optDouble("download_speed", 0.0)))
+                                val ulStr = formatRateNative(ts.optDouble("up_info_speed", ts.optDouble("upload_speed", 0.0)))
                                 InfoMetricRow(
-                                    I18nDictionary.t(ctx, "apps.dl_speeds", "Velocidad global"),
-                                    "↓ ${formatRateNative(ts.optDouble("download_speed", 0.0))} · ↑ ${formatRateNative(ts.optDouble("upload_speed", 0.0))}"
+                                    I18nDictionary.t(ctx, "apps.dl_speeds", "Velocidad global", mapOf("dl" to dlStr, "up" to ulStr)),
+                                    "↓ $dlStr · ↑ $ulStr"
                                 )
                             }
                             if (torrentsArr.isEmpty()) {
                                 Text(I18nDictionary.t(ctx, "apps.downloads_empty", "Sin torrents activos."), style = MaterialTheme.typography.bodySmall)
                             } else {
                                 torrentsArr.take(25).forEach { t ->
-                                    // server.py ya entrega progress en 0..100
-                                    val rawProg = t.optDouble("progress", 0.0)
-                                    val pct = if (rawProg <= 1.0 && rawProg > 0.0 && rawProg.toString().contains(".")) {
-                                        // Sólo por si un backend alternativo devolviera 0.0..1.0 si ratio<1, en server.py es 0..100
-                                        rawProg.toFloat()
-                                    } else {
-                                        rawProg.toFloat().coerceIn(0f, 100f)
-                                    }
+                                    val pct = t.optDouble("progress", 0.0).toFloat().coerceIn(0f, 100f)
                                     val dl = t.optDouble("dlspeed", t.optDouble("dl_speed", 0.0))
                                     val ul = t.optDouble("upspeed", t.optDouble("ul_speed", 0.0))
                                     val ratio = t.optDouble("ratio", 0.0)
@@ -416,10 +415,12 @@ fun NativeProgramsTab(
 
                 "telegram" -> {
                     val bot = botConfig
-                    val online = bot?.optBoolean("running", bot.optBoolean("online", false)) == true
-                    val notifyTorrents = bot?.optBoolean("notify_completed_torrents", false) == true
-                    val notifyAlerts = bot?.optBoolean("notify_system_alerts", true) == true
-                    val allowedUsers = bot?.optJSONArray("allowed_users")?.let { arr ->
+                    val botStatus = bot?.optJSONObject("bot_status") ?: bot
+                    val botCfg = bot?.optJSONObject("config") ?: bot
+                    val online = botStatus?.optBoolean("online", botStatus.optBoolean("running", false)) == true
+                    val notifyTorrents = botCfg?.optBoolean("notify_completed_torrents", false) == true
+                    val notifyNetChanges = botCfg?.optBoolean("notify_network_changes", true) == true
+                    val allowedUsers = (bot?.optJSONArray("allowed_users") ?: botStatus?.optJSONArray("allowed_users"))?.let { arr ->
                         (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotEmpty() }
                     } ?: emptyList()
 
@@ -439,10 +440,10 @@ fun NativeProgramsTab(
                                 })
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Alertas críticas de sistema", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = notifyAlerts, onCheckedChange = { chk ->
+                                Text("Alertas de cambios en red", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = notifyNetChanges, onCheckedChange = { chk ->
                                     scope.launch {
-                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("notify_system_alerts" to chk))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("notify_network_changes" to chk))
                                         onToast(formatApiError(r, c, "Preferencia guardada"))
                                         val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
                                         botConfig = cfg
@@ -473,8 +474,8 @@ fun NativeProgramsTab(
                                     Text(uid, fontFamily = FontFamily.Monospace)
                                     TextButton(onClick = {
                                         scope.launch {
-                                            val updated = allowedUsers.filter { it != uid }.mapNotNull { it.toLongOrNull() }
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("allowed_users" to updated))
+                                            val uidNum = uid.toLongOrNull() ?: return@launch
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/whitelist/remove", mapOf("user_id" to uidNum))
                                             onToast(formatApiError(r, c, "Usuario quitado"))
                                             val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
                                             botConfig = cfg
@@ -489,8 +490,7 @@ fun NativeProgramsTab(
                                     onClick = {
                                         scope.launch {
                                             val newId = botNewUserId.trim().toLongOrNull() ?: return@launch
-                                            val updated = (allowedUsers.mapNotNull { it.toLongOrNull() } + newId).distinct()
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("allowed_users" to updated))
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/whitelist/add", mapOf("user_id" to newId))
                                             onToast(formatApiError(r, c, "Usuario añadido"))
                                             botNewUserId = ""
                                             val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
@@ -558,7 +558,7 @@ fun NativeSystemTab(
         if (activeUrl.isBlank()) return@LaunchedEffect
         when (selectedSubTab) {
             "updates" -> {
-                val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/status")
+                val (st, _) = apiService.apiGetJson(activeUrl, "/api/version")
                 updatesStatus = st
                 val (nr, _) = apiService.apiGetJson(activeUrl, "/api/native/github-releases")
                 nativeReleases = nr
@@ -585,7 +585,7 @@ fun NativeSystemTab(
                     renameId = null
                     if (nm.isNotEmpty()) {
                         scope.launch {
-                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/rename", mapOf("id" to devId, "name" to nm))
+                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/rename-device", mapOf("id" to devId, "alias" to nm))
                             onToast(formatApiError(r, c, "Nombre guardado"))
                             reloadDevices()
                         }
@@ -623,7 +623,7 @@ fun NativeSystemTab(
                     val curSrv = serverVersion.ifBlank { updatesStatus?.optString("current_version", rawMetrics?.optJSONObject("version_info")?.optString("version", "") ?: "") ?: "" }
                     val remoteSrv = updatesStatus?.optString("remote_version", "") ?: ""
                     val hasSrvUpdate = updatesStatus?.optBoolean("update_available", false) == true
-                    val autoEnabled = updatesStatus?.optBoolean("auto_update", false) == true
+                    val autoEnabled = updatesStatus?.optBoolean("auto_install_enabled", updatesStatus?.optBoolean("auto_update", false) == true) == true
                     val debVer = resolveDecoupledClientVersion(nativeReleases?.optJSONObject("deb")?.optString("version"))
                     val apkVer = resolveDecoupledClientVersion(githubAndroidRelease?.latestVersion, nativeReleases?.optJSONObject("apk")?.optString("version"), BuildConfig.VERSION_NAME)
 
@@ -638,9 +638,9 @@ fun NativeSystemTab(
                                 Text("Auto-actualización del servidor", style = MaterialTheme.typography.bodySmall)
                                 Switch(checked = autoEnabled, onCheckedChange = { chk ->
                                     scope.launch {
-                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/updates/toggle", mapOf("enabled" to chk))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/system/auto-update", mapOf("enabled" to chk))
                                         onToast(formatApiError(r, c, "Auto-actualización ${if (chk) "activada" else "pausada"}"))
-                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/status")
+                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/version")
                                         updatesStatus = st
                                     }
                                 })
@@ -649,7 +649,7 @@ fun NativeSystemTab(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
                                     scope.launch {
-                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/check", timeoutMs = 10000L)
+                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/version?refresh=1", timeoutMs = 10000L)
                                         if (st != null) updatesStatus = st
                                         onToast("Comprobación completada")
                                     }
@@ -658,7 +658,7 @@ fun NativeSystemTab(
                                     enabled = hasSrvUpdate,
                                     onClick = {
                                         scope.launch {
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/update", timeoutMs = 20000L)
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/system/update", mapOf("force" to true), timeoutMs = 25000L)
                                             onToast(formatApiError(r, c, "Actualizando servidor..."))
                                         }
                                     },
@@ -690,7 +690,7 @@ fun NativeSystemTab(
                                 "¿Cerrar y revocar todos los certificados excepto este dispositivo?",
                                 {
                                     scope.launch {
-                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/revoke-others")
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/revoke_all_others")
                                         onToast(formatApiError(r, c, "Certificados revocados"))
                                         reloadDevices()
                                     }
@@ -722,7 +722,7 @@ fun NativeSystemTab(
                                                 TextButton(onClick = {
                                                     confirmReq = Triple("Revocar $nm", "¿Revocar el acceso de este dispositivo?", {
                                                         scope.launch {
-                                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/revoke", mapOf("id" to id))
+                                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/revoke", mapOf("id" to id))
                                                             onToast(formatApiError(r, c, "Dispositivo revocado"))
                                                             reloadDevices()
                                                         }
@@ -876,7 +876,7 @@ fun NativeSystemTab(
                                             val updated = I18nDictionary.syncRemoteDictionary(ctx, activeUrl)
                                             syncingDict = false
                                             onToast(
-                                                if (updated) I18nDictionary.t(ctx, "more.language_synced", "Diccionario OTA actualizado")
+                                                if (updated) I18nDictionary.t(ctx, "more.language_synced", "Diccionario OTA actualizado", mapOf("count" to I18nDictionary.getSupportedLocales(ctx).size))
                                                 else I18nDictionary.t(ctx, "more.up_to_date", "Diccionario al día")
                                             )
                                         }

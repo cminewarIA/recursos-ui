@@ -23,6 +23,7 @@ import socket
 import requests
 import collections
 import glob
+import shlex
 import shutil
 import urllib.request
 import urllib.parse
@@ -119,6 +120,9 @@ METRICS_CACHE_BYTES = None
 METRICS_CACHE_SEQ = 0
 _METRICS_SERIALIZED_CACHE = {}
 METRICS_LOCK = threading.Lock()
+HISTORY_LOCK = threading.RLock()
+_DEB_BUILD_LOCK = threading.Lock()
+_DEX_CTRL_LOCK = threading.Lock()
 
 _NET_CONNS_LOCK = threading.Lock()
 _NET_CONNS_CACHE = []
@@ -298,9 +302,12 @@ def _load_or_create_admin_master_key():
             pass
     generated = secrets.token_urlsafe(24)
     try:
-        with open(key_file, "w", encoding="utf-8") as f:
+        tmp_key = f"{key_file}.tmp"
+        fd = os.open(tmp_key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(generated)
-        os.chmod(key_file, 0o600)
+        os.chmod(tmp_key, 0o600)
+        os.replace(tmp_key, key_file)
     except Exception:
         pass
     return generated
@@ -537,7 +544,8 @@ def _save_router_credentials_vault(ip_val, user_val, pass_val, port_val=22):
     })
     creds_file = os.path.join(BASE_DIR, ".router_credentials.json")
     tmp_file = f"{creds_file}.tmp"
-    with open(tmp_file, "w", encoding="utf-8") as wf:
+    fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as wf:
         json.dump(enc_blob, wf, indent=2)
     os.chmod(tmp_file, 0o600)
     os.replace(tmp_file, creds_file)
@@ -744,23 +752,28 @@ _EXTENDED_TELEMETRY_COLS = (
 )
 
 def _sync_history_dict_from_buckets():
-    HISTORY["timestamps"] = [b["time_str"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["epoch_ts"] = [b["ts"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["cpu"] = [b["cpu"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["gpu"] = [b["gpu"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["ram"] = [b["ram"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["ram_total"] = [b["ram_total"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_rx"] = [b["net_rx"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_tx"] = [b["net_tx"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_wan_rx"] = [b.get("net_wan_rx", 0.0) for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_wan_tx"] = [b.get("net_wan_tx", 0.0) for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_lan_rx"] = [b.get("net_lan_rx", 0.0) for b in _HISTORY_BUCKETS_20M]
-    HISTORY["net_lan_tx"] = [b.get("net_lan_tx", 0.0) for b in _HISTORY_BUCKETS_20M]
-    HISTORY["disk_r"] = [b["disk_r"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["disk_w"] = [b["disk_w"] for b in _HISTORY_BUCKETS_20M]
-    HISTORY["disk_pct"] = [b["disk_pct"] for b in _HISTORY_BUCKETS_20M]
-    for col in _EXTENDED_TELEMETRY_COLS:
-        HISTORY[col] = [b.get(col, 0.0) for b in _HISTORY_BUCKETS_20M]
+    with HISTORY_LOCK:
+        HISTORY["timestamps"] = [b["time_str"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["epoch_ts"] = [b["ts"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["cpu"] = [b["cpu"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["gpu"] = [b["gpu"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["ram"] = [b["ram"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["ram_total"] = [b["ram_total"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_rx"] = [b["net_rx"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_tx"] = [b["net_tx"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_wan_rx"] = [b.get("net_wan_rx", 0.0) for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_wan_tx"] = [b.get("net_wan_tx", 0.0) for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_lan_rx"] = [b.get("net_lan_rx", 0.0) for b in _HISTORY_BUCKETS_20M]
+        HISTORY["net_lan_tx"] = [b.get("net_lan_tx", 0.0) for b in _HISTORY_BUCKETS_20M]
+        HISTORY["disk_r"] = [b["disk_r"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["disk_w"] = [b["disk_w"] for b in _HISTORY_BUCKETS_20M]
+        HISTORY["disk_pct"] = [b["disk_pct"] for b in _HISTORY_BUCKETS_20M]
+        for col in _EXTENDED_TELEMETRY_COLS:
+            HISTORY[col] = [b.get(col, 0.0) for b in _HISTORY_BUCKETS_20M]
+
+def get_history_snapshot():
+    with HISTORY_LOCK:
+        return {k: list(v) for k, v in HISTORY.items()}
 
 def _push_history_bucket(
     sample_ts,
@@ -805,58 +818,59 @@ def _push_history_bucket(
         for col in _EXTENDED_TELEMETRY_COLS
     }
 
-    if not _HISTORY_BUCKETS_20M or _HISTORY_BUCKETS_20M[-1]["b_ts"] < b_ts:
-        entry = {
-            "b_ts": b_ts,
-            "ts": round(ts_num, 2),
-            "time_str": t_str,
-            "cpu": c_v,
-            "gpu": g_v,
-            "ram": r_v,
-            "ram_total": rt_v,
-            "net_rx": nrx_v,
-            "net_tx": ntx_v,
-            "net_wan_rx": nwan_rx_v,
-            "net_wan_tx": nwan_tx_v,
-            "net_lan_rx": nlan_rx_v,
-            "net_lan_tx": nlan_tx_v,
-            "disk_r": dr_v,
-            "disk_w": dw_v,
-            "disk_pct": dp_v,
-        }
-        entry.update(ext_vals)
-        _HISTORY_BUCKETS_20M.append(entry)
-    elif _HISTORY_BUCKETS_20M[-1]["b_ts"] == b_ts:
-        last_b = _HISTORY_BUCKETS_20M[-1]
-        last_b["ts"] = round(ts_num, 2)
-        if t_str:
-            last_b["time_str"] = t_str
-        last_b["cpu"] = max(last_b["cpu"], c_v)
-        last_b["gpu"] = max(last_b["gpu"], g_v)
-        last_b["ram"] = max(last_b["ram"], r_v)
-        last_b["ram_total"] = max(last_b["ram_total"], rt_v)
-        last_b["net_rx"] = max(last_b["net_rx"], nrx_v)
-        last_b["net_tx"] = max(last_b["net_tx"], ntx_v)
-        last_b["net_wan_rx"] = max(last_b.get("net_wan_rx", 0.0), nwan_rx_v)
-        last_b["net_wan_tx"] = max(last_b.get("net_wan_tx", 0.0), nwan_tx_v)
-        last_b["net_lan_rx"] = max(last_b.get("net_lan_rx", 0.0), nlan_rx_v)
-        last_b["net_lan_tx"] = max(last_b.get("net_lan_tx", 0.0), nlan_tx_v)
-        last_b["disk_r"] = max(last_b["disk_r"], dr_v)
-        last_b["disk_w"] = max(last_b["disk_w"], dw_v)
-        last_b["disk_pct"] = max(last_b["disk_pct"], dp_v)
-        for col in _EXTENDED_TELEMETRY_COLS:
-            nv = ext_vals[col]
-            pv = last_b.get(col, 0.0)
-            if col in ("cpu_freq", "gpu_clk_gfx", "gpu_clk_mem"):
-                last_b[col] = nv if nv > 0 else pv
-            else:
-                last_b[col] = max(pv, nv)
+    with HISTORY_LOCK:
+        if not _HISTORY_BUCKETS_20M or _HISTORY_BUCKETS_20M[-1]["b_ts"] < b_ts:
+            entry = {
+                "b_ts": b_ts,
+                "ts": round(ts_num, 2),
+                "time_str": t_str,
+                "cpu": c_v,
+                "gpu": g_v,
+                "ram": r_v,
+                "ram_total": rt_v,
+                "net_rx": nrx_v,
+                "net_tx": ntx_v,
+                "net_wan_rx": nwan_rx_v,
+                "net_wan_tx": nwan_tx_v,
+                "net_lan_rx": nlan_rx_v,
+                "net_lan_tx": nlan_tx_v,
+                "disk_r": dr_v,
+                "disk_w": dw_v,
+                "disk_pct": dp_v,
+            }
+            entry.update(ext_vals)
+            _HISTORY_BUCKETS_20M.append(entry)
+        elif _HISTORY_BUCKETS_20M[-1]["b_ts"] == b_ts:
+            last_b = _HISTORY_BUCKETS_20M[-1]
+            last_b["ts"] = round(ts_num, 2)
+            if t_str:
+                last_b["time_str"] = t_str
+            last_b["cpu"] = max(last_b["cpu"], c_v)
+            last_b["gpu"] = max(last_b["gpu"], g_v)
+            last_b["ram"] = max(last_b["ram"], r_v)
+            last_b["ram_total"] = max(last_b["ram_total"], rt_v)
+            last_b["net_rx"] = max(last_b["net_rx"], nrx_v)
+            last_b["net_tx"] = max(last_b["net_tx"], ntx_v)
+            last_b["net_wan_rx"] = max(last_b.get("net_wan_rx", 0.0), nwan_rx_v)
+            last_b["net_wan_tx"] = max(last_b.get("net_wan_tx", 0.0), nwan_tx_v)
+            last_b["net_lan_rx"] = max(last_b.get("net_lan_rx", 0.0), nlan_rx_v)
+            last_b["net_lan_tx"] = max(last_b.get("net_lan_tx", 0.0), nlan_tx_v)
+            last_b["disk_r"] = max(last_b["disk_r"], dr_v)
+            last_b["disk_w"] = max(last_b["disk_w"], dw_v)
+            last_b["disk_pct"] = max(last_b["disk_pct"], dp_v)
+            for col in _EXTENDED_TELEMETRY_COLS:
+                nv = ext_vals[col]
+                pv = last_b.get(col, 0.0)
+                if col in ("cpu_freq", "gpu_clk_gfx", "gpu_clk_mem"):
+                    last_b[col] = nv if nv > 0 else pv
+                else:
+                    last_b[col] = max(pv, nv)
 
-    while _HISTORY_BUCKETS_20M and _HISTORY_BUCKETS_20M[0]["b_ts"] < cutoff_b_ts:
-        _HISTORY_BUCKETS_20M.pop(0)
+        while _HISTORY_BUCKETS_20M and _HISTORY_BUCKETS_20M[0]["b_ts"] < cutoff_b_ts:
+            _HISTORY_BUCKETS_20M.pop(0)
 
-    if sync:
-        _sync_history_dict_from_buckets()
+        if sync:
+            _sync_history_dict_from_buckets()
 
 # Rolling 20-Minute per-NIC Bandwidth History Buffer (100% OS-driven from /proc/net/dev)
 NIC_BANDWIDTH_HISTORY_2H = {}  # { nic_name: [ {"t": ms_epoch, "rx": float_bytes_sec, "tx": float_bytes_sec}, ... ] }
@@ -1160,6 +1174,8 @@ GEOIP_ERROR_HISTORY = []   # [ { "id", "ts", "time_str", "source", "stage", "tar
 GEOIP_WAKE_EVENT = threading.Event()
 SERVER_SELF_GEO = {}
 RECENT_HTTP_CLIENTS = {}   # { ip: { "ip", "port", "ts", "service" } }
+RECENT_HTTP_CLIENTS_LOCK = threading.Lock()
+RECENT_HTTP_CLIENTS_MAX = 512
 
 GEOIP_WORKER_STATS = {
     "status": "active",
@@ -1392,32 +1408,46 @@ DEFAULT_TELEGRAM_CONFIG = {
     "notify_completed_torrents": True,
     "notify_network_changes": False
 }
+TELEGRAM_STORAGE_LOCK = threading.RLock()
+
+def _write_json_atomic_0600(target_path, data_obj):
+    parent = os.path.dirname(target_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{target_path}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data_obj, f, indent=2)
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, target_path)
 
 def load_tg_config():
     """Carga las preferencias y ajustes del bot de Telegram."""
-    if os.path.exists(TELEGRAM_SETTINGS_FILE):
-        try:
-            with open(TELEGRAM_SETTINGS_FILE, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-                res = dict(DEFAULT_TELEGRAM_CONFIG)
-                res.update(cfg)
-                return res
-        except Exception as e:
-            print(f"[TG CONFIG ERROR] Error leyendo {TELEGRAM_SETTINGS_FILE}: {e}")
-    return dict(DEFAULT_TELEGRAM_CONFIG)
+    with TELEGRAM_STORAGE_LOCK:
+        if os.path.exists(TELEGRAM_SETTINGS_FILE):
+            try:
+                with open(TELEGRAM_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                    res = dict(DEFAULT_TELEGRAM_CONFIG)
+                    if isinstance(cfg, dict):
+                        res.update(cfg)
+                    return res
+            except Exception as e:
+                print(f"[TG CONFIG ERROR] Error leyendo {TELEGRAM_SETTINGS_FILE}: {e}")
+        return dict(DEFAULT_TELEGRAM_CONFIG)
 
 def save_tg_config(cfg_dict):
-    """Guarda las preferencias del bot en su archivo JSON."""
-    try:
-        os.makedirs(os.path.dirname(TELEGRAM_SETTINGS_FILE), exist_ok=True)
-        current = load_tg_config()
-        current.update(cfg_dict)
-        with open(TELEGRAM_SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump(current, f, indent=2)
-        return True
-    except Exception as e:
-        print(f"[TG CONFIG SAVE ERROR] {e}")
-        return False
+    """Guarda las preferencias del bot en su archivo JSON de forma atómica."""
+    with TELEGRAM_STORAGE_LOCK:
+        try:
+            current = load_tg_config()
+            if isinstance(cfg_dict, dict):
+                current.update(cfg_dict)
+            _write_json_atomic_0600(TELEGRAM_SETTINGS_FILE, current)
+            return True
+        except Exception as e:
+            print(f"[TG CONFIG SAVE ERROR] {e}")
+            return False
 
 def record_tg_activity(direction, msg_type, target, user_name, title, content, status="ok", details=None):
     """Registra un evento de mensaje entrante o saliente del bot de Telegram."""
@@ -1459,40 +1489,54 @@ TELEGRAM_BOT_LOCK = threading.Lock()
 
 def load_tg_whitelist():
     """Carga el conjunto de IDs de usuarios autorizados en Telegram."""
-    if os.path.exists(TELEGRAM_WHITELIST_FILE):
+    with TELEGRAM_STORAGE_LOCK:
+        if os.path.exists(TELEGRAM_WHITELIST_FILE):
+            try:
+                with open(TELEGRAM_WHITELIST_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    users = set(data.get("allowed_users", [])) if isinstance(data, dict) else set()
+                    with TELEGRAM_BOT_LOCK:
+                        TELEGRAM_BOT_CACHE["allowed_users_count"] = len(users)
+                        TELEGRAM_BOT_CACHE["allowed_users"] = list(users)
+                    return users
+            except Exception as e:
+                print(f"[TG AUTH ERROR] Error leyendo {TELEGRAM_WHITELIST_FILE}: {e}")
+        return set()
+
+def save_tg_whitelist(users_set):
+    """Guarda el conjunto de usuarios autorizados en el archivo JSON de forma atómica."""
+    with TELEGRAM_STORAGE_LOCK:
         try:
-            with open(TELEGRAM_WHITELIST_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                users = set(data.get("allowed_users", []))
+            users_list = list(users_set)
+            _write_json_atomic_0600(TELEGRAM_WHITELIST_FILE, {"allowed_users": users_list})
+            with TELEGRAM_BOT_LOCK:
+                TELEGRAM_BOT_CACHE["allowed_users_count"] = len(users_list)
+                TELEGRAM_BOT_CACHE["allowed_users"] = users_list
+        except Exception as e:
+            print(f"[TG AUTH SAVE ERROR] {e}")
+
+def is_tg_user_allowed(user_id):
+    """Verifica si un usuario de Telegram está autorizado. El primero se registra solo si aún no existe lista blanca."""
+    with TELEGRAM_STORAGE_LOCK:
+        wl_exists = os.path.exists(TELEGRAM_WHITELIST_FILE)
+        if wl_exists:
+            try:
+                with open(TELEGRAM_WHITELIST_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                users = set(data.get("allowed_users", [])) if isinstance(data, dict) else set()
                 with TELEGRAM_BOT_LOCK:
                     TELEGRAM_BOT_CACHE["allowed_users_count"] = len(users)
                     TELEGRAM_BOT_CACHE["allowed_users"] = list(users)
-                return users
-        except Exception as e:
-            print(f"[TG AUTH ERROR] Error leyendo {TELEGRAM_WHITELIST_FILE}: {e}")
-    return set()
-
-def save_tg_whitelist(users_set):
-    """Guarda el conjunto de usuarios autorizados en el archivo JSON."""
-    try:
-        os.makedirs(os.path.dirname(TELEGRAM_WHITELIST_FILE), exist_ok=True)
-        with open(TELEGRAM_WHITELIST_FILE, "w", encoding="utf-8") as f:
-            json.dump({"allowed_users": list(users_set)}, f, indent=2)
-        with TELEGRAM_BOT_LOCK:
-            TELEGRAM_BOT_CACHE["allowed_users_count"] = len(users_set)
-            TELEGRAM_BOT_CACHE["allowed_users"] = list(users_set)
-    except Exception as e:
-        print(f"[TG AUTH SAVE ERROR] {e}")
-
-def is_tg_user_allowed(user_id):
-    """Verifica si un usuario de Telegram está autorizado. El primero se registra automáticamente como admin."""
-    wl = load_tg_whitelist()
-    if not wl:
-        wl.add(user_id)
+            except Exception as e:
+                print(f"[TG AUTH ERROR] Fallo leyendo {TELEGRAM_WHITELIST_FILE}; denegando auto-registro: {e}")
+                return False
+            if not users:
+                return False
+            return user_id in users
+        wl = {user_id}
         save_tg_whitelist(wl)
         print(f"[TG AUTH] Primer usuario registrado automáticamente como admin: {user_id}")
         return True
-    return user_id in wl
 
 def tg_format_size(bytes_val):
     if not bytes_val:
@@ -5556,6 +5600,16 @@ def _run_ookla_cli_speedtest():
             proc.kill()
         except Exception:
             pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+    finally:
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
     return final_result if (proc.returncode == 0 and final_result) else None
 
 
@@ -5598,6 +5652,10 @@ def _run_speedtest_cli_python(default_client_ip="", default_isp=""):
                     SPEEDTEST_STATE["progress_pct"] = min(94, 62 + int((el - 14.0) * 2.5))
             if el > 50.0:
                 proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
                 return None
             time.sleep(0.35)
         out, _ = proc.communicate(timeout=2.0)
@@ -5626,7 +5684,18 @@ def _run_speedtest_cli_python(default_client_ip="", default_isp=""):
             proc.kill()
         except Exception:
             pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
         return None
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
 
 
 def _read_wan_iface_bytes():
@@ -6033,8 +6102,10 @@ def _run_speedtest_worker():
                                 small_chunk = ul_chunk[:1024 * 1024]
                                 r = sess.post(post_u, data=small_chunk, timeout=(2.5, 4.0))
                                 sent_len = len(small_chunk) if r.status_code < 400 else 0
-                            else:
+                            elif r.status_code < 400:
                                 sent_len = len(ul_chunk)
+                            else:
+                                sent_len = 0
                             if sent_len <= 0:
                                 continue
                             now_p = time.perf_counter()
@@ -8211,7 +8282,9 @@ def fetch_connections_geo_worker():
             for ep in resolved_outbound_hosts.values():
                 if not _is_private_ip(ep["ip"]):
                     detected_public_ips.append(ep["ip"])
-            for cl_ip in list(RECENT_HTTP_CLIENTS.keys()):
+            with RECENT_HTTP_CLIENTS_LOCK:
+                recent_cl_ips = list(RECENT_HTTP_CLIENTS.keys())
+            for cl_ip in recent_cl_ips:
                 if not _is_private_ip(cl_ip):
                     detected_public_ips.append(cl_ip)
             for b_item in f2b_banned[:25]:
@@ -8598,8 +8671,8 @@ def get_local_git_sha_cached():
         if isinstance(cached, dict) and cached.get("local_hash") and cached["local_hash"] not in ("local", "HEAD"):
             _LOCAL_GIT_SHA_CACHE = cached["local_hash"]
             return _LOCAL_GIT_SHA_CACHE
-    if _LOCAL_GIT_SHA_CACHE:
-        return _LOCAL_GIT_SHA_CACHE
+        if _LOCAL_GIT_SHA_CACHE:
+            return _LOCAL_GIT_SHA_CACHE
     sha = "HEAD"
     try:
         if os.path.isdir(os.path.join(BASE_DIR, ".git")):
@@ -8608,8 +8681,9 @@ def get_local_git_sha_cached():
                 sha = p_sha.stdout.strip()[:7]
     except Exception:
         pass
-    _LOCAL_GIT_SHA_CACHE = sha
-    return sha
+    with VERSION_LOCK:
+        _LOCAL_GIT_SHA_CACHE = sha
+        return _LOCAL_GIT_SHA_CACHE
 
 def get_version_info_cached_async():
     """Devuelve versión cacheada sin bloquear el colector de métricas; refresca en segundo plano si expiró."""
@@ -8617,6 +8691,7 @@ def get_version_info_cached_async():
     now = time.time()
     cached_copy = None
     needs_refresh = False
+    should_spawn = False
     with VERSION_LOCK:
         if VERSION_CACHE["data"]:
             cached_copy = dict(VERSION_CACHE["data"])
@@ -8628,15 +8703,18 @@ def get_version_info_cached_async():
                 needs_refresh = True
         else:
             needs_refresh = True
+        if needs_refresh and not _VERSION_REFRESH_IN_FLIGHT:
+            _VERSION_REFRESH_IN_FLIGHT = True
+            should_spawn = True
 
-    if needs_refresh and not _VERSION_REFRESH_IN_FLIGHT:
+    if should_spawn:
         def _bg_ver_refresh():
             global _VERSION_REFRESH_IN_FLIGHT
-            _VERSION_REFRESH_IN_FLIGHT = True
             try:
                 get_version_info(force_refresh=False, allow_auto_trigger=True)
             finally:
-                _VERSION_REFRESH_IN_FLIGHT = False
+                with VERSION_LOCK:
+                    _VERSION_REFRESH_IN_FLIGHT = False
         threading.Thread(target=_bg_ver_refresh, daemon=True).start()
 
     if cached_copy is not None:
@@ -8860,6 +8938,8 @@ def detect_system_dns_domain():
 
     return f"{HOSTNAME}.local"
 
+_SAFE_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
 def resolve_request_domain(handler=None):
     """
     Devuelve el dominio DNS del servidor, priorizando la detección en el equipo
@@ -8869,7 +8949,7 @@ def resolve_request_domain(handler=None):
     if handler:
         host_hdr = handler.headers.get("X-Forwarded-Host") or handler.headers.get("Host") or ""
         host_clean = host_hdr.split(",")[0].strip().split(":")[0].lower()
-        if host_clean and "." in host_clean and not re.match(r'^\d+\.\d+\.\d+\.\d+$', host_clean):
+        if host_clean and _SAFE_HOST_RE.match(host_clean) and not re.match(r'^\d+\.\d+\.\d+\.\d+$', host_clean):
             if not host_clean.endswith((".run.app", "localhost", ".local")):
                 return host_clean
             elif sys_dom.endswith(".local") and not host_clean.startswith("localhost"):
@@ -9325,7 +9405,7 @@ def perform_auto_update_and_install(trigger_source="auto", do_git_pull=True, for
         # Si el código fuente cambió y existe npm/package.json, reconstruir static/index.html antes del paquete .deb
         if code_updated and os.path.isfile(os.path.join(BASE_DIR, "package.json")):
             try:
-                if subprocess.run(["which", "npm"], capture_output=True).returncode == 0:
+                if shutil.which("npm"):
                     out_lines.append("[+] Compilando interfaz web actualizada (npm run build)...")
                     p_npm = subprocess.run(["npm", "run", "build"], cwd=BASE_DIR, capture_output=True, text=True, timeout=120)
                     if p_npm.returncode == 0:
@@ -9832,7 +9912,8 @@ def get_auth_secret():
         st_size = None
         try:
             tmp_secret = f"{target_path}.tmp"
-            with open(tmp_secret, 'wb') as f:
+            fd = os.open(tmp_secret, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as f:
                 f.write(new_secret)
             os.chmod(tmp_secret, 0o600)
             os.replace(tmp_secret, target_path)
@@ -10645,16 +10726,6 @@ def get_client_ip(handler):
     direct_ip = _normalize_ip_str(raw_direct)
     hdrs = getattr(handler, 'headers', None)
     if hdrs and _is_trusted_proxy_ip(direct_ip):
-        for single_hdr in ('CF-Connecting-IP', 'X-Real-IP', 'X-Recursos-Origin-IP'):
-            h_val = hdrs.get(single_hdr)
-            if h_val:
-                cand = _normalize_ip_str(h_val)
-                if cand:
-                    try:
-                        ipaddress.ip_address(cand)
-                        return cand
-                    except Exception:
-                        pass
         xff = hdrs.get('X-Forwarded-For')
         if xff:
             valid_parts = []
@@ -10672,6 +10743,16 @@ def get_client_ip(handler):
                     if not _is_trusted_proxy_ip(part):
                         return part
                 return valid_parts[0]
+        for single_hdr in ('CF-Connecting-IP', 'X-Real-IP', 'X-Recursos-Origin-IP'):
+            h_val = hdrs.get(single_hdr)
+            if h_val:
+                cand = _normalize_ip_str(h_val)
+                if cand:
+                    try:
+                        ipaddress.ip_address(cand)
+                        return cand
+                    except Exception:
+                        pass
     return direct_ip
 
 
@@ -12105,9 +12186,10 @@ def _collect_drm_gpu_info():
                 uevent_p = os.path.join(cand_dev, "uevent")
                 if os.path.isfile(uevent_p):
                     try:
-                        for ln in open(uevent_p, "r", errors="ignore"):
-                            if ln.startswith("DRIVER="):
-                                driver_name = ln.split("=", 1)[1].strip() or driver_name
+                        with open(uevent_p, "r", errors="ignore") as f_uev:
+                            for ln in f_uev:
+                                if ln.startswith("DRIVER="):
+                                    driver_name = ln.split("=", 1)[1].strip() or driver_name
                     except Exception:
                         pass
                 break
@@ -15255,8 +15337,12 @@ def _discover_gateway_upnp_info(gw_ip):
                 for ln in data.decode("utf-8", errors="ignore").splitlines():
                     if ln.lower().startswith("location:"):
                         loc = ln.split(":", 1)[1].strip()
-                        if loc.startswith("http") and loc not in locs:
-                            locs.append(loc)
+                        try:
+                            parsed_loc = urllib.parse.urlparse(loc)
+                            if parsed_loc.scheme in ("http", "https") and parsed_loc.hostname == gw_ip and loc not in locs:
+                                locs.append(loc)
+                        except Exception:
+                            pass
             except Exception:
                 break
     except Exception:
@@ -16499,7 +16585,12 @@ def fetch_wifi_worker():
             all_clients.sort(key=lambda x: (x.get('wan_speed_down', 0), x.get('speed_down', 0), x.get('tx_bytes', 0), x.get('ip', '')), reverse=True)
 
             online_count = sum(1 for c in all_clients if c.get('online', c.get('status') == 'online'))
-            detected_router_ip = ROUTER_IP or next((c.get('ip', '') for c in cable_clients if c.get('is_gateway')), '')
+            with ROUTER_CREDS_LOCK:
+                cur_router_ip = ROUTER_IP or ""
+                cur_router_ssh_err = ROUTER_SSH_LAST_ERROR
+                cur_router_encrypted = bool(ROUTER_CREDS_ENCRYPTED)
+                cur_router_decrypt_failed = bool(ROUTER_CREDS_DECRYPT_FAILED)
+            detected_router_ip = cur_router_ip or next((c.get('ip', '') for c in cable_clients if c.get('is_gateway')), '')
             router_wan_avail = bool(router_ssh_ok and (router_hw_wan_valid or gw_mac))
             if router_wan_avail:
                 if router_hw_wan_valid:
@@ -16544,10 +16635,10 @@ def fetch_wifi_worker():
                 "gateway_model": gw_upnp.get("model_display", ""),
                 "router_online": bool(router_ssh_ok or any(c.get('is_gateway') for c in cable_clients)),
                 "router_configured": router_configured,
-                "router_ssh_error": ROUTER_SSH_LAST_ERROR,
-                "router_encrypted": bool(ROUTER_CREDS_ENCRYPTED),
-                "router_creds_decrypt_failed": bool(ROUTER_CREDS_DECRYPT_FAILED),
-                "router_auth_mode": "SSH + AES-256-GCM" if ROUTER_CREDS_ENCRYPTED else "SSH",
+                "router_ssh_error": cur_router_ssh_err,
+                "router_encrypted": cur_router_encrypted,
+                "router_creds_decrypt_failed": cur_router_decrypt_failed,
+                "router_auth_mode": "SSH + AES-256-GCM" if cur_router_encrypted else "SSH",
                 "router_wan_available": router_wan_avail,
                 "router_wan_rx_bytes_sec": round(router_wan_rx_sum, 1),
                 "router_wan_tx_bytes_sec": round(router_wan_tx_sum, 1),
@@ -16571,8 +16662,8 @@ def fetch_wifi_worker():
                         "count": asus_cnt,
                         "online_count": asus_cnt,
                         "model": asus_model,
-                        "ip": ROUTER_IP or "",
-                        "creds_decrypt_failed": bool(ROUTER_CREDS_DECRYPT_FAILED),
+                        "ip": cur_router_ip,
+                        "creds_decrypt_failed": cur_router_decrypt_failed,
                     },
                     "gateway": {
                         "available": bool(gw_ip),
@@ -17808,7 +17899,7 @@ def background_collector():
                 "wifi_clients": wifi_data.get("clients", []),
                 "wifi_summary": wifi_summary_copy,
                 "security": security_data,
-                "history": HISTORY,
+                "history": get_history_snapshot(),
                 "telegram_bot": telegram_bot_act,
                 "system_errors_summary": sys_errors_summary,
                 "maps_engine": "leaflet",
@@ -18063,23 +18154,30 @@ def send_wol_magic_packet(mac_str, target_ip="", details_out=None):
                 errors.append(f"wakeonlan:{b_ip}: {e}")
 
     # 6. Refuerzo opcional desde el router gateway ASUS vía SSH (ether-wake) si hay credenciales configuradas
-    if ROUTER_IP and ROUTER_USER and ROUTER_PASS and shutil.which("sshpass"):
+    with ROUTER_CREDS_LOCK:
+        wol_r_ip = ROUTER_IP
+        wol_r_user = ROUTER_USER
+        wol_r_pass = ROUTER_PASS
+        wol_r_port = int(ROUTER_SSH_PORT or 22)
+    if wol_r_ip and wol_r_user and wol_r_pass and shutil.which("sshpass"):
         try:
             ssh_env = os.environ.copy()
-            ssh_env["SSHPASS"] = ROUTER_PASS
+            ssh_env["SSHPASS"] = wol_r_pass
+            safe_mac_arg = shlex.quote(mac_std)
             p_gw = subprocess.run(
                 [
                     "sshpass", "-e", "ssh",
+                    "-p", str(wol_r_port),
                     "-o", "StrictHostKeyChecking=no",
                     "-o", "ConnectTimeout=2",
-                    f"{ROUTER_USER}@{ROUTER_IP}",
-                    f"ether-wake -b -i br0 {mac_std} 2>/dev/null || ether-wake -b {mac_std} 2>/dev/null"
+                    f"{wol_r_user}@{wol_r_ip}",
+                    f"ether-wake -b -i br0 {safe_mac_arg} 2>/dev/null || ether-wake -b {safe_mac_arg} 2>/dev/null"
                 ],
                 capture_output=True, text=True, timeout=4, env=ssh_env
             )
             if p_gw.returncode == 0:
                 _add_ch("router_ether_wake")
-                sent_targets.append(f"router:{ROUTER_IP}")
+                sent_targets.append(f"router:{wol_r_ip}")
         except Exception:
             pass
 
@@ -18311,8 +18409,34 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             f"frame-ancestors {csp_ancestors};"
         )
 
+    class _HeadNoBodyWfile:
+        def __init__(self, real_wfile):
+            self._real = real_wfile
+            self.headers_flushed = False
+        def write(self, data):
+            if not self.headers_flushed:
+                return self._real.write(data)
+            return len(data)
+        def writelines(self, lines):
+            for ln in lines:
+                self.write(ln)
+        def flush(self):
+            return self._real.flush()
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    def end_headers(self):
+        super().end_headers()
+        if isinstance(getattr(self, "wfile", None), DashboardHTTPHandler._HeadNoBodyWfile):
+            self.wfile.headers_flushed = True
+
     def do_HEAD(self):
-        self.do_GET()
+        orig_wfile = self.wfile
+        self.wfile = DashboardHTTPHandler._HeadNoBodyWfile(orig_wfile)
+        try:
+            self.do_GET()
+        finally:
+            self.wfile = orig_wfile
 
     def do_PUT(self):
         self.send_response(405)
@@ -18414,12 +18538,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         req_domain = resolve_request_domain(self)
         c_ip = auth.get("client_ip", "")
         if c_ip and c_ip not in ("127.0.0.1", "::1"):
-            RECENT_HTTP_CLIENTS[c_ip] = {
-                "ip": c_ip,
-                "port": 443,
-                "ts": time.time(),
-                "service": "Panel Recursos Web UI (HTTPS)"
-            }
+            with RECENT_HTTP_CLIENTS_LOCK:
+                if len(RECENT_HTTP_CLIENTS) >= RECENT_HTTP_CLIENTS_MAX and c_ip not in RECENT_HTTP_CLIENTS:
+                    oldest_ip = min(RECENT_HTTP_CLIENTS, key=lambda k: RECENT_HTTP_CLIENTS[k].get("ts", 0))
+                    RECENT_HTTP_CLIENTS.pop(oldest_ip, None)
+                RECENT_HTTP_CLIENTS[c_ip] = {
+                    "ip": c_ip,
+                    "port": 443,
+                    "ts": time.time(),
+                    "service": "Panel Recursos Web UI (HTTPS)"
+                }
             enqueue_remote_ips_for_geoip([c_ip])
 
         # 1. API METRICS (Bloqueo 403 total si es externo no emparejado)
@@ -18797,7 +18925,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
         # 1b-dict. DICCIONARIO TABULAR CENTRALIZADO (CSV Y JSON DERIVADO AL VUELO + OTA GITHUB + GZIP)
         elif clean_path == "/api/dictionary":
-            if ("refresh=1" in self.path or "refresh=true" in self.path or "sync=1" in self.path):
+            if auth["is_trusted"] and ("refresh=1" in self.path or "refresh=true" in self.path or "sync=1" in self.path):
                 sync_dictionary_from_github(BASE_DIR, force=True, timeout=5.0)
             dict_bytes = get_dictionary_bytes(BASE_DIR)
             wants_gz = 'gzip' in (self.headers.get('Accept-Encoding') or '').lower() and len(dict_bytes) > 2048
@@ -18815,7 +18943,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             return
 
         elif clean_path == "/i18n/dictionary.csv":
-            if ("refresh=1" in self.path or "refresh=true" in self.path or "sync=1" in self.path):
+            if auth["is_trusted"] and ("refresh=1" in self.path or "refresh=true" in self.path or "sync=1" in self.path):
                 sync_dictionary_from_github(BASE_DIR, force=True, timeout=5.0)
             csv_bytes = get_dictionary_csv_bytes(BASE_DIR)
             wants_gz = 'gzip' in (self.headers.get('Accept-Encoding') or '').lower() and len(csv_bytes) > 2048
@@ -19252,6 +19380,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     self.send_header('Cache-Control', 'private, max-age=300')
                     self.send_security_headers()
                     self.end_headers()
+                    if self.command == "HEAD":
+                        return
                     while True:
                         chunk = upstream.read(65536)
                         if not chunk:
@@ -19261,12 +19391,18 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         except (BrokenPipeError, ConnectionResetError):
                             break
             except urllib.error.HTTPError as he:
-                self.send_response(he.code)
-                if he.headers and he.headers.get('Content-Range'):
-                    self.send_header('Content-Range', he.headers.get('Content-Range'))
-                self.send_header('Accept-Ranges', 'bytes')
-                self.send_security_headers()
-                self.end_headers()
+                try:
+                    self.send_response(he.code)
+                    if he.headers and he.headers.get('Content-Range'):
+                        self.send_header('Content-Range', he.headers.get('Content-Range'))
+                    self.send_header('Accept-Ranges', 'bytes')
+                    self.send_security_headers()
+                    self.end_headers()
+                finally:
+                    try:
+                        he.close()
+                    except Exception:
+                        pass
             except Exception:
                 self.send_response(502)
                 self.send_security_headers()
@@ -19275,6 +19411,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
         # 1.1 CONFIGURACIÓN Y ESTADO DE MOTOR DE MAPAS (OpenStreetMap / ArcGIS Libre sin API Key)
         elif clean_path == "/api/maps/config":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
             resp = json.dumps({
                 "success": True,
                 "engine": "leaflet",
@@ -19294,6 +19435,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
         # 1.2 PROXY CACHEADO DE TESELAS DE MAPA SIN API KEY NI MARCAS DE AGUA
         elif clean_path.startswith("/api/maps/tile/"):
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
             m_tile = re.match(r"^/api/maps/tile/(light|dark|osm)/(\d+)/(\d+)/(\d+)(?:\.(?:png|jpg|jpeg))?$", clean_path)
             if not m_tile:
                 self.send_response(400)
@@ -19427,7 +19573,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             with SECURITY_LOCK:
-                history_data = SECURITY_CACHE.get("fail2ban", {}).get("all_time_banned", [])
+                history_data = list(SECURITY_CACHE.get("fail2ban", {}).get("all_time_banned", []))
             resp = json.dumps({"status": "ok", "total": len(history_data), "history": history_data}).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -19635,9 +19781,10 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             }
             try:
                 from desktop_app.dex_controller import DexController
-                if not hasattr(DashboardHTTPHandler, "_shared_dex_ctrl"):
-                    DashboardHTTPHandler._shared_dex_ctrl = DexController()
-                ctrl = DashboardHTTPHandler._shared_dex_ctrl
+                with _DEX_CTRL_LOCK:
+                    if not hasattr(DashboardHTTPHandler, "_shared_dex_ctrl"):
+                        DashboardHTTPHandler._shared_dex_ctrl = DexController()
+                    ctrl = DashboardHTTPHandler._shared_dex_ctrl
                 dex_payload["dependencies"] = ctrl.check_dependencies()
                 dex_payload["devices"] = ctrl.list_connected_devices(usb_only=True)
                 dex_payload["session_running"] = ctrl.is_session_running()
@@ -19695,6 +19842,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
         # 4. ARCHIVOS ESTÁTICOS / DESCARGAS RDP CON DNS AUTODETECTADO
         elif clean_path in ["/visipics.rdp", "/visipics_externo.rdp", "/Asus_Router_CA.crt"]:
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
             filename = clean_path.lstrip("/")
             file_path = os.path.join(STATIC_DIR, filename)
             try:
@@ -19802,7 +19954,31 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         # 4a-bis. ARCHIVOS ESTÁTICOS DE BUNDLE VITE (/assets/*)
         elif clean_path.startswith("/assets/"):
             rel_asset = os.path.normpath(clean_path[len("/assets/"):]).lstrip("/\\")
-            if not rel_asset or rel_asset.startswith("..") or "/../" in f"/{rel_asset}/":
+            rel_parts = [p for p in rel_asset.replace("\\", "/").split("/") if p]
+            if not rel_asset or not rel_parts or any(p in (".", "..") or p.startswith(".") for p in rel_parts):
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                self.wfile.write(b"Forbidden")
+                return
+
+            mime_map = {
+                ".js": "application/javascript; charset=utf-8",
+                ".mjs": "application/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".svg": "image/svg+xml",
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".ico": "image/x-icon",
+                ".woff2": "font/woff2",
+                ".woff": "font/woff",
+                ".ttf": "font/ttf",
+                ".json": "application/json; charset=utf-8",
+            }
+            ext = os.path.splitext(rel_asset)[1].lower()
+            if ext not in mime_map:
                 self.send_response(403)
                 self.send_security_headers()
                 self.end_headers()
@@ -19812,37 +19988,20 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             candidate_dirs = [
                 os.path.join(BASE_DIR, "dist", "assets"),
                 os.path.join(STATIC_DIR, "assets"),
-                STATIC_DIR,
-                os.path.join(BASE_DIR, "dist"),
                 os.path.join(BASE_DIR, "desktop_app", "assets"),
+                STATIC_DIR,
             ]
             target_file = None
             for cdir in candidate_dirs:
-                cand = os.path.join(cdir, rel_asset)
-                if os.path.isfile(cand):
+                real_dir = os.path.realpath(cdir)
+                cand = os.path.realpath(os.path.join(real_dir, rel_asset))
+                if cand.startswith(real_dir + os.sep) and os.path.isfile(cand):
                     target_file = cand
                     break
 
             if target_file:
                 try:
-                    ext = os.path.splitext(target_file)[1].lower()
-                    mime_map = {
-                        ".js": "application/javascript; charset=utf-8",
-                        ".mjs": "application/javascript; charset=utf-8",
-                        ".css": "text/css; charset=utf-8",
-                        ".svg": "image/svg+xml",
-                        ".png": "image/png",
-                        ".jpg": "image/jpeg",
-                        ".jpeg": "image/jpeg",
-                        ".webp": "image/webp",
-                        ".ico": "image/x-icon",
-                        ".woff2": "font/woff2",
-                        ".woff": "font/woff",
-                        ".ttf": "font/ttf",
-                        ".json": "application/json; charset=utf-8",
-                        ".map": "application/json; charset=utf-8",
-                    }
-                    mime_type = mime_map.get(ext, "application/octet-stream")
+                    mime_type = mime_map[ext]
                     fsize = os.path.getsize(target_file)
                     self.send_response(200)
                     self.send_header('Content-Type', mime_type)
@@ -19850,6 +20009,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     self.send_security_headers()
                     self.send_header('Content-Length', str(fsize))
                     self.end_headers()
+                    if self.command == "HEAD":
+                        return
                     with open(target_file, 'rb') as f:
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
@@ -19867,27 +20028,34 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         elif clean_path in ["/download/recursos-cockpit.deb", "/download/app.deb", "/api/download/app_deb"] or (
             clean_path.startswith("/download/recursos-cockpit") and clean_path.endswith(".deb")
         ):
-            dist_dir = os.path.join(BASE_DIR, "dist")
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            dist_dir = os.path.realpath(os.path.join(BASE_DIR, "dist"))
             current_ver = read_native_client_version("UBUNTU_VERSION")
             canonical_deb = os.path.join(dist_dir, f"recursos-cockpit_{current_ver}_amd64.deb")
 
-            # Si el paquete canónico para la versión activa no existe, compilarlo automáticamente
+            # Si el paquete canónico para la versión activa no existe, compilarlo bajo bloqueo exclusivo
             if not os.path.isfile(canonical_deb):
-                build_script = os.path.join(BASE_DIR, "packaging", "build_deb.sh")
-                if os.path.isfile(build_script):
-                    try:
-                        subprocess.run(["bash", build_script], cwd=BASE_DIR, check=True, timeout=30)
-                    except Exception as build_err:
-                        print(f"[AUTO-BUILD DEB ERROR] {build_err}")
+                with _DEB_BUILD_LOCK:
+                    if not os.path.isfile(canonical_deb):
+                        build_script = os.path.join(BASE_DIR, "packaging", "build_deb.sh")
+                        if os.path.isfile(build_script):
+                            try:
+                                subprocess.run(["bash", build_script], cwd=BASE_DIR, check=True, timeout=60)
+                            except Exception as build_err:
+                                print(f"[AUTO-BUILD DEB ERROR] {build_err}")
 
             requested_name = os.path.basename(clean_path)
             deb_file = None
             if requested_name in ["recursos-cockpit.deb", "app.deb", "app_deb"]:
                 if os.path.isfile(canonical_deb):
                     deb_file = canonical_deb
-            else:
-                specific_file = os.path.join(dist_dir, requested_name)
-                if os.path.isfile(specific_file):
+            elif re.match(r"^recursos-cockpit[a-zA-Z0-9_.-]*\.deb$", requested_name):
+                specific_file = os.path.realpath(os.path.join(dist_dir, requested_name))
+                if specific_file.startswith(dist_dir + os.sep) and os.path.isfile(specific_file):
                     deb_file = specific_file
 
             if deb_file and os.path.isfile(deb_file):
@@ -19901,6 +20069,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
                     self.send_security_headers()
                     self.end_headers()
+                    if self.command == "HEAD":
+                        return
                     with open(deb_file, 'rb') as f:
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
@@ -19910,7 +20080,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             # Redirigir a la release oficial de GitHub si el .deb de la versión activa no está localmente
             rel_deb = (get_github_native_releases_info().get("deb") or {})
-            github_deb = rel_deb.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/download/native-v{current_ver}/recursos-cockpit_{current_ver}_amd64.deb"
+            github_deb = rel_deb.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/latest/download/recursos-cockpit.deb"
             self.send_response(302)
             self.send_header('Location', github_deb)
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
@@ -19922,7 +20092,12 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
         elif clean_path in ["/download/recursos-cockpit.apk", "/download/app.apk", "/api/download/app_apk"] or (
             clean_path.startswith("/download/recursos-cockpit") and clean_path.endswith(".apk")
         ):
-            dist_dir = os.path.join(BASE_DIR, "dist")
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            dist_dir = os.path.realpath(os.path.join(BASE_DIR, "dist"))
             current_ver = read_native_client_version("ANDROID_VERSION")
             canonical_apk = os.path.join(dist_dir, f"recursos-cockpit_{current_ver}.apk")
             requested_name = os.path.basename(clean_path)
@@ -19931,9 +20106,9 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 # Nunca servir una APK de una versión anterior almacenada en dist/
                 if os.path.isfile(canonical_apk):
                     apk_file = canonical_apk
-            else:
-                specific_file = os.path.join(dist_dir, requested_name)
-                if os.path.isfile(specific_file):
+            elif re.match(r"^recursos-cockpit[a-zA-Z0-9_.-]*\.apk$", requested_name):
+                specific_file = os.path.realpath(os.path.join(dist_dir, requested_name))
+                if specific_file.startswith(dist_dir + os.sep) and os.path.isfile(specific_file):
                     apk_file = specific_file
 
             if apk_file and os.path.isfile(apk_file):
@@ -19947,6 +20122,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
                     self.send_security_headers()
                     self.end_headers()
+                    if self.command == "HEAD":
+                        return
                     with open(apk_file, 'rb') as f:
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
@@ -19956,7 +20133,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             # Redirigir a la release oficial de GitHub para obtener siempre el APK firmado de la versión activa
             rel_apk = (get_github_native_releases_info().get("apk") or {})
-            github_apk = rel_apk.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/download/native-v{current_ver}/recursos-cockpit_{current_ver}.apk"
+            github_apk = rel_apk.get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/latest/download/recursos-cockpit.apk"
             self.send_response(302)
             self.send_header('Location', github_apk)
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
@@ -20479,6 +20656,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.wfile.write(resp)
                 return
 
+            if jail and not (re.match(r"^[a-zA-Z0-9_.-]{1,64}$", jail) and not jail.startswith("-")):
+                resp = json.dumps({"success": False, "error": "Nombre de jail no válido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
             if jail and jail != 'all':
                 cmd = ["sudo", "fail2ban-client", "set", jail, "unbanip", target_ip]
             else:
@@ -20547,6 +20734,15 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             if not jail or jail == 'auto':
                 jail = 'caddy-scan'
+            elif jail != 'all' and not (re.match(r"^[a-zA-Z0-9_.-]{1,64}$", jail) and not jail.startswith("-")):
+                resp = json.dumps({"success": False, "error": "Nombre de jail no válido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
 
             success = False
             last_err = ""
@@ -20611,36 +20807,51 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             post_data = self.rfile.read(content_length).decode('utf-8', errors='ignore') if content_length > 0 else ""
             try:
-                body = json.loads(post_data)
-                raw_text = body.get('text', '')
-                jail = body.get('jail', 'sshd').strip() or 'sshd'
-                ips_list = body.get('ips', [])
+                body = json.loads(post_data) if post_data.strip() else {}
+                if not isinstance(body, dict):
+                    body = {}
+                raw_text = str(body.get('text', '') or '')
+                jail = str(body.get('jail', 'sshd') or 'sshd').strip() or 'sshd'
+                ips_raw = body.get('ips', [])
+                ips_list = [str(x).strip() for x in ips_raw[:5000]] if isinstance(ips_raw, list) else []
             except Exception:
                 raw_text = post_data
                 jail = 'sshd'
                 ips_list = []
 
+            if not (re.match(r"^[a-zA-Z0-9_.-]{1,64}$", jail) and not jail.startswith("-")):
+                resp = json.dumps({"success": False, "error": "Nombre de jail no válido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
             # Extraer todas las IPs candidatas del texto o lista
             candidate_ips = set(ips_list)
             if raw_text:
                 found_ips = re.findall(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', raw_text)
-                for ip in found_ips:
+                for ip in found_ips[:5000]:
                     candidate_ips.add(ip)
 
             valid_ips = []
-            private_networks = [
-                ipaddress.ip_network("127.0.0.0/8"),
-                ipaddress.ip_network("10.0.0.0/8"),
-                ipaddress.ip_network("172.16.0.0/12"),
-                ipaddress.ip_network("192.168.0.0/16")
-            ]
-
             for ip_str in candidate_ips:
                 try:
                     ip_obj = ipaddress.ip_address(ip_str)
-                    if any(ip_obj in net for net in private_networks):
-                        continue  # Omitir IPs locales protegidas
+                    if (
+                        ip_obj.is_private
+                        or ip_obj.is_loopback
+                        or ip_obj.is_link_local
+                        or ip_obj.is_multicast
+                        or ip_obj.is_reserved
+                        or ip_obj.is_unspecified
+                    ):
+                        continue  # Omitir IPs locales/link-local/privadas protegidas (IPv4 e IPv6)
                     valid_ips.append(str(ip_obj))
+                    if len(valid_ips) >= 5000:
+                        break
                 except ValueError:
                     continue
 
@@ -21282,7 +21493,20 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 return
             body, _ = self._read_json_body(max_bytes=2048)
             entry_id = (body or {}).get("id")
-            ok, deleted = delete_speedtest_history_from_sqlite(int(entry_id) if entry_id is not None else None)
+            parsed_id = None
+            if entry_id is not None:
+                try:
+                    parsed_id = int(entry_id)
+                except (ValueError, TypeError):
+                    resp = json.dumps({"ok": False, "success": False, "error": "ID de historial inválido"}).encode('utf-8')
+                    self.send_response(400)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_security_headers()
+                    self.send_header('Content-Length', str(len(resp)))
+                    self.end_headers()
+                    self.wfile.write(resp)
+                    return
+            ok, deleted = delete_speedtest_history_from_sqlite(parsed_id)
             resp = json.dumps({"ok": ok, "success": ok, "deleted": deleted}).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -21337,7 +21561,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             target = str((body or {}).get('target', '')).strip()
             action = str((body or {}).get('action', 'restart')).strip()
 
-            if action not in ('start', 'restart', 'stop') or not re.match(r'^[a-zA-Z0-9_.-]+$', target):
+            if stype not in ('docker', 'systemd') or action not in ('start', 'restart', 'stop') or not re.match(r'^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$', target):
                 resp = json.dumps({"success": False, "error": "Parámetros inválidos"}).encode('utf-8')
             else:
                 def run_svc_action():
@@ -21413,7 +21637,6 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             ALLOWED_WEB_SYNC_FILES = {
                 "VERSION",
                 "package.json",
-                "i18n_catalog.py",
                 "i18n/dictionary.csv",
                 "static/index.html",
                 "static/manual.html",
@@ -21751,9 +21974,10 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             body = body or {}
             try:
                 from desktop_app.dex_controller import DexController
-                if not hasattr(DashboardHTTPHandler, "_shared_dex_ctrl"):
-                    DashboardHTTPHandler._shared_dex_ctrl = DexController()
-                ctrl = DashboardHTTPHandler._shared_dex_ctrl
+                with _DEX_CTRL_LOCK:
+                    if not hasattr(DashboardHTTPHandler, "_shared_dex_ctrl"):
+                        DashboardHTTPHandler._shared_dex_ctrl = DexController()
+                    ctrl = DashboardHTTPHandler._shared_dex_ctrl
                 if clean_path == "/api/dex/stop":
                     ok = ctrl.stop_dex_session()
                     resp = json.dumps({"success": bool(ok), "session_running": ctrl.is_session_running()}).encode('utf-8')
@@ -21911,6 +22135,31 @@ def start_mdns_service_advertiser(port=8085):
     threading.Thread(target=_run_py_zeroconf, daemon=True, name="MdnsZeroconfPublisher").start()
     return False
 
+def stop_mdns_service_advertiser():
+    global _MDNS_ADVERTISER_PROC, _MDNS_ZEROCONF_HANDLE
+    with _MDNS_ADVERTISER_LOCK:
+        if _MDNS_ADVERTISER_PROC is not None:
+            try:
+                _MDNS_ADVERTISER_PROC.terminate()
+                _MDNS_ADVERTISER_PROC.wait(timeout=2)
+            except Exception:
+                try:
+                    _MDNS_ADVERTISER_PROC.kill()
+                except Exception:
+                    pass
+            _MDNS_ADVERTISER_PROC = None
+        if _MDNS_ZEROCONF_HANDLE is not None:
+            try:
+                zc, info = _MDNS_ZEROCONF_HANDLE
+                try:
+                    zc.unregister_service(info)
+                except Exception:
+                    pass
+                zc.close()
+            except Exception:
+                pass
+            _MDNS_ZEROCONF_HANDLE = None
+
 def run_server(port=None):
     global ACTIVE_SERVER_PORT
     if port is None:
@@ -21947,7 +22196,14 @@ def run_server(port=None):
     server_address = (bind_host, port)
     httpd = ThreadingHTTPServer(server_address, DashboardHTTPHandler)
     print(f"[+] Monitor de Sistema iniciado en http://{bind_host}:{port} con Zero-Trust Pairing, Monitor Wi-Fi y Bot de Telegram Integrado")
-    httpd.serve_forever()
+    try:
+        httpd.serve_forever()
+    finally:
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        stop_mdns_service_advertiser()
 
 if __name__ == '__main__':
     run_server()

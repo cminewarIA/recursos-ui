@@ -84,7 +84,7 @@ internal fun resolveDecoupledClientVersion(vararg candidates: String?): String {
 }
 
 internal fun formatApiError(obj: JSONObject?, code: Int, fallbackOk: String = "OK"): String {
-    if (code in 200..299 && obj?.optBoolean("ok", true) != false) {
+    if (code in 200..299 && obj?.optBoolean("ok", true) != false && obj?.optBoolean("success", true) != false) {
         val m = obj?.optString("message", "")?.ifBlank { obj.optString("status", "") }.orEmpty()
         return m.ifBlank { fallbackOk }
     }
@@ -170,34 +170,5 @@ internal fun InfoMetricRow(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-internal fun FocusableCard(
-    onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
-    val mod = modifier
-        .fillMaxWidth()
-        .clip(shape)
-        .border(
-            width = if (focused) 2.dp else 0.dp,
-            color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
-            shape = shape
-        )
-        .then(
-            if (onClick != null) {
-                Modifier
-                    .onFocusChanged { focused = it.isFocused }
-                    .focusable()
-                    .clickable(onClick = onClick)
-            } else Modifier
-        )
-    ElevatedCard(modifier = mod, shape = shape) {
-        Column(modifier = Modifier.padding(14.dp), content = content)
     }
 }

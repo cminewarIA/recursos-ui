@@ -62,9 +62,24 @@ export const ServiceConsoleView: React.FC<ServiceConsoleViewProps> = ({ onNotify
 
   const lastIdRef = useRef<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      abortCtrlRef.current?.abort();
+    };
+  }, []);
 
   const fetchLogs = useCallback(
     async (incremental: boolean) => {
+      if (!incremental) {
+        abortCtrlRef.current?.abort();
+      }
+      const ctrl = new AbortController();
+      abortCtrlRef.current = ctrl;
+      const reqSeq = ++reqSeqRef.current;
+
       const params = new URLSearchParams();
       params.set('window', windowRange);
       params.set('level', levelFilter);
@@ -79,8 +94,12 @@ export const ServiceConsoleView: React.FC<ServiceConsoleViewProps> = ({ onNotify
       }
 
       const res = await apiFetchJson<ServiceConsoleLogsResponse>(
-        `/api/system/console-logs?${params.toString()}`
+        `/api/system/console-logs?${params.toString()}`,
+        { signal: ctrl.signal }
       );
+      if (ctrl.signal.aborted || reqSeq !== reqSeqRef.current) {
+        return;
+      }
       setLoading(false);
       setRefreshing(false);
 
@@ -132,13 +151,17 @@ export const ServiceConsoleView: React.FC<ServiceConsoleViewProps> = ({ onNotify
     const timer = window.setTimeout(() => {
       void fetchLogs(false);
     }, searchQuery ? 220 : 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortCtrlRef.current?.abort();
+    };
   }, [fetchLogs, searchQuery]);
 
-  // Live incremental tail polling every 2s when active & not paused
+  // Live incremental tail polling every 2s when active & not paused & tab visible
   useEffect(() => {
     if (paused || windowRange !== 'live') return;
     const poll = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchLogs(true);
     }, 2000);
     return () => window.clearInterval(poll);

@@ -88,7 +88,7 @@ fun NativeNetworkTab(
 
     suspend fun reloadSpeedHistory() {
         val (h, _) = apiService.apiGetJson(activeUrl, "/api/net/speedtest/history?limit=25")
-        speedHistory = (h?.optJSONArray("history") ?: h?.optJSONArray("tests")).toObjectList()
+        speedHistory = (h?.optJSONArray("history") ?: h?.optJSONArray("tests") ?: h?.optJSONArray("items")).toObjectList()
     }
 
     suspend fun reloadGeo() {
@@ -120,13 +120,13 @@ fun NativeNetworkTab(
                 dnsTraffic = tr
             }
             "lan" -> {
-                val (rc, _) = apiService.apiGetJson(activeUrl, "/api/router/config")
+                val (rc, _) = apiService.apiGetJson(activeUrl, "/api/network/router-credentials")
                 if (rc != null) {
                     routerConfigured = rc.optBoolean("configured", false)
                     val cfg = rc.optJSONObject("config") ?: rc
-                    if (routerIp.isBlank()) routerIp = cfg.optString("ip", "")
-                    if (routerUser.isBlank()) routerUser = cfg.optString("username", "")
-                    val prt = cfg.optInt("port", 22)
+                    if (routerIp.isBlank()) routerIp = cfg.optString("router_ip", cfg.optString("ip", ""))
+                    if (routerUser.isBlank()) routerUser = cfg.optString("router_user", cfg.optString("username", ""))
+                    val prt = cfg.optInt("router_port", cfg.optInt("port", 22))
                     if (prt > 0) routerPort = prt.toString()
                 }
             }
@@ -253,9 +253,18 @@ fun NativeNetworkTab(
                     }
 
                     // Gráfica 20m del Router si está vinculada
-                    val routerHist = wifiSum?.optJSONObject("router_history_20m")
-                    val rDl = routerHist?.optJSONArray("dl_mbps")?.toFloatList() ?: emptyList()
-                    val rUl = routerHist?.optJSONArray("ul_mbps")?.toFloatList() ?: emptyList()
+                    val routerHistArr = wifiSum?.optJSONArray("router_history_20m")?.toObjectList().orEmpty()
+                    val routerHistObj = wifiSum?.optJSONObject("router_history_20m")
+                    val rDl = if (routerHistArr.isNotEmpty()) {
+                        routerHistArr.map { ((it.optDouble("wan_rx", 0.0) * 8.0) / 1_000_000.0).toFloat() }
+                    } else {
+                        routerHistObj?.optJSONArray("dl_mbps")?.toFloatList() ?: emptyList()
+                    }
+                    val rUl = if (routerHistArr.isNotEmpty()) {
+                        routerHistArr.map { ((it.optDouble("wan_tx", 0.0) * 8.0) / 1_000_000.0).toFloat() }
+                    } else {
+                        routerHistObj?.optJSONArray("ul_mbps")?.toFloatList() ?: emptyList()
+                    }
                     if (rDl.size >= 2) {
                         NativeAreaChart(
                             title = I18nDictionary.t(ctx, "network.router_widget_title", "Router 20m"),
@@ -267,10 +276,10 @@ fun NativeNetworkTab(
                                 inspectorReq = ChartInspectorRequest(
                                     title = "Router WAN",
                                     kind = "entity",
-                                    specs = listOf(InspectorSeriesSpec("dl_mbps", "DL", "Mbps", "nominal", false), InspectorSeriesSpec("ul_mbps", "UL", "Mbps", "info", false)),
-                                    unit = "Mbps",
+                                    specs = listOf(InspectorSeriesSpec("net_wan_rx", "WAN DL", "MB/s", "nominal", false), InspectorSeriesSpec("net_wan_tx", "WAN UL", "MB/s", "info", false)),
+                                    unit = "MB/s",
                                     entityKind = "router",
-                                    entityId = "wan"
+                                    entityId = "main"
                                 )
                             }
                         )
@@ -280,7 +289,7 @@ fun NativeNetworkTab(
                     if (ifaces.isNotEmpty()) {
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(I18nDictionary.t(ctx, "hardware.net.iface_title", "Interfaces NIC (clic para historial)"), style = MaterialTheme.typography.titleSmall)
+                                Text(I18nDictionary.t(ctx, "hardware.net.iface_title", "Interfaces NIC", mapOf("name" to "NIC")), style = MaterialTheme.typography.titleSmall)
                                 ifaces.forEach { nic ->
                                     val nicName = nic.optString("name", "eth0")
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -292,7 +301,7 @@ fun NativeNetworkTab(
                                             inspectorReq = ChartInspectorRequest(
                                                 title = "NIC $nicName",
                                                 kind = "entity",
-                                                specs = listOf(InspectorSeriesSpec("rx_mb_s", "RX", "MB/s", "nominal", false), InspectorSeriesSpec("tx_mb_s", "TX", "MB/s", "info", false)),
+                                                specs = listOf(InspectorSeriesSpec("net_rx", "RX", "MB/s", "nominal", false), InspectorSeriesSpec("net_tx", "TX", "MB/s", "info", false)),
                                                 unit = "MB/s",
                                                 entityKind = "nic",
                                                 entityId = nicName
@@ -437,7 +446,7 @@ fun NativeNetworkTab(
                                             IconButton(
                                                 onClick = {
                                                     scope.launch {
-                                                        val (r, c) = apiService.apiDeleteJson(activeUrl, "/api/net/speedtest/history/$rid")
+                                                        val (r, c) = apiService.apiDeleteJson(activeUrl, "/api/net/speedtest/history?id=$rid")
                                                         onToast(formatApiError(r, c, "Registro eliminado"))
                                                         reloadSpeedHistory()
                                                     }
@@ -455,9 +464,11 @@ fun NativeNetworkTab(
                 }
 
                 "geo" -> {
-                    val srvGeo = geoHistory?.optJSONObject("server_location") ?: geoHistory?.optJSONObject("server")
+                    val srvGeo = geoHistory?.optJSONObject("server_location")
+                        ?: geoHistory?.optJSONObject("server_node")
+                        ?: geoHistory?.optJSONObject("server")
                     val srvLat = srvGeo?.optDouble("lat", Double.NaN)?.takeIf { !it.isNaN() }?.toFloat()
-                    val srvLon = srvGeo?.optDouble("lon", Double.NaN)?.takeIf { !it.isNaN() }?.toFloat()
+                    val srvLon = srvGeo?.optDouble("lng", srvGeo.optDouble("lon", Double.NaN))?.takeIf { !it.isNaN() }?.toFloat()
                     val conns = geoHistory?.optJSONArray("connections")?.toObjectList()
                         ?: geoHistory?.optJSONArray("destinations").toObjectList()
                     val servicesCat = geoHistory?.optJSONArray("services_catalog").toObjectList()
@@ -477,7 +488,7 @@ fun NativeNetworkTab(
                     val pins = remember(filteredConns) {
                         filteredConns.mapNotNull { c ->
                             val lat = c.optDouble("lat", Double.NaN)
-                            val lon = c.optDouble("lon", Double.NaN)
+                            val lon = c.optDouble("lng", c.optDouble("lon", Double.NaN))
                             if (lat.isNaN() || lon.isNaN()) null
                             else {
                                 val ip = c.optString("remote_ip", c.optString("ip", ""))
@@ -790,9 +801,9 @@ fun NativeNetworkTab(
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(I18nDictionary.t(ctx, "network.pihole_title", "Pi-hole DNS"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            val totQ = piSummary?.optInt("total_queries", pih?.optInt("dns_queries_today", 0) ?: 0) ?: 0
-                            val blkQ = piSummary?.optInt("blocked_queries", pih?.optInt("ads_blocked_today", 0) ?: 0) ?: 0
-                            val pctB = piSummary?.optDouble("pct_blocked", pih?.optDouble("percent_blocked", 0.0) ?: 0.0) ?: 0.0
+                            val totQ = piSummary?.optInt("total_queries_24h", piSummary.optInt("total_queries", pih?.optInt("dns_queries_today", 0) ?: 0)) ?: (pih?.optInt("dns_queries_today", 0) ?: 0)
+                            val blkQ = piSummary?.optInt("blocked_queries_24h", piSummary.optInt("blocked_queries", pih?.optInt("ads_blocked_today", 0) ?: 0)) ?: (pih?.optInt("ads_blocked_today", 0) ?: 0)
+                            val pctB = piSummary?.optDouble("pct_blocked_24h", piSummary.optDouble("pct_blocked", pih?.optDouble("percent_blocked", 0.0) ?: 0.0)) ?: (pih?.optDouble("percent_blocked", 0.0) ?: 0.0)
                             InfoMetricRow(I18nDictionary.t(ctx, "network.queries_today", "Consultas"), "$totQ")
                             InfoMetricRow(I18nDictionary.t(ctx, "network.ads_blocked", "Bloqueadas"), "$blkQ (${String.format("%.1f%%", pctB)})")
                         }
@@ -925,8 +936,8 @@ fun NativeNetworkTab(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val payload = mapOf("ip" to routerIp.trim(), "port" to (routerPort.toIntOrNull() ?: 22), "username" to routerUser.trim(), "password" to routerPass)
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/router/test", payload, timeoutMs = 15000L)
+                                            val payload = mapOf("action" to "test", "router_ip" to routerIp.trim(), "router_port" to (routerPort.toIntOrNull() ?: 22), "router_user" to routerUser.trim(), "router_pass" to routerPass)
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", payload, timeoutMs = 15000L)
                                             onToast(formatApiError(r, c, "Conexión SSH correcta"))
                                         }
                                     },
@@ -935,8 +946,8 @@ fun NativeNetworkTab(
                                 Button(
                                     onClick = {
                                         scope.launch {
-                                            val payload = mapOf("ip" to routerIp.trim(), "port" to (routerPort.toIntOrNull() ?: 22), "username" to routerUser.trim(), "password" to routerPass)
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/router/config", payload)
+                                            val payload = mapOf("action" to "save", "router_ip" to routerIp.trim(), "router_port" to (routerPort.toIntOrNull() ?: 22), "router_user" to routerUser.trim(), "router_pass" to routerPass)
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", payload)
                                             if (c in 200..299 && r?.optBoolean("ok", true) != false) routerConfigured = true
                                             onToast(formatApiError(r, c, "Router guardado"))
                                         }
@@ -947,9 +958,11 @@ fun NativeNetworkTab(
                                     onClick = {
                                         confirmReq = Triple("Desvincular Router SSH", "¿Eliminar credenciales guardadas del router?", {
                                             scope.launch {
-                                                val (r, c) = apiService.apiDeleteJson(activeUrl, "/api/router/config")
-                                                routerConfigured = false
-                                                routerPass = ""
+                                                val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", mapOf("action" to "clear"))
+                                                if (c in 200..299 && r?.optBoolean("ok", true) != false) {
+                                                    routerConfigured = false
+                                                    routerPass = ""
+                                                }
                                                 onToast(formatApiError(r, c, "Router desvinculado"))
                                             }
                                         })

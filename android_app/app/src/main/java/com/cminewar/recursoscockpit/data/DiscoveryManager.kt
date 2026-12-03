@@ -269,7 +269,6 @@ class DiscoveryManager(
             }
         }
         priorityUrls.add("http://recursos.local:$defaultPort" to primarySocketFactory)
-        priorityUrls.add("http://servidor.local:$defaultPort" to primarySocketFactory)
 
         coroutineScope {
             priorityUrls.map { (url, sf) ->
@@ -368,7 +367,6 @@ class DiscoveryManager(
                 }
             }
             priorityUrls.add("http://recursos.local:$defaultPort" to primarySocketFactory)
-            priorityUrls.add("http://servidor.local:$defaultPort" to primarySocketFactory)
 
             priorityUrls.map { (url, sf) ->
                 async {
@@ -568,6 +566,7 @@ class DiscoveryManager(
         }
 
         val discoveredUrls = Collections.synchronizedList(mutableListOf<String>())
+        val registeredCallbacksApi34 = Collections.synchronizedList(mutableListOf<Any>())
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
 
@@ -575,7 +574,7 @@ class DiscoveryManager(
                 if (!serviceInfo.serviceType.contains("_recursos._tcp")) return
                 try {
                     if (Build.VERSION.SDK_INT >= 34) {
-                        NsdApi34Helper.resolve(nsdManager, serviceInfo) { resolvedInfo ->
+                        NsdApi34Helper.resolve(nsdManager, serviceInfo, registeredCallbacksApi34) { resolvedInfo ->
                             collectResolvedNsdUrls(resolvedInfo, discoveredUrls)
                         }
                     } else {
@@ -614,6 +613,9 @@ class DiscoveryManager(
             Log.w("RecursosCockpit", "Excepción en descubrimiento mDNS/NSD: ${e.message}")
             emptyList()
         } finally {
+            if (Build.VERSION.SDK_INT >= 34) {
+                NsdApi34Helper.unregisterAll(nsdManager, registeredCallbacksApi34)
+            }
             if (started) {
                 try {
                     nsdManager.stopServiceDiscovery(discoveryListener)
@@ -648,20 +650,45 @@ class DiscoveryManager(
         fun resolve(
             nsdManager: NsdManager,
             serviceInfo: NsdServiceInfo,
+            activeCallbacks: MutableList<Any>,
             onResolved: (NsdServiceInfo) -> Unit
         ) {
-            val callback = object : NsdManager.ServiceInfoCallback {
-                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+            lateinit var callback: NsdManager.ServiceInfoCallback
+            callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    activeCallbacks.remove(this)
+                }
                 override fun onServiceUpdated(resolvedInfo: NsdServiceInfo) {
                     onResolved(resolvedInfo)
+                    activeCallbacks.remove(this)
                     try {
                         nsdManager.unregisterServiceInfoCallback(this)
                     } catch (_: Exception) {}
                 }
                 override fun onServiceLost() {}
-                override fun onServiceInfoCallbackUnregistered() {}
+                override fun onServiceInfoCallbackUnregistered() {
+                    activeCallbacks.remove(this)
+                }
             }
-            nsdManager.registerServiceInfoCallback(serviceInfo, { r -> r.run() }, callback)
+            activeCallbacks.add(callback)
+            try {
+                nsdManager.registerServiceInfoCallback(serviceInfo, { r -> r.run() }, callback)
+            } catch (_: Exception) {
+                activeCallbacks.remove(callback)
+            }
+        }
+
+        fun unregisterAll(nsdManager: NsdManager, activeCallbacks: MutableList<Any>) {
+            val snapshot = synchronized(activeCallbacks) {
+                activeCallbacks.toList().also { activeCallbacks.clear() }
+            }
+            for (cb in snapshot) {
+                try {
+                    if (cb is NsdManager.ServiceInfoCallback) {
+                        nsdManager.unregisterServiceInfoCallback(cb)
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
         fun extractIpv4Hosts(info: NsdServiceInfo): List<String> {

@@ -579,6 +579,8 @@ fun NativeEquipmentTab(
                     val phys = cpu?.optInt("physical_cores", 0) ?: 0
                     val logi = cpu?.optInt("logical_cores", 0) ?: 0
                     val load1 = cpu?.optDouble("load_1m", Double.NaN) ?: Double.NaN
+                    val load5 = cpu?.optDouble("load_5m", 0.0) ?: 0.0
+                    val load15 = cpu?.optDouble("load_15m", 0.0) ?: 0.0
                     val cores = (cpu?.optJSONArray("per_core_percent") ?: cpu?.optJSONArray("per_core")).toFloatList()
                     // Clave real en server.py es temp_sensors (fallback thermal_sensors)
                     val sensors = (cpu?.optJSONArray("temp_sensors") ?: cpu?.optJSONArray("thermal_sensors")).toObjectList()
@@ -588,10 +590,18 @@ fun NativeEquipmentTab(
                             Text(model, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
                             InfoMetricRow(I18nDictionary.t(ctx, "hardware.cpu.usage_current", "Carga total"), String.format("%.1f%%", pct))
-                            InfoMetricRow(I18nDictionary.t(ctx, "hardware.cpu.cores_summary", "Núcleos / Hilos"), "$phys / $logi")
+                            InfoMetricRow(I18nDictionary.t(ctx, "hardware.cpu.cores_summary", "Núcleos / Hilos", mapOf("model" to model, "cores" to phys)), "$phys / $logi")
                             if (freq > 0) InfoMetricRow(I18nDictionary.t(ctx, "hardware.cpu.base_freq", "Frecuencia"), String.format("%.0f MHz", freq))
                             if (!temp.isNaN()) InfoMetricRow("Temperatura", String.format("%.1f °C", temp))
-                            if (!load1.isNaN()) InfoMetricRow(I18nDictionary.t(ctx, "hardware.cpu.load_avg", "Carga media"), String.format("%.2f", load1))
+                            if (!load1.isNaN()) InfoMetricRow(
+                                I18nDictionary.t(
+                                    ctx,
+                                    "hardware.cpu.load_avg",
+                                    "Carga media",
+                                    mapOf("l1" to String.format("%.2f", load1), "l5" to String.format("%.2f", load5), "l15" to String.format("%.2f", load15))
+                                ),
+                                String.format("%.2f / %.2f", load1, load5)
+                            )
                         }
                     }
 
@@ -646,7 +656,7 @@ fun NativeEquipmentTab(
                     if (cores.isNotEmpty()) {
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(I18nDictionary.t(ctx, "hardware.cpu.threads_load", "Uso por núcleo lógico"), style = MaterialTheme.typography.titleSmall)
+                                Text(I18nDictionary.t(ctx, "hardware.cpu.threads_load", "Uso por núcleo lógico", mapOf("cores" to logi)), style = MaterialTheme.typography.titleSmall)
                                 cores.chunked(2).forEachIndexed { rowIdx, pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         pair.forEachIndexed { colIdx, cVal ->
@@ -832,8 +842,38 @@ fun NativeEquipmentTab(
                             inspectorReq = ChartInspectorRequest(
                                 title = "GPU · $gpuMode",
                                 kind = "metrics",
-                                specs = listOf(InspectorSeriesSpec("gpu", "GPU", "%", "secondary", false), InspectorSeriesSpec("gpu_temp", "°C", "°C", "temp", true)),
-                                unit = gUnit
+                                specs = buildList {
+                                    when (gpuMode) {
+                                        "vram" -> {
+                                            add(InspectorSeriesSpec("gpu_vram_pct", "VRAM %", "%", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_mem_ctrl", "Mem Ctrl", "%", "info", false))
+                                        }
+                                        "clocks" -> {
+                                            add(InspectorSeriesSpec("gpu_clk_gfx", "GFX", "MHz", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_clk_mem", "MEM", "MHz", "info", false))
+                                        }
+                                        "power" -> {
+                                            add(InspectorSeriesSpec("gpu_power", "W", "W", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_temp", "°C", "°C", "temp", true))
+                                        }
+                                        "enc" -> {
+                                            add(InspectorSeriesSpec("gpu_enc", "ENC", "%", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_dec", "DEC", "%", "info", false))
+                                        }
+                                        "pcie" -> {
+                                            add(InspectorSeriesSpec("gpu_pcie_rx", "PCIe RX", "MB/s", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_pcie_tx", "PCIe TX", "MB/s", "info", false))
+                                        }
+                                        else -> {
+                                            add(InspectorSeriesSpec("gpu", "GPU", "%", "secondary", false))
+                                            add(InspectorSeriesSpec("gpu_temp", "°C", "°C", "temp", true))
+                                        }
+                                    }
+                                },
+                                unit = gUnit,
+                                livePrimary = gp1,
+                                liveSecondary = gp2,
+                                liveRight = gRight
                             )
                         }
                     )

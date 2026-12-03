@@ -477,30 +477,30 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const syncThemesFromGitHub = useCallback(async (): Promise<ThemeSyncResult> => {
     setIsSyncingThemes(true);
     try {
-      const apiRes = await fetch('/api/themes/sync', {
-        method: 'POST',
-        cache: 'no-store',
-        headers: buildApiHeaders(),
-        credentials: 'same-origin',
-      });
-      if (apiRes.status === 403) {
-        return { ok: false, count: themes.length, source: otaSource, packVersion };
-      }
-      if (apiRes.ok) {
-        const data = (await apiRes.json()) as ThemeCatalogResponse & { sync_result?: { ok?: boolean } };
-        if (data && Array.isArray(data.themes) && data.themes.length > 0) {
-          const count = commitCatalog(data);
-          const src = data.source === 'github' ? 'github' : 'local';
-          if (data.sync_result?.ok || src === 'github') {
-            return { ok: true, count, source: src, packVersion: data.pack_version };
+      try {
+        const apiRes = await fetch('/api/themes/sync', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: buildApiHeaders(),
+          credentials: 'same-origin',
+        });
+        if (apiRes.status === 403) {
+          return { ok: false, count: themes.length, source: otaSource, packVersion };
+        }
+        if (apiRes.ok) {
+          const data = (await apiRes.json()) as ThemeCatalogResponse & { sync_result?: { ok?: boolean } };
+          if (data && Array.isArray(data.themes) && data.themes.length > 0) {
+            const count = commitCatalog(data);
+            const src = data.source === 'github' ? 'github' : 'local';
+            if (data.sync_result?.ok || src === 'github') {
+              return { ok: true, count, source: src, packVersion: data.pack_version };
+            }
           }
         }
+      } catch {
+        // fall through to direct hybrid sync from GitHub
       }
-    } catch {
-      // fall through to direct hybrid sync from GitHub
-    }
 
-    try {
       const directPack = await fetchDirectPackFromUrl(GITHUB_THEMES_PACK_URL, 'github');
       const baseThemes = directPack?.themes || themes;
       const looseThemes = await fetchDirectLooseThemesFromGitHub(baseThemes);

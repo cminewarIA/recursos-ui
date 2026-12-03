@@ -28,6 +28,7 @@ _DICT_MTIME = 0.0
 _DICT_OTA_MTIME = 0.0
 _DICT_PATH = None
 _CSV_BYTES_CACHE = None
+_OTA_CACHE_PATHS = None
 _VER_CACHE = None
 _VER_MTIME = 0.0
 _VER_PATH = None
@@ -230,6 +231,11 @@ def parse_dictionary_csv_text(csv_text):
 
 def _get_ota_cache_paths():
     """Devuelve rutas de caché OTA fuera del árbol Git con fallback a /tmp si HOME es solo lectura."""
+    global _OTA_CACHE_PATHS
+    with _CATALOG_LOCK:
+        if _OTA_CACHE_PATHS is not None:
+            return _OTA_CACHE_PATHS
+
     candidates = []
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
     if xdg:
@@ -239,6 +245,7 @@ def _get_ota_cache_paths():
         candidates.append(os.path.join(home, ".cache", "recursos-cockpit"))
     candidates.append(os.path.join(tempfile.gettempdir(), "recursos-cockpit-i18n"))
 
+    resolved = None
     for cdir in candidates:
         try:
             os.makedirs(cdir, exist_ok=True)
@@ -246,17 +253,22 @@ def _get_ota_cache_paths():
             with open(probe, "w", encoding="utf-8") as fp:
                 fp.write("1")
             os.remove(probe)
-            return (
+            resolved = (
                 os.path.join(cdir, "dictionary_remote.csv"),
                 os.path.join(cdir, "dictionary_remote.meta.json"),
             )
+            break
         except Exception:
             continue
-    fallback_dir = os.path.join(tempfile.gettempdir(), "recursos-cockpit-i18n")
-    return (
-        os.path.join(fallback_dir, "dictionary_remote.csv"),
-        os.path.join(fallback_dir, "dictionary_remote.meta.json"),
-    )
+    if resolved is None:
+        fallback_dir = os.path.join(tempfile.gettempdir(), "recursos-cockpit-i18n")
+        resolved = (
+            os.path.join(fallback_dir, "dictionary_remote.csv"),
+            os.path.join(fallback_dir, "dictionary_remote.meta.json"),
+        )
+    with _CATALOG_LOCK:
+        _OTA_CACHE_PATHS = resolved
+        return _OTA_CACHE_PATHS
 
 
 def _is_local_dictionary_dirty(dict_path):
@@ -499,34 +511,40 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
                     "supported_locales": (cat.get("meta") or {}).get("supported_locales", ["es"]),
                 }
         except urllib.error.HTTPError as he:
-            if he.code == 304 and os.path.isfile(csv_path):
-                meta_obj["last_checked_ts"] = now
-                if not meta_obj.get("synced_at"):
-                    meta_obj["synced_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-                try:
-                    tmp_meta = f"{meta_path}.tmp"
-                    with open(tmp_meta, "w", encoding="utf-8") as fm:
-                        json.dump(meta_obj, fm, ensure_ascii=False, indent=2)
-                    os.replace(tmp_meta, meta_path)
-                except Exception:
-                    pass
+            try:
+                if he.code == 304 and os.path.isfile(csv_path):
+                    meta_obj["last_checked_ts"] = now
+                    if not meta_obj.get("synced_at"):
+                        meta_obj["synced_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+                    try:
+                        tmp_meta = f"{meta_path}.tmp"
+                        with open(tmp_meta, "w", encoding="utf-8") as fm:
+                            json.dump(meta_obj, fm, ensure_ascii=False, indent=2)
+                        os.replace(tmp_meta, meta_path)
+                    except Exception:
+                        pass
+                    cat = load_dictionary(base_dir)
+                    return {
+                        "ok": True,
+                        "updated": False,
+                        "not_modified": True,
+                        "source": (cat.get("meta") or {}).get("ota_source", "github"),
+                        "synced_at": meta_obj.get("synced_at"),
+                        "supported_locales": (cat.get("meta") or {}).get("supported_locales", ["es"]),
+                    }
                 cat = load_dictionary(base_dir)
                 return {
-                    "ok": True,
+                    "ok": False,
                     "updated": False,
-                    "not_modified": True,
-                    "source": (cat.get("meta") or {}).get("ota_source", "github"),
-                    "synced_at": meta_obj.get("synced_at"),
+                    "error": f"HTTP {he.code}",
+                    "source": (cat.get("meta") or {}).get("ota_source", "local"),
                     "supported_locales": (cat.get("meta") or {}).get("supported_locales", ["es"]),
                 }
-            cat = load_dictionary(base_dir)
-            return {
-                "ok": False,
-                "updated": False,
-                "error": f"HTTP {he.code}",
-                "source": (cat.get("meta") or {}).get("ota_source", "local"),
-                "supported_locales": (cat.get("meta") or {}).get("supported_locales", ["es"]),
-            }
+            finally:
+                try:
+                    he.close()
+                except Exception:
+                    pass
         except Exception as exc:
             cat = load_dictionary(base_dir)
             return {
@@ -699,8 +717,10 @@ def get_dictionary_bytes(base_dir=None):
 def get_dictionary_csv_bytes(base_dir=None):
     """Devuelve la hoja CSV cruda original para descarga o lectura externa directa."""
     load_dictionary(base_dir)
-    if _CSV_BYTES_CACHE is not None:
-        return _CSV_BYTES_CACHE
+    with _CATALOG_LOCK:
+        cached = _CSV_BYTES_CACHE
+    if cached is not None:
+        return cached
     dict_path = get_dictionary_file_path(base_dir)
     if dict_path and os.path.isfile(dict_path):
         with open(dict_path, "rb") as f:

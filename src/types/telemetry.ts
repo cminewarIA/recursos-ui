@@ -1178,13 +1178,18 @@ export interface AiSystemFaultInsight {
 }
 
 export interface AiSimplifyFaultsResponse {
-  status: string;
-  ai_fault_insights: Record<string, AiSystemFaultInsight>;
+  ok?: boolean;
+  status?: string;
+  ai_fault_insights?: Record<string, AiSystemFaultInsight>;
+  insights?: Record<string, AiSystemFaultInsight>;
   ai_fault_history?: AiSystemFaultInsight[];
-  cached_count: number;
-  newly_analyzed_count: number;
-  total_count: number;
+  history?: AiSystemFaultInsight[];
+  all_cached?: boolean;
+  cached_count?: number;
+  newly_analyzed_count?: number;
+  total_count?: number;
   model?: string;
+  code?: string;
   error?: string;
   error_key?: string;
 }

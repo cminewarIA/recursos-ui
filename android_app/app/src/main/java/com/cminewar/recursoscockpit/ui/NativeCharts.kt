@@ -106,8 +106,7 @@ fun NativeRadialGauge(
         .then(
             if (onClick != null) {
                 Modifier
-                    .onFocusChanged { focused = it.isFocused }
-                    .focusable()
+                    .onFocusChanged { focused = it.hasFocus }
                     .clickable(onClick = onClick)
             } else {
                 Modifier

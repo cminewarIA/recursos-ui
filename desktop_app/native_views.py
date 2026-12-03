@@ -1013,6 +1013,9 @@ class VideoFaceGroupDialog(Adw.Dialog):
         self._lbl_sel_count = None
         self._btn_sel_all = None
         self._btn_sel_none = None
+        self._vf_closed = False
+        self._vf_video_tmps = set()
+        self.connect("closed", self._on_dialog_closed)
         self._btn_del_sel = None
         self._btn_sel_toggle = None
         self._syncing_checks = False
@@ -1108,6 +1111,16 @@ class VideoFaceGroupDialog(Adw.Dialog):
 
         _run_bg(_req, _done)
 
+    def _on_dialog_closed(self, _d):
+        self._vf_closed = True
+        for p in list(self._vf_video_tmps):
+            if os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        self._vf_video_tmps.clear()
+
     def _play_video(self, asset_id, filename):
         self.on_toast(i18n_t("apps.videoface.modal_loading", fallback="Cargando vídeo..."))
 
@@ -1116,9 +1129,17 @@ class VideoFaceGroupDialog(Adw.Dialog):
 
         def _done(res):
             tmp_path, code = res if isinstance(res, tuple) else ("", 0)
+            if self._vf_closed:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                return
             if not tmp_path or not os.path.isfile(tmp_path):
                 self.on_toast(f"No se pudo reproducir el vídeo (HTTP {code})")
                 return
+            self._vf_video_tmps.add(tmp_path)
             dlg = Adw.Dialog(title=str(filename or asset_id), content_width=760, content_height=480)
             tb = Adw.ToolbarView()
             tb.add_top_bar(Adw.HeaderBar())
@@ -1134,6 +1155,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
                     vid.set_file(None)
                 except Exception:
                     pass
+                self._vf_video_tmps.discard(tmp_path)
                 if os.path.exists(tmp_path):
                     try:
                         os.unlink(tmp_path)
@@ -2146,6 +2168,7 @@ class EquipmentView(Gtk.Box):
                     {"key": "disk_pct", "label": "Uso %", "unit": "%", "axis": "right", "dashed": True, "level": "info"},
                 ],
                 unit="MB/s",
+                right_unit="%",
             ),
         )
         st_box.append(_make_card_frame(self.chart_disk_io))
@@ -2170,7 +2193,7 @@ class EquipmentView(Gtk.Box):
     def select_subtab(self, tid):
         _select_subtab_safe(self._tab_btns, self.stack, tid)
 
-    def _open_inspector(self, title, kind, specs, unit="%", fixed_max=None, entity_kind=None, entity_id=None):
+    def _open_inspector(self, title, kind, specs, unit="%", fixed_max=None, entity_kind=None, entity_id=None, right_unit="°C"):
         ChartInspectorDialog(
             self.get_root(),
             self.conn,
@@ -2181,6 +2204,7 @@ class EquipmentView(Gtk.Box):
             entity_id=entity_id,
             unit=unit,
             fixed_max=fixed_max,
+            right_unit=right_unit,
         ).present()
 
     def _on_cpu_submode(self, mode):
@@ -2379,12 +2403,19 @@ class EquipmentView(Gtk.Box):
             self.top_ram_list.append(r)
 
         _clear_list_box(self.top_io_list)
-        for p in sorted(procs, key=lambda x: float(x.get("io_read_bytes") or 0) + float(x.get("io_write_bytes") or 0), reverse=True)[:8]:
-            tot_io = float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0)
+        def _proc_io_bps(p):
+            if p.get("io_total_bps") is not None:
+                return float(p.get("io_total_bps") or 0)
+            if p.get("io_read_bps") is not None or p.get("io_write_bps") is not None:
+                return float(p.get("io_read_bps") or 0) + float(p.get("io_write_bps") or 0)
+            return float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0)
+
+        for p in sorted(procs, key=_proc_io_bps, reverse=True)[:8]:
+            tot_io = _proc_io_bps(p)
             if tot_io <= 0:
                 continue
             r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
-            r.add_suffix(_make_mono_label(fmt_bytes(tot_io)))
+            r.add_suffix(_make_mono_label(fmt_speed(tot_io)))
             self.top_io_list.append(r)
 
         ram = data.get("ram") or {}
@@ -2472,6 +2503,8 @@ class NetworkView(Gtk.Box):
         self._ping_hist_loaded = False
         self._dns_only_blocked = False
         self._last_dns_traf = {}
+        self._speedtest_poll_id = None
+        self._network_active = False
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -2938,12 +2971,30 @@ class NetworkView(Gtk.Box):
         def _req():
             return self.conn.api_post("/api/net/speedtest/run", {}, timeout=8.0)
 
+    def set_page_active(self, active):
+        self._network_active = bool(active)
+        if not active and self._speedtest_poll_id is not None:
+            try:
+                GLib.source_remove(self._speedtest_poll_id)
+            except Exception:
+                pass
+            self._speedtest_poll_id = None
+
+    def _start_wan_speedtest(self):
+        def _req():
+            return self.conn.api_post("/api/net/speedtest/run", {}, timeout=6.0)
+
         def _done(res):
             if not _is_http_ok(res):
                 self.on_toast(_resp_msg(res, "Error iniciando Speedtest"))
                 return
             self.on_toast("Test de velocidad WAN en marcha...")
-            GLib.timeout_add(900, self._poll_speedtest)
+            if self._speedtest_poll_id is not None:
+                try:
+                    GLib.source_remove(self._speedtest_poll_id)
+                except Exception:
+                    pass
+            self._speedtest_poll_id = GLib.timeout_add(900, self._poll_speedtest)
 
         _run_bg(_req, _done)
 
@@ -2973,6 +3024,8 @@ class NetworkView(Gtk.Box):
         _run_bg(lambda: self.conn.run_local_speedtest(on_progress=_prog), _done)
 
     def _poll_speedtest(self):
+        self._speedtest_poll_id = None
+
         def _req():
             d, c = self.conn.api_get("/api/net/speedtest/status", timeout=5.0)
             return d if c == 200 else None
@@ -2985,7 +3038,13 @@ class NetworkView(Gtk.Box):
             self.sp_progress.set_fraction(pct if st.get("running") else (1.0 if phase == "done" else 0.0))
             self.sp_progress.set_text(f"{phase.upper()} · ↓ {float(st.get('download_mbps') or 0):.1f} Mbps · ↑ {float(st.get('upload_mbps') or 0):.1f} Mbps · Ping {float(st.get('ping_ms') or 0):.1f} ms")
             if st.get("running"):
-                GLib.timeout_add(900, self._poll_speedtest)
+                if self._network_active:
+                    if self._speedtest_poll_id is not None:
+                        try:
+                            GLib.source_remove(self._speedtest_poll_id)
+                        except Exception:
+                            pass
+                    self._speedtest_poll_id = GLib.timeout_add(900, self._poll_speedtest)
             else:
                 self.refresh_speedtest()
 
@@ -3034,7 +3093,7 @@ class NetworkView(Gtk.Box):
             for it in items:
                 eid = it.get("id")
                 jit = it.get("jitter_ms")
-                loss = it.get("packet_loss")
+                loss = it.get("packet_loss_pct") if it.get("packet_loss_pct") is not None else it.get("packet_loss")
                 extra = f" · Jitter {float(jit):.1f} ms" if jit is not None else ""
                 if loss is not None:
                     extra += f" · Pérdida {float(loss):.1f}%"
@@ -3877,9 +3936,18 @@ class ProgramsView(Gtk.Box):
             if self._proc_sort == "ram":
                 return float(p.get("mem_mb") or 0)
             if self._proc_sort == "vram":
-                return float(p.get("gpu_mem_mb") or p.get("vram_mb") or 0)
+                return float(p.get("vram_mb") if p.get("vram_mb") is not None else (p.get("gpu_mem_mb") or 0))
             if self._proc_sort == "io":
-                return (float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0)) / (1024 * 1024)
+                io_bps = (
+                    float(p.get("io_total_bps") or 0)
+                    if p.get("io_total_bps") is not None
+                    else (
+                        float(p.get("io_read_bps") or 0) + float(p.get("io_write_bps") or 0)
+                        if (p.get("io_read_bps") is not None or p.get("io_write_bps") is not None)
+                        else (float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0))
+                    )
+                )
+                return io_bps / (1024 * 1024)
             return float(p.get("cpu_norm_percent") or p.get("cpu_percent") or 0)
 
         filtered.sort(key=_val_for_sort, reverse=True)
@@ -3901,7 +3969,8 @@ class ProgramsView(Gtk.Box):
             self.proc_list.append(Adw.ActionRow(title="Sin procesos que coincidan"))
             return
         for p in filtered[:45]:
-            vram_s = f" · VRAM {p.get('gpu_mem_mb')} MB" if p.get("gpu_mem_mb") else ""
+            vram_val = p.get("vram_mb") if p.get("vram_mb") is not None else p.get("gpu_mem_mb")
+            vram_s = f" · VRAM {float(vram_val):.0f} MB" if vram_val else ""
             r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'} · Hilos {p.get('num_threads') or 1}")
             r.add_suffix(_make_mono_label(f"{float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}% CPU · {float(p.get('mem_mb') or 0):.0f} MB{vram_s}"))
             self.proc_list.append(r)
@@ -4308,15 +4377,15 @@ class ProgramsView(Gtk.Box):
         _clear_list_box(self.torrents_list)
         ts = data.get("torrent_stats") or {}
         if ts:
-            self.tor_grp.set_description(f"↓ {fmt_speed(ts.get('total_dl_speed'))} · ↑ {fmt_speed(ts.get('total_ul_speed'))} · Activos: {ts.get('active_count', 0)}")
+            dl_spd = ts.get("dl_info_speed") if ts.get("dl_info_speed") is not None else ts.get("total_dl_speed")
+            ul_spd = ts.get("up_info_speed") if ts.get("up_info_speed") is not None else ts.get("total_ul_speed")
+            self.tor_grp.set_description(f"↓ {fmt_speed(dl_spd)} · ↑ {fmt_speed(ul_spd)} · Activos: {ts.get('active_count', 0)}")
         torrents = data.get("torrents") or []
         if not torrents:
             self.torrents_list.append(Adw.ActionRow(title="Sin torrents activos"))
         else:
             for t in torrents[:25]:
                 prog = float(t.get("progress") or 0.0)
-                if prog <= 1.0 and prog > 0.0 and str(t.get("state") or "").lower() not in ("downloading", "stalleddl", "uploading"):
-                    pass
                 size_s = fmt_bytes(t.get("size")) if t.get("size") else "—"
                 ratio_s = f" · Ratio {float(t.get('ratio')):.2f}" if t.get("ratio") is not None else ""
                 r = Adw.ActionRow(title=str(t.get("name") or "Torrent"), subtitle=f"{t.get('state') or ''} · {prog:.1f}% · {size_s}{ratio_s}")
@@ -4531,7 +4600,11 @@ class SystemView(Gtk.Box):
         if self.conn.ui_locale in lang_codes:
             dd_lang.set_selected(lang_codes.index(self.conn.ui_locale))
         dd_lang.set_valign(Gtk.Align.CENTER)
-        dd_lang.connect("notify::selected", lambda d, _p: self._on_locale_pick(lang_codes[d.get_selected()]))
+        dd_lang.connect("notify::selected", lambda d, _p: (
+            self._on_locale_pick(lang_codes[d.get_selected()])
+            if 0 <= d.get_selected() < len(lang_codes)
+            else None
+        ))
         btn_sync_i18n = Gtk.Button(label="Sincronizar OTA")
         btn_sync_i18n.set_valign(Gtk.Align.CENTER)
         btn_sync_i18n.connect("clicked", lambda _b: _run_bg(sync_dictionary_ota, lambda _r: (self.on_toast("Diccionario sincronizado"), self.on_locale_changed() if callable(self.on_locale_changed) else None)))
@@ -4601,6 +4674,16 @@ class SystemView(Gtk.Box):
 
     def select_subtab(self, tid):
         _select_subtab_safe(self._tab_btns, self.stack, tid, self._on_subtab)
+
+    def set_page_active(self, active):
+        if active:
+            self.on_shown()
+        elif self._console_timer_id is not None:
+            try:
+                GLib.source_remove(self._console_timer_id)
+            except Exception:
+                pass
+            self._console_timer_id = None
 
     def on_shown(self):
         self._on_subtab(self.stack.get_visible_child_name())
@@ -5042,8 +5125,10 @@ class DexView(Gtk.Box):
         _run_bg(_req, _done)
 
     def _start_dex(self):
-        res_str = self.res_options[self.dd_res.get_selected()]
-        fps_val = int(self.fps_options[self.dd_fps.get_selected()])
+        res_idx = self.dd_res.get_selected()
+        res_str = self.res_options[res_idx] if 0 <= res_idx < len(self.res_options) else "1920x1080"
+        fps_idx = self.dd_fps.get_selected()
+        fps_val = int(self.fps_options[fps_idx]) if 0 <= fps_idx < len(self.fps_options) else 60
         idx = self.dd_dev.get_selected()
         dev_id = self._dev_choices[idx] if 0 <= idx < len(self._dev_choices) else (self._devices[0]["id"] if self._devices else None)
         fs = self.sw_fullscreen.get_active()

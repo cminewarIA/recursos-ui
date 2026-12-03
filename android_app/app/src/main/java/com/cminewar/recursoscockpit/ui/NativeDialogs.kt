@@ -112,10 +112,10 @@ internal fun NativeChartInspectorDialog(
         if (activeUrl.isBlank()) return@LaunchedEffect
         loading = true
         val windowParam = if (preset == "all") "all" else preset
-        val befQuery = beforeTs?.let { "&before=${it.toLong()}" } ?: ""
+        val befQuery = beforeTs?.let { "&before_ts=${it.toLong()}" } ?: ""
         val path = when (request.kind) {
             "entity" -> "/api/metrics/entity-history?kind=${urlEnc(request.entityKind)}&id=${urlEnc(request.entityId)}&window_sec=$windowParam&limit=240$befQuery"
-            "ping" -> "/api/net/ping-history?target=${urlEnc(request.pingTarget)}&window_sec=$windowParam&limit=240$befQuery"
+            "ping" -> "/api/net/ping-history?window_sec=$windowParam&limit=240$befQuery"
             else -> "/api/metrics/history?window_sec=$windowParam&limit=240$befQuery"
         }
         val (obj, _) = apiService.apiGetJson(activeUrl, path, timeoutMs = 9000L)
@@ -123,30 +123,44 @@ internal fun NativeChartInspectorDialog(
         if (obj != null) {
             val ser = obj.optJSONObject("series") ?: obj
             val tsArr = obj.optJSONArray("timestamps") ?: ser.optJSONArray("timestamps")
+            val epochArr = ser.optJSONArray("epoch_ts") ?: obj.optJSONArray("epoch_ts")
             val tsCount = tsArr?.length() ?: 0
             if (tsCount > 0 && tsArr != null) {
                 firstTsText = formatShortTs(tsArr.opt(0))
                 lastTsText = formatShortTs(tsArr.opt(tsCount - 1))
-                val e0 = parseIsoEpochSec(tsArr.opt(0))
-                val e1 = parseIsoEpochSec(tsArr.opt(tsCount - 1))
-                if (e0 > 0) earliestTs = e0
-                if (e1 > 0) latestTs = e1
             }
+            val winStart = obj.optDouble("window_start_ts", Double.NaN)
+            val winEnd = obj.optDouble("window_end_ts", Double.NaN)
+            val e0 = if (!winStart.isNaN() && winStart > 0) winStart
+                else if (epochArr != null && epochArr.length() > 0) epochArr.optDouble(0, 0.0)
+                else if (tsCount > 0 && tsArr != null) parseIsoEpochSec(tsArr.opt(0)) else 0.0
+            val e1 = if (!winEnd.isNaN() && winEnd > 0) winEnd
+                else if (epochArr != null && epochArr.length() > 0) epochArr.optDouble(epochArr.length() - 1, 0.0)
+                else if (tsCount > 0 && tsArr != null) parseIsoEpochSec(tsArr.opt(tsCount - 1)) else 0.0
+            if (e0 > 0) earliestTs = e0
+            if (e1 > 0) latestTs = e1
             val metaOld = obj.optDouble("oldest_ts", obj.optJSONObject("meta")?.optDouble("oldest_ts", Double.NaN) ?: Double.NaN)
             if (!metaOld.isNaN() && metaOld > 0) oldestLimitTs = metaOld
 
             val leftSpecs = request.specs.filter { !it.isRightAxis }
             val rightSpec = request.specs.firstOrNull { it.isRightAxis }
 
-            primaryVals = if (request.kind == "ping") {
-                ser.optJSONArray("latency_ms")?.toFloatList() ?: ser.optJSONArray("avg_ms").toFloatList()
+            if (request.kind == "ping") {
+                val pingTargets = ser.optJSONArray("targets").toObjectList()
+                val matched = pingTargets.firstOrNull { pt ->
+                    request.pingTarget.isNotBlank() && (
+                        pt.optString("id") == request.pingTarget ||
+                        pt.optString("ip") == request.pingTarget ||
+                        pt.optString("label") == request.pingTarget
+                    )
+                } ?: pingTargets.firstOrNull()
+                primaryVals = matched?.optJSONArray("data")?.toFloatList()
+                    ?: ser.optJSONArray("latency_ms")?.toFloatList()
+                    ?: ser.optJSONArray("avg_ms").toFloatList()
+                secondaryVals = ser.optJSONArray("jitter_ms").toFloatList()
             } else {
-                leftSpecs.getOrNull(0)?.let { ser.optJSONArray(it.key).toFloatList() } ?: emptyList()
-            }
-            secondaryVals = if (request.kind == "ping") {
-                ser.optJSONArray("jitter_ms").toFloatList()
-            } else {
-                leftSpecs.getOrNull(1)?.let { ser.optJSONArray(it.key).toFloatList() } ?: emptyList()
+                primaryVals = leftSpecs.getOrNull(0)?.let { ser.optJSONArray(it.key).toFloatList() } ?: emptyList()
+                secondaryVals = leftSpecs.getOrNull(1)?.let { ser.optJSONArray(it.key).toFloatList() } ?: emptyList()
             }
             rightVals = rightSpec?.let { ser.optJSONArray(it.key).toFloatList() } ?: emptyList()
         }
@@ -289,16 +303,13 @@ internal fun NativeChartInspectorDialog(
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(I18nDictionary.t(ctx, "charts.min_val", "Mínimo"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(String.format("%.1f %s", minV, request.unit), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(I18nDictionary.t(ctx, "charts.min_val", "Mínimo", mapOf("val" to String.format("%.1f %s", minV, request.unit).trim())), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(I18nDictionary.t(ctx, "charts.avg_val", "Media"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(String.format("%.1f %s", avgV, request.unit), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(I18nDictionary.t(ctx, "charts.avg_val", "Media", mapOf("val" to String.format("%.1f %s", avgV, request.unit).trim())), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(I18nDictionary.t(ctx, "charts.max_val", "Máximo"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(String.format("%.1f %s", maxV, request.unit), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text(I18nDictionary.t(ctx, "charts.max_val", "Máximo", mapOf("val" to String.format("%.1f", maxV), "unit" to request.unit)).trim(), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
                     }
@@ -329,10 +340,10 @@ internal fun NetworkDevicesDialog(
         if (activeUrl.isBlank()) return@LaunchedEffect
         val (obj, _) = apiService.apiGetJson(
             activeUrl,
-            "/api/devices/registry?source=${urlEnc(sourceFilter)}&q=${urlEnc(search)}&limit=120"
+            "/api/network/devices-db?source=${urlEnc(sourceFilter)}&q=${urlEnc(search)}&limit=120"
         )
         val arr = obj?.optJSONArray("devices")?.toObjectList()
-        if (!arr.isNullOrEmpty()) dbDevices = arr
+        dbDevices = arr ?: emptyList()
     }
 
     val liveDevices = rawMetrics?.optJSONArray("wifi_clients").toObjectList()
