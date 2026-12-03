@@ -13921,6 +13921,157 @@ def _create_immich_person(cfg, person_name):
         return str(data.get("id") or "").strip() or None
 
 
+def delete_videoface_clusters(cfg, group_no, cluster_ids, db_path_override=None, sync_history=True):
+    """Elimina en lote caras erróneas pendientes de un grupo manteniendo promote_groups coherente."""
+    try:
+        gno = int(group_no)
+        if gno <= 0:
+            raise ValueError()
+    except Exception:
+        return False, "Número de grupo inválido.", {}
+
+    if not isinstance(cluster_ids, (list, tuple, set)):
+        return False, "Lista de identificadores de cara inválida.", {}
+
+    clean_ids = []
+    seen_ids = set()
+    for raw_cid in cluster_ids:
+        try:
+            cid = int(raw_cid)
+        except Exception:
+            continue
+        if cid > 0 and cid not in seen_ids:
+            seen_ids.add(cid)
+            clean_ids.append(cid)
+
+    if not clean_ids:
+        return False, "No se seleccionaron caras válidas para eliminar.", {}
+    if len(clean_ids) > 500:
+        return False, "Demasiadas caras en un solo lote (máximo 500).", {}
+
+    db_path = db_path_override or (cfg or {}).get("state_db", "")
+    if not db_path or not os.path.isfile(db_path):
+        return False, "Base de datos de ImmichVideoFace no disponible.", {}
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    deleted_count = 0
+    remaining_count = 0
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("BEGIN IMMEDIATE")
+
+        existing_rows = conn.execute(
+            f"SELECT id FROM unmatched_clusters WHERE group_no = ? AND promoted_to IS NULL AND id IN ({placeholders})",
+            (gno, *clean_ids),
+        ).fetchall()
+        found_ids = [int(r["id"]) for r in existing_rows]
+        if not found_ids:
+            conn.execute("ROLLBACK")
+            return False, "No se encontraron caras pendientes coincidentes en ese grupo.", {}
+
+        del_placeholders = ",".join("?" for _ in found_ids)
+        cur_del = conn.execute(
+            f"DELETE FROM unmatched_clusters WHERE group_no = ? AND promoted_to IS NULL AND id IN ({del_placeholders})",
+            (gno, *found_ids),
+        )
+        deleted_count = int(cur_del.rowcount or len(found_ids))
+
+        rem_row = conn.execute(
+            "SELECT MIN(id) AS min_id, COUNT(*) AS cnt FROM unmatched_clusters WHERE group_no = ? AND promoted_to IS NULL",
+            (gno,),
+        ).fetchone()
+        remaining_count = int(rem_row["cnt"] or 0) if rem_row else 0
+        new_min_id = int(rem_row["min_id"]) if rem_row and rem_row["min_id"] is not None else None
+
+        if remaining_count == 0 or new_min_id is None:
+            conn.execute("DELETE FROM promote_groups WHERE group_no = ?", (gno,))
+        else:
+            pg_row = conn.execute(
+                "SELECT anchor_id FROM promote_groups WHERE group_no = ?",
+                (gno,),
+            ).fetchone()
+            if pg_row is not None:
+                cur_anchor = int(pg_row["anchor_id"] or 0)
+                anchor_alive = False
+                if cur_anchor > 0 and cur_anchor not in seen_ids:
+                    chk = conn.execute(
+                        "SELECT 1 FROM unmatched_clusters WHERE id = ? AND group_no = ? AND promoted_to IS NULL",
+                        (cur_anchor, gno),
+                    ).fetchone()
+                    anchor_alive = chk is not None
+                if not anchor_alive:
+                    clash = conn.execute(
+                        "SELECT group_no FROM promote_groups WHERE anchor_id = ? AND group_no != ?",
+                        (new_min_id, gno),
+                    ).fetchone()
+                    if clash is None:
+                        conn.execute(
+                            "UPDATE promote_groups SET anchor_id = ? WHERE group_no = ?",
+                            (new_min_id, gno),
+                        )
+
+        conn.commit()
+    except Exception as exc:
+        if conn is not None:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        return False, f"Error eliminando caras en SQLite: {exc}", {}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    group_empty = (remaining_count == 0)
+    if sync_history:
+        try:
+            init_geoip_history_db()
+            with GEOIP_HISTORY_DB_LOCK:
+                hconn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+                try:
+                    if group_empty:
+                        hconn.execute("DELETE FROM videoface_group_clusters WHERE group_no = ?", (gno,))
+                    else:
+                        hconn.execute(
+                            f"DELETE FROM videoface_group_clusters WHERE group_no = ? AND cluster_id IN ({del_placeholders})",
+                            (gno, *found_ids),
+                        )
+                    hconn.commit()
+                finally:
+                    hconn.close()
+        except Exception:
+            pass
+
+    if group_empty:
+        msg = f"Grupo #{gno} eliminado al borrar todas sus caras ({deleted_count})."
+    else:
+        msg = f"Se borraron {deleted_count} cara(s) del grupo #{gno}."
+
+    if sync_history:
+        try:
+            _sync_videoface_to_history_db(get_videoface_summary())
+            record_videoface_event(
+                "delete_clusters",
+                f"group={gno} deleted={deleted_count} remaining={remaining_count}",
+                True,
+                msg,
+            )
+        except Exception:
+            pass
+
+    return True, msg, {
+        "deleted_count": deleted_count,
+        "remaining_count": remaining_count,
+        "group_empty": group_empty,
+    }
+
+
 def execute_videoface_action(action, params):
     """Ejecuta acciones seguras (allowlist) sobre ImmichVideoFace."""
     cfg = _discover_videoface_config()
@@ -14046,6 +14197,13 @@ def execute_videoface_action(action, params):
             _sync_videoface_to_history_db(get_videoface_summary(), assigned_group=(group_no, person_name or "nuevo"))
         record_videoface_event("promote", f"group={group_no} person={person_name or 'nuevo'}", ok, msg)
         return ok, msg or ("Grupo promovido" if ok else "Error al promover grupo")
+
+    if action == "delete_clusters":
+        return delete_videoface_clusters(
+            cfg,
+            (params or {}).get("group_no"),
+            (params or {}).get("cluster_ids") or [],
+        )
 
     if action == "undo":
         try:
@@ -20883,8 +21041,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             data = body if isinstance(body, dict) else {}
-            ok, msg = execute_videoface_action(data.get("action"), data)
-            resp = json.dumps({"ok": ok, "success": ok, "message": msg, "error": "" if ok else msg}).encode('utf-8')
+            res_tuple = execute_videoface_action(data.get("action"), data)
+            if isinstance(res_tuple, tuple) and len(res_tuple) == 3:
+                ok, msg, extra = res_tuple
+            else:
+                ok, msg = res_tuple
+                extra = {}
+            out_payload = {"ok": ok, "success": ok, "message": msg, "error": "" if ok else msg}
+            if isinstance(extra, dict):
+                out_payload.update(extra)
+            resp = json.dumps(out_payload).encode('utf-8')
             self.send_response(200 if ok else 400)
             self.send_header('Content-Type', 'application/json')
             self.send_security_headers()

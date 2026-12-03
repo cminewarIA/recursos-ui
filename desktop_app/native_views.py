@@ -1004,6 +1004,18 @@ class VideoFaceGroupDialog(Adw.Dialog):
         self.on_toast = on_toast
         self._video_cards = {}
         self._highlighted_aid = None
+        self._selected_cids = set()
+        self._selection_mode = False
+        self._clusters_data = []
+        self._face_checks = {}
+        self._strip_checks = {}
+        self._video_sel_btns = {}
+        self._lbl_sel_count = None
+        self._btn_sel_all = None
+        self._btn_sel_none = None
+        self._btn_del_sel = None
+        self._btn_sel_toggle = None
+        self._syncing_checks = False
 
         tb = Adw.ToolbarView()
         hb = Adw.HeaderBar()
@@ -1142,9 +1154,135 @@ class VideoFaceGroupDialog(Adw.Dialog):
             card.add_css_class("suggested-action")
             card.grab_focus()
 
+    def _sync_selection_ui(self):
+        self._syncing_checks = True
+        try:
+            cnt = len(self._selected_cids)
+            if self._btn_sel_toggle is not None:
+                self._btn_sel_toggle.set_label(
+                    i18n_t("apps.videoface.select_mode_done", fallback="Cancelar selección")
+                    if self._selection_mode
+                    else i18n_t("apps.videoface.select_mode_btn", fallback="Seleccionar erróneas")
+                )
+            if self._lbl_sel_count is not None:
+                self._lbl_sel_count.set_text(
+                    i18n_t("apps.videoface.selected_count", params={"count": cnt}, fallback=f"{cnt} seleccionadas")
+                )
+                self._lbl_sel_count.set_visible(self._selection_mode or cnt > 0)
+            if self._btn_sel_all is not None:
+                self._btn_sel_all.set_visible(self._selection_mode or cnt > 0)
+            if self._btn_sel_none is not None:
+                self._btn_sel_none.set_visible(self._selection_mode or cnt > 0)
+                self._btn_sel_none.set_sensitive(cnt > 0)
+            if self._btn_del_sel is not None:
+                self._btn_del_sel.set_visible(self._selection_mode or cnt > 0)
+                self._btn_del_sel.set_sensitive(cnt > 0)
+                self._btn_del_sel.set_label(
+                    i18n_t("apps.videoface.delete_selected_btn", params={"count": cnt}, fallback=f"Borrar ({cnt})")
+                )
+            for cid, chk in self._face_checks.items():
+                chk.set_active(cid in self._selected_cids)
+            for cid, chk in self._strip_checks.items():
+                chk.set_active(cid in self._selected_cids)
+            for aid, (btn, vcids) in self._video_sel_btns.items():
+                all_in = bool(vcids) and all(c in self._selected_cids for c in vcids)
+                btn.set_label(
+                    i18n_t("apps.videoface.unselect_video_faces", fallback="Desmarcar vídeo")
+                    if all_in
+                    else i18n_t("apps.videoface.select_video_faces", fallback="Marcar caras del vídeo")
+                )
+        finally:
+            self._syncing_checks = False
+
+    def _toggle_cluster_cid(self, cid, force_state=None):
+        if self._syncing_checks or not cid:
+            return
+        if force_state is None:
+            if cid in self._selected_cids:
+                self._selected_cids.discard(cid)
+            else:
+                self._selected_cids.add(cid)
+                self._selection_mode = True
+        elif force_state:
+            self._selected_cids.add(cid)
+            self._selection_mode = True
+        else:
+            self._selected_cids.discard(cid)
+        self._sync_selection_ui()
+
+    def _toggle_video_cids(self, vcids):
+        if not vcids:
+            return
+        all_in = all(c in self._selected_cids for c in vcids)
+        if all_in:
+            for c in vcids:
+                self._selected_cids.discard(c)
+        else:
+            self._selection_mode = True
+            for c in vcids:
+                self._selected_cids.add(c)
+        self._sync_selection_ui()
+
+    def _confirm_delete_selected(self):
+        cids = sorted(self._selected_cids)
+        if not cids:
+            return
+        body = i18n_t(
+            "apps.videoface.delete_confirm_body",
+            params={"count": len(cids), "group": self.group_no},
+            fallback=f"Se eliminarán {len(cids)} cara(s) del grupo #{self.group_no}.",
+        )
+        if self._clusters_data and len(cids) >= len(self._clusters_data):
+            body += "\n\n" + i18n_t(
+                "apps.videoface.delete_confirm_all_warn",
+                params={"group": self.group_no},
+                fallback=f"Has seleccionado todas las caras del grupo #{self.group_no}; el grupo completo se eliminará.",
+            )
+
+        def _do_delete():
+            if self._btn_del_sel is not None:
+                self._btn_del_sel.set_sensitive(False)
+
+            def _req():
+                return self.conn.api_post(
+                    "/api/videoface/action",
+                    {"action": "delete_clusters", "group_no": self.group_no, "cluster_ids": cids},
+                    timeout=20.0,
+                )
+
+            def _done(res):
+                if _is_http_ok(res):
+                    b = _resp_body(res) or {}
+                    self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Caras eliminadas")))
+                    self._selected_cids.clear()
+                    if callable(self.on_assigned):
+                        self.on_assigned()
+                    if b.get("group_empty"):
+                        self.close()
+                    else:
+                        self._load_detail()
+                else:
+                    self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error eliminando caras")))
+                    self._sync_selection_ui()
+
+            _run_bg(_req, _done)
+
+        _confirm_action(
+            self,
+            i18n_t("apps.videoface.delete_confirm_title", fallback="¿Borrar caras erróneas?"),
+            body,
+            i18n_t("apps.videoface.delete_selected_btn", params={"count": len(cids)}, fallback=f"Borrar ({len(cids)})"),
+            _do_delete,
+            destructive=True,
+        )
+
     def _load_detail(self):
         while c := self.content_box.get_first_child():
             self.content_box.remove(c)
+        self._selected_cids = set()
+        self._face_checks = {}
+        self._strip_checks = {}
+        self._video_sel_btns = {}
         lbl = Gtk.Label(label=i18n_t("apps.videoface.modal_loading", fallback="Cargando vídeos y caras agrupadas..."))
         lbl.add_css_class("dim-label")
         self.content_box.append(lbl)
@@ -1163,6 +1301,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
             gmeta = data.get("group") or {}
             clusters = data.get("clusters") or []
             videos = data.get("videos") or []
+            self._clusters_data = clusters
             self._title_widget.set_subtitle(
                 i18n_t(
                     "apps.videoface.modal_subtitle",
@@ -1175,10 +1314,34 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 )
             )
 
+            # Barra de herramientas de selección y borrado en grupo
+            sel_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self._btn_sel_toggle = Gtk.Button(label=i18n_t("apps.videoface.select_mode_btn", fallback="Seleccionar erróneas"))
+
+            def _toggle_mode(_b):
+                self._selection_mode = not self._selection_mode
+                if not self._selection_mode:
+                    self._selected_cids.clear()
+                self._sync_selection_ui()
+
+            self._btn_sel_toggle.connect("clicked", _toggle_mode)
+            self._lbl_sel_count = _make_mono_label("0 seleccionadas")
+            self._btn_sel_all = Gtk.Button(label=i18n_t("apps.videoface.select_all", fallback="Todas"))
+            self._btn_sel_all.connect("clicked", lambda _b: (self._selected_cids.update(int(c.get("cluster_id")) for c in clusters if c.get("cluster_id")), self._sync_selection_ui()))
+            self._btn_sel_none = Gtk.Button(label=i18n_t("apps.videoface.clear_selection", fallback="Ninguna"))
+            self._btn_sel_none.connect("clicked", lambda _b: (self._selected_cids.clear(), self._sync_selection_ui()))
+            self._btn_del_sel = Gtk.Button(label=i18n_t("apps.videoface.delete_selected_btn", params={"count": 0}, fallback="Borrar (0)"))
+            self._btn_del_sel.add_css_class("destructive-action")
+            self._btn_del_sel.connect("clicked", lambda _b: self._confirm_delete_selected())
+
+            for w in (self._btn_sel_toggle, self._lbl_sel_count, self._btn_sel_all, self._btn_sel_none, self._btn_del_sel):
+                sel_bar.append(w)
+            self.content_box.append(sel_bar)
+
             # Bloque 1: Todas las caras agrupadas
             faces_grp = Adw.PreferencesGroup(
                 title=i18n_t("apps.videoface.modal_faces_title", params={"count": len(clusters)}, fallback=f"Todas las caras agrupadas ({len(clusters)})"),
-                description=i18n_t("apps.videoface.modal_faces_hint", fallback="Haz clic en una cara para resaltar su vídeo."),
+                description=i18n_t("apps.videoface.modal_faces_select_hint", fallback="Marca una o varias caras erróneas para borrarlas juntas."),
             )
             flow = Gtk.FlowBox()
             flow.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -1187,9 +1350,18 @@ class VideoFaceGroupDialog(Adw.Dialog):
             flow.set_column_spacing(8)
             flow.set_row_spacing(8)
             for cl in clusters:
-                cid = cl.get("cluster_id")
+                cid = int(cl.get("cluster_id") or 0)
                 aid = str(cl.get("asset_id") or "")
                 tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+                top_f = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                chk = Gtk.CheckButton()
+                chk.connect("toggled", lambda ch, c_id=cid: self._toggle_cluster_cid(c_id, ch.get_active()))
+                self._face_checks[cid] = chk
+                dist_txt = f" · {float(cl['best_distance']):.2f}" if cl.get("best_distance") is not None else ""
+                top_f.append(chk)
+                top_f.append(_make_mono_label(f"{cl.get('observations', 0)}×{dist_txt}"))
+                tile.append(top_f)
+
                 pic = _vf_make_async_picture(
                     self.conn,
                     f"/api/videoface/crop?cluster_id={cid}" if cl.get("has_crop") else "",
@@ -1197,14 +1369,15 @@ class VideoFaceGroupDialog(Adw.Dialog):
                     68,
                     self.tex_cache,
                 )
-                tile.append(pic)
-                dist_txt = f" · {float(cl['best_distance']):.2f}" if cl.get("best_distance") is not None else ""
-                tile.append(_make_mono_label(f"{cl.get('observations', 0)}×{dist_txt}"))
                 btn_face = Gtk.Button()
-                btn_face.set_child(tile)
+                btn_face.set_child(pic)
                 btn_face.set_tooltip_text(str(cl.get("filename") or aid))
-                btn_face.connect("clicked", lambda _b, a=aid: self._highlight_video(a))
-                flow.append(btn_face)
+                btn_face.connect(
+                    "clicked",
+                    lambda _b, a=aid, c_id=cid: self._toggle_cluster_cid(c_id) if self._selection_mode else self._highlight_video(a),
+                )
+                tile.append(btn_face)
+                flow.append(tile)
             faces_grp.add(flow)
             self.content_box.append(faces_grp)
 
@@ -1252,26 +1425,44 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 meta_col.append(lbl_sub)
 
                 vclusters = v.get("clusters") or []
+                vcids = [int(vc.get("cluster_id")) for vc in vclusters if vc.get("cluster_id")]
                 if vclusters:
-                    strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-                    for vc in vclusters[:8]:
-                        strip.append(
-                            _vf_make_async_picture(
-                                self.conn,
-                                f"/api/videoface/crop?cluster_id={vc.get('cluster_id')}" if vc.get("has_crop") else "",
-                                40,
-                                40,
-                                self.tex_cache,
-                            )
+                    strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    for vc in vclusters[:10]:
+                        vcid = int(vc.get("cluster_id") or 0)
+                        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                        vpic = _vf_make_async_picture(
+                            self.conn,
+                            f"/api/videoface/crop?cluster_id={vcid}" if vc.get("has_crop") else "",
+                            40,
+                            40,
+                            self.tex_cache,
                         )
+                        vbtn = Gtk.Button()
+                        vbtn.set_child(vpic)
+                        vbtn.connect("clicked", lambda _b, c_id=vcid: self._toggle_cluster_cid(c_id))
+                        vchk = Gtk.CheckButton()
+                        vchk.connect("toggled", lambda ch, c_id=vcid: self._toggle_cluster_cid(c_id, ch.get_active()))
+                        self._strip_checks[vcid] = vchk
+                        vbox.append(vbtn)
+                        vbox.append(vchk)
+                        strip.append(vbox)
                     meta_col.append(strip)
                 top_row.append(meta_col)
 
+                actions_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                actions_col.set_valign(Gtk.Align.CENTER)
                 btn_play = Gtk.Button(label=i18n_t("apps.videoface.video_play", fallback="Reproducir vídeo"))
-                btn_play.set_valign(Gtk.Align.CENTER)
                 btn_play.add_css_class("suggested-action")
                 btn_play.connect("clicked", lambda _b, a=aid, fn=fname: self._play_video(a, fn))
-                top_row.append(btn_play)
+                actions_col.append(btn_play)
+                if vcids:
+                    btn_mark_vid = Gtk.Button(label=i18n_t("apps.videoface.select_video_faces", fallback="Marcar caras del vídeo"))
+                    btn_mark_vid.add_css_class("destructive-action")
+                    btn_mark_vid.connect("clicked", lambda _b, ids=vcids: self._toggle_video_cids(ids))
+                    self._video_sel_btns[aid] = (btn_mark_vid, vcids)
+                    actions_col.append(btn_mark_vid)
+                top_row.append(actions_col)
 
                 card_box.append(top_row)
                 frame = _make_card_frame(card_box)
@@ -1280,6 +1471,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 videos_grp.add(frame)
 
             self.content_box.append(videos_grp)
+            self._sync_selection_ui()
 
         _run_bg(_req, _done)
 

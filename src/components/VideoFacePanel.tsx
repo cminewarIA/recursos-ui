@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -16,6 +17,7 @@ import {
   ScanFace,
   Sparkles,
   Square,
+  Trash2,
   Undo2,
   User,
   UserPlus,
@@ -327,6 +329,8 @@ const VideoFaceGroupModal: React.FC<{
   onAssignValueChange: (val: string) => void;
   onCreateNewChange: (checked: boolean) => void;
   onAssign: (forcedName?: string) => Promise<boolean>;
+  onClustersDeleted?: () => Promise<void> | void;
+  onNotify?: (msg: string, isError?: boolean) => void;
   onClose: () => void;
 }> = ({
   groupNo,
@@ -338,6 +342,8 @@ const VideoFaceGroupModal: React.FC<{
   onAssignValueChange,
   onCreateNewChange,
   onAssign,
+  onClustersDeleted,
+  onNotify,
   onClose,
 }) => {
   const { t } = useI18n();
@@ -346,47 +352,55 @@ const VideoFaceGroupModal: React.FC<{
   const [errorMsg, setErrorMsg] = useState('');
   const [highlightedAssetId, setHighlightedAssetId] = useState<string | null>(null);
   const [playingVideos, setPlayingVideos] = useState<Record<string, boolean>>({});
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedClusterIds, setSelectedClusterIds] = useState<Set<number>>(() => new Set());
+  const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const videoCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  useEffect(() => {
-    let active = true;
+  const loadDetail = useCallback(async () => {
     setLoading(true);
     setErrorMsg('');
+    try {
+      const res = await apiFetchJson<VideoFaceGroupDetailPayload>(
+        `/api/videoface/group-detail?group_no=${encodeURIComponent(String(groupNo))}`
+      );
+      if (res.ok && res.data && res.data.ok) {
+        setDetail(res.data);
+      } else {
+        setErrorMsg(res.data?.error || res.error || t('apps.videoface.modal_error'));
+      }
+    } catch {
+      setErrorMsg(t('apps.videoface.modal_error'));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupNo, t]);
+
+  useEffect(() => {
     setHighlightedAssetId(null);
     setPlayingVideos({});
-
-    void (async () => {
-      try {
-        const res = await apiFetchJson<VideoFaceGroupDetailPayload>(
-          `/api/videoface/group-detail?group_no=${encodeURIComponent(String(groupNo))}`
-        );
-        if (!active) return;
-        if (res.ok && res.data && res.data.ok) {
-          setDetail(res.data);
-        } else {
-          setErrorMsg(res.data?.error || res.error || t('apps.videoface.modal_error'));
-        }
-      } catch {
-        if (active) setErrorMsg(t('apps.videoface.modal_error'));
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
-  }, [groupNo, t]);
+    setSelectionMode(false);
+    setSelectedClusterIds(new Set());
+    setLastClickedIdx(null);
+    setConfirmDeleteOpen(false);
+    void loadDetail();
+  }, [groupNo, loadDetail]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        if (confirmDeleteOpen) {
+          setConfirmDeleteOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, confirmDeleteOpen]);
 
   const gMeta = detail?.group;
   const clusters = detail?.clusters ?? [];
@@ -403,6 +417,95 @@ const VideoFaceGroupModal: React.FC<{
     const el = videoCardRefs.current[assetId];
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const toggleClusterSelection = (
+    clusterId: number,
+    index?: number,
+    shiftKey?: boolean
+  ) => {
+    setSelectionMode(true);
+    setSelectedClusterIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && index !== undefined && lastClickedIdx !== null && clusters.length > 0) {
+        const start = Math.min(lastClickedIdx, index);
+        const end = Math.max(lastClickedIdx, index);
+        for (let i = start; i <= end; i += 1) {
+          const item = clusters[i];
+          if (item) next.add(item.cluster_id);
+        }
+      } else if (next.has(clusterId)) {
+        next.delete(clusterId);
+      } else {
+        next.add(clusterId);
+      }
+      return next;
+    });
+    if (index !== undefined) setLastClickedIdx(index);
+  };
+
+  const toggleVideoClusters = (videoClusters?: Array<{ cluster_id: number }>) => {
+    const ids = (videoClusters ?? []).map((vc) => vc.cluster_id);
+    if (ids.length === 0) return;
+    const allSelected = ids.every((id) => selectedClusterIds.has(id));
+    if (!allSelected) setSelectionMode(true);
+    setSelectedClusterIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        ids.forEach((id) => next.delete(id));
+      } else {
+        ids.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmDeleteSelected = async () => {
+    const ids = Array.from(selectedClusterIds);
+    if (ids.length === 0 || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await apiFetchJson<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        deleted_count?: number;
+        remaining_count?: number;
+        group_empty?: boolean;
+      }>('/api/videoface/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_clusters',
+          group_no: groupNo,
+          cluster_ids: ids,
+        }),
+      });
+      if (res.ok && res.data?.ok) {
+        const deletedCnt = res.data.deleted_count ?? ids.length;
+        const emptied = Boolean(res.data.group_empty);
+        onNotify?.(
+          res.data.message ||
+            t(
+              emptied ? 'apps.videoface.delete_group_emptied' : 'apps.videoface.delete_ok',
+              { count: deletedCnt, group: groupNo }
+            )
+        );
+        setSelectedClusterIds(new Set());
+        setLastClickedIdx(null);
+        setConfirmDeleteOpen(false);
+        await onClustersDeleted?.();
+        if (emptied) {
+          onClose();
+        } else {
+          await loadDetail();
+        }
+      } else {
+        onNotify?.(res.data?.error || res.error || t('apps.videoface.action_error'), true);
+      }
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -480,49 +583,154 @@ const VideoFaceGroupModal: React.FC<{
             </div>
           ) : (
             <>
-              {/* Bloque 1: Todas las caras agrupadas */}
+              {/* Bloque 1: Todas las caras agrupadas + barra de selección para borrar erróneas en grupo */}
               <div>
-                <div className="mb-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                    {t('apps.videoface.modal_faces_title', { count: clusters.length })}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {t('apps.videoface.modal_faces_hint')}
-                  </p>
-                </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(76px,1fr))] gap-2">
-                  {clusters.map((cl) => {
-                    const isSelectedVideo = highlightedAssetId === cl.asset_id;
-                    return (
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      {t('apps.videoface.modal_faces_title', { count: clusters.length })}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {selectionMode
+                        ? t('apps.videoface.modal_faces_select_hint')
+                        : t('apps.videoface.modal_faces_hint')}
+                    </p>
+                  </div>
+                  {clusters.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
-                        key={cl.cluster_id}
                         type="button"
-                        onClick={() => jumpToVideo(cl.asset_id)}
-                        title={cl.filename || cl.asset_id}
-                        className={`cockpit-subtile group flex flex-col items-center overflow-hidden rounded-xl p-1 text-center transition-all cursor-pointer ${
-                          isSelectedVideo
-                            ? 'ring-2 ring-[#1e6b38] dark:ring-[#c6f19d]'
-                            : 'hover:ring-1 hover:ring-slate-400 dark:hover:ring-slate-500'
+                        onClick={() => {
+                          setSelectionMode((prev) => {
+                            if (prev) {
+                              setSelectedClusterIds(new Set());
+                              setLastClickedIdx(null);
+                            }
+                            return !prev;
+                          });
+                        }}
+                        className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition ${
+                          selectionMode
+                            ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
+                            : 'cockpit-subtile text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800'
                         }`}
                       >
-                        <AuthThumb
-                          url={`/api/videoface/crop?cluster_id=${cl.cluster_id}`}
-                          enabled={Boolean(cl.has_crop)}
-                          alt={cl.filename || `#${cl.cluster_id}`}
-                          className="h-16 w-full rounded-lg object-cover"
-                          fallback={
-                            <div className="flex h-16 w-full items-center justify-center rounded-lg bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                              <ScanFace className="h-5 w-5" />
-                            </div>
-                          }
-                        />
-                        <div className="mt-1 flex w-full items-center justify-between px-0.5 font-mono text-[10px] tabular-nums text-slate-600 dark:text-slate-300">
-                          <span>{cl.observations}×</span>
-                          {cl.best_distance !== null && cl.best_distance !== undefined && (
-                            <span className="text-slate-400">{cl.best_distance.toFixed(2)}</span>
-                          )}
-                        </div>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>
+                          {selectionMode
+                            ? t('apps.videoface.select_mode_done')
+                            : t('apps.videoface.select_mode_btn')}
+                        </span>
                       </button>
+
+                      {(selectionMode || selectedClusterIds.size > 0) && (
+                        <>
+                          <span className="rounded-md bg-rose-500/12 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-rose-700 dark:text-rose-300">
+                            {t('apps.videoface.selected_count', { count: selectedClusterIds.size })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectionMode(true);
+                              setSelectedClusterIds(new Set(clusters.map((c) => c.cluster_id)));
+                            }}
+                            className="cockpit-subtile inline-flex min-h-[30px] items-center rounded-lg px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            {t('apps.videoface.select_all')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedClusterIds(new Set());
+                              setLastClickedIdx(null);
+                            }}
+                            disabled={selectedClusterIds.size === 0}
+                            className="cockpit-subtile inline-flex min-h-[30px] items-center rounded-lg px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-200/70 disabled:opacity-45 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            {t('apps.videoface.clear_selection')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedClusterIds.size === 0 || deleting || busy}
+                            onClick={() => setConfirmDeleteOpen(true)}
+                            className="cockpit-btn-off inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>
+                              {t('apps.videoface.delete_selected_btn', {
+                                count: selectedClusterIds.size,
+                              })}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(78px,1fr))] gap-2">
+                  {clusters.map((cl, idx) => {
+                    const isSelectedVideo = highlightedAssetId === cl.asset_id;
+                    const isChecked = selectedClusterIds.has(cl.cluster_id);
+                    return (
+                      <div
+                        key={cl.cluster_id}
+                        className={`cockpit-subtile group relative flex flex-col items-center overflow-hidden rounded-xl p-1 text-center transition-all ${
+                          isChecked
+                            ? 'ring-2 ring-rose-500 bg-rose-500/10 dark:ring-rose-400 dark:bg-rose-500/15'
+                            : isSelectedVideo
+                              ? 'ring-2 ring-[#1e6b38] dark:ring-[#c6f19d]'
+                              : 'hover:ring-1 hover:ring-slate-400 dark:hover:ring-slate-500'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleClusterSelection(cl.cluster_id, idx, e.shiftKey);
+                          }}
+                          aria-label={t('apps.videoface.select_mode_btn')}
+                          aria-pressed={isChecked}
+                          className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-md border transition ${
+                            isChecked
+                              ? 'border-rose-600 bg-rose-600 text-white shadow'
+                              : selectionMode
+                                ? 'border-white/90 bg-black/55 text-transparent hover:border-rose-400'
+                                : 'border-white/80 bg-black/50 text-transparent opacity-0 group-hover:opacity-100 focus:opacity-100'
+                          }`}
+                        >
+                          <Check className="h-3 w-3 stroke-[3]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (selectionMode || e.ctrlKey || e.metaKey || e.shiftKey) {
+                              toggleClusterSelection(cl.cluster_id, idx, e.shiftKey);
+                            } else {
+                              jumpToVideo(cl.asset_id);
+                            }
+                          }}
+                          title={cl.filename || cl.asset_id}
+                          className="flex w-full flex-col items-center cursor-pointer"
+                        >
+                          <AuthThumb
+                            url={`/api/videoface/crop?cluster_id=${cl.cluster_id}`}
+                            enabled={Boolean(cl.has_crop)}
+                            alt={cl.filename || `#${cl.cluster_id}`}
+                            className="h-16 w-full rounded-lg object-cover"
+                            fallback={
+                              <div className="flex h-16 w-full items-center justify-center rounded-lg bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                <ScanFace className="h-5 w-5" />
+                              </div>
+                            }
+                          />
+                          <div className="mt-1 flex w-full items-center justify-between px-0.5 font-mono text-[10px] tabular-nums text-slate-600 dark:text-slate-300">
+                            <span>{cl.observations}×</span>
+                            {cl.best_distance !== null && cl.best_distance !== undefined && (
+                              <span className="text-slate-400">{cl.best_distance.toFixed(2)}</span>
+                            )}
+                          </div>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -539,6 +747,9 @@ const VideoFaceGroupModal: React.FC<{
                     const isPlaying = Boolean(playingVideos[v.asset_id]);
                     const durLabel = formatVideoDuration(v.duration_ms);
                     const dateLabel = formatTakenAt(v.taken_at);
+                    const allVideoFacesSelected =
+                      v.clusters.length > 0 &&
+                      v.clusters.every((vc) => selectedClusterIds.has(vc.cluster_id));
                     return (
                       <div
                         key={v.asset_id}
@@ -546,9 +757,11 @@ const VideoFaceGroupModal: React.FC<{
                           videoCardRefs.current[v.asset_id] = el;
                         }}
                         className={`cockpit-subtile flex flex-col gap-2.5 rounded-2xl p-3 transition-all ${
-                          isHighlighted
-                            ? 'ring-2 ring-[#1e6b38] bg-[#1e6b38]/5 dark:ring-[#c6f19d] dark:bg-[#c6f19d]/5'
-                            : ''
+                          allVideoFacesSelected
+                            ? 'ring-2 ring-rose-500 bg-rose-500/5 dark:ring-rose-400'
+                            : isHighlighted
+                              ? 'ring-2 ring-[#1e6b38] bg-[#1e6b38]/5 dark:ring-[#c6f19d] dark:bg-[#c6f19d]/5'
+                              : ''
                         }`}
                       >
                         {/* Portada o reproductor de vídeo */}
@@ -644,30 +857,65 @@ const VideoFaceGroupModal: React.FC<{
                           </div>
                         </div>
 
-                        {/* Tira de recortes faciales detectados dentro de este vídeo */}
+                        {/* Tira de recortes faciales detectados dentro de este vídeo + acción marcar vídeo */}
                         {v.clusters.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 border-t border-slate-200/60 pt-2 dark:border-slate-800">
-                            {v.clusters.map((vc) => (
-                              <div
-                                key={vc.cluster_id}
-                                className="flex flex-col items-center rounded-lg border border-slate-200/70 bg-white/60 p-0.5 dark:border-slate-700/70 dark:bg-slate-900/50"
-                              >
-                                <AuthThumb
-                                  url={`/api/videoface/crop?cluster_id=${vc.cluster_id}`}
-                                  enabled={Boolean(vc.has_crop)}
-                                  alt={`#${vc.cluster_id}`}
-                                  className="h-11 w-11 rounded-md object-cover"
-                                  fallback={
-                                    <div className="flex h-11 w-11 items-center justify-center rounded-md bg-slate-200 text-slate-500 dark:bg-slate-800">
-                                      <ScanFace className="h-4 w-4" />
-                                    </div>
-                                  }
-                                />
-                                <span className="mt-0.5 font-mono text-[9px] tabular-nums text-slate-500 dark:text-slate-400">
-                                  {vc.observations}×
-                                </span>
+                          <div className="space-y-2 border-t border-slate-200/60 pt-2 dark:border-slate-800">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                {v.clusters.map((vc) => {
+                                  const vcChecked = selectedClusterIds.has(vc.cluster_id);
+                                  return (
+                                    <button
+                                      key={vc.cluster_id}
+                                      type="button"
+                                      onClick={(e) => toggleClusterSelection(vc.cluster_id, undefined, e.shiftKey)}
+                                      title={t('apps.videoface.modal_faces_select_hint')}
+                                      className={`relative flex flex-col items-center rounded-lg border p-0.5 transition cursor-pointer ${
+                                        vcChecked
+                                          ? 'border-rose-500 ring-2 ring-rose-500 bg-rose-500/15'
+                                          : 'border-slate-200/70 bg-white/60 hover:border-rose-400 dark:border-slate-700/70 dark:bg-slate-900/50'
+                                      }`}
+                                    >
+                                      {vcChecked && (
+                                        <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-white shadow">
+                                          <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                        </span>
+                                      )}
+                                      <AuthThumb
+                                        url={`/api/videoface/crop?cluster_id=${vc.cluster_id}`}
+                                        enabled={Boolean(vc.has_crop)}
+                                        alt={`#${vc.cluster_id}`}
+                                        className="h-11 w-11 rounded-md object-cover"
+                                        fallback={
+                                          <div className="flex h-11 w-11 items-center justify-center rounded-md bg-slate-200 text-slate-500 dark:bg-slate-800">
+                                            <ScanFace className="h-4 w-4" />
+                                          </div>
+                                        }
+                                      />
+                                      <span className="mt-0.5 font-mono text-[9px] tabular-nums text-slate-500 dark:text-slate-400">
+                                        {vc.observations}×
+                                      </span>
+                                    </button>
+                                  );
+                                })}
                               </div>
-                            ))}
+                              <button
+                                type="button"
+                                onClick={() => toggleVideoClusters(v.clusters)}
+                                className={`inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold transition ${
+                                  allVideoFacesSelected
+                                    ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                    : 'border border-rose-500/35 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300'
+                                }`}
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>
+                                  {allVideoFacesSelected
+                                    ? t('apps.videoface.unselect_video_faces')
+                                    : t('apps.videoface.select_video_faces')}
+                                </span>
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -705,7 +953,7 @@ const VideoFaceGroupModal: React.FC<{
             </label>
             <button
               type="button"
-              disabled={busy || (!assignValue.trim() && !createNew)}
+              disabled={busy || deleting || (!assignValue.trim() && !createNew)}
               onClick={() => {
                 void triggerAssign();
               }}
@@ -717,6 +965,63 @@ const VideoFaceGroupModal: React.FC<{
           </div>
         </div>
       </div>
+
+      {confirmDeleteOpen && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4"
+        >
+          <div className="cockpit-bento w-full max-w-md space-y-3 border border-rose-500/40 bg-white p-5 shadow-2xl dark:bg-[#111f13]">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <Trash2 className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {t('apps.videoface.delete_confirm_title')}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {t('apps.videoface.delete_confirm_body', {
+                    count: selectedClusterIds.size,
+                    group: groupNo,
+                  })}
+                </p>
+                {clusters.length > 0 && selectedClusterIds.size >= clusters.length && (
+                  <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                    {t('apps.videoface.delete_confirm_all_warn', { group: groupNo })}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="cockpit-subtile inline-flex min-h-[34px] items-center rounded-xl px-3 text-xs font-medium text-slate-700 dark:text-slate-200"
+              >
+                {t('status.power_confirm_cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDeleteSelected()}
+                className="cockpit-btn-off inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-50"
+              >
+                {deleting ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {t('apps.videoface.delete_selected_btn', { count: selectedClusterIds.size })}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1196,6 +1501,8 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
               create_new: cNew,
             });
           }}
+          onClustersDeleted={loadFullStatus}
+          onNotify={onNotify}
           onClose={() => setInspectGroupNo(null)}
         />
       )}

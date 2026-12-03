@@ -419,6 +419,8 @@ internal fun VideoFaceGroupInspectorDialog(
     onAssignValueChange: (String) -> Unit,
     onCreateNewChange: (Boolean) -> Unit,
     onAssign: suspend (String?) -> Boolean,
+    onClustersDeleted: suspend () -> Unit = {},
+    onToast: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -428,9 +430,13 @@ internal fun VideoFaceGroupInspectorDialog(
     var detailObj by remember(groupNo) { mutableStateOf<JSONObject?>(null) }
     var highlightedAid by remember(groupNo) { mutableStateOf<String?>(null) }
     var playingVideos by remember(groupNo) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var selectionMode by remember(groupNo) { mutableStateOf(false) }
+    var selectedCids by remember(groupNo) { mutableStateOf<Set<Int>>(emptySet()) }
+    var showDeleteConfirm by remember(groupNo) { mutableStateOf(false) }
+    var deleting by remember(groupNo) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(groupNo, activeUrl) {
+    suspend fun reloadGroupDetail() {
         loading = true
         errorMsg = ""
         val (res, code) = apiService.apiGetJson(activeUrl, "/api/videoface/group-detail?group_no=$groupNo", timeoutMs = 12000L)
@@ -441,6 +447,10 @@ internal fun VideoFaceGroupInspectorDialog(
                 ?: I18nDictionary.t(ctx, "apps.videoface.modal_error", "No se pudo cargar el detalle del grupo.")
         }
         loading = false
+    }
+
+    LaunchedEffect(groupNo, activeUrl) {
+        reloadGroupDetail()
     }
 
     val gMeta = detailObj?.optJSONObject("group") ?: initialGroup
@@ -469,6 +479,65 @@ internal fun VideoFaceGroupInspectorDialog(
     val videosCnt = gMeta?.optInt("videos_count", videosList.size) ?: videosList.size
     val clustersCnt = gMeta?.optInt("clusters_count", clustersList.size) ?: clustersList.size
     val obsCnt = gMeta?.optInt("observations", 0) ?: 0
+
+    fun toggleCid(cid: Int) {
+        if (cid <= 0) return
+        selectedCids = if (cid in selectedCids) {
+            selectedCids - cid
+        } else {
+            selectionMode = true
+            selectedCids + cid
+        }
+    }
+
+    if (showDeleteConfirm && selectedCids.isNotEmpty()) {
+        val cnt = selectedCids.size
+        val baseBody = I18nDictionary.t(
+            ctx,
+            "apps.videoface.delete_confirm_body",
+            "Se eliminarán {count} cara(s) del grupo #{group}. No se asignarán al promocionar este grupo.",
+            mapOf("count" to cnt, "group" to groupNo)
+        )
+        val fullBody = if (clustersList.isNotEmpty() && cnt >= clustersList.size) {
+            baseBody + "\n\n" + I18nDictionary.t(
+                ctx,
+                "apps.videoface.delete_confirm_all_warn",
+                "Has seleccionado todas las caras del grupo #{group}; el grupo completo se eliminará.",
+                mapOf("group" to groupNo)
+            )
+        } else {
+            baseBody
+        }
+        DestructiveConfirmDialog(
+            title = I18nDictionary.t(ctx, "apps.videoface.delete_confirm_title", "¿Borrar caras erróneas?"),
+            message = fullBody,
+            confirmLabel = I18nDictionary.t(ctx, "apps.videoface.delete_selected_btn", "Borrar ({count})", mapOf("count" to cnt)),
+            onConfirm = {
+                val targetIds = selectedCids.toList().sorted()
+                scope.launch {
+                    deleting = true
+                    val (r, code) = apiService.apiPostJson(
+                        activeUrl,
+                        "/api/videoface/action",
+                        mapOf("action" to "delete_clusters", "group_no" to groupNo, "cluster_ids" to targetIds),
+                        timeoutMs = 20000L
+                    )
+                    deleting = false
+                    onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
+                    if (code in 200..299 && r?.optBoolean("ok", false) == true) {
+                        selectedCids = emptySet()
+                        onClustersDeleted()
+                        if (r.optBoolean("group_empty", false)) {
+                            onDismiss()
+                        } else {
+                            reloadGroupDetail()
+                        }
+                    }
+                }
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -552,17 +621,72 @@ internal fun VideoFaceGroupInspectorDialog(
                     } else if (errorMsg.isNotBlank()) {
                         Text(text = errorMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     } else {
-                        // Bloque 1: Todas las caras agrupadas
+                        // Bloque 1: Todas las caras agrupadas + barra de selección múltiple para borrar erróneas
                         Text(
                             text = I18nDictionary.t(ctx, "apps.videoface.modal_faces_title", "Todas las caras agrupadas ({count})").replace("{count}", "${clustersList.size}"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = I18nDictionary.t(ctx, "apps.videoface.modal_faces_hint", "Haz clic en una cara para resaltar su vídeo."),
+                            text = if (selectionMode) {
+                                I18nDictionary.t(ctx, "apps.videoface.modal_faces_select_hint", "Marca una o varias caras erróneas para borrarlas juntas.")
+                            } else {
+                                I18nDictionary.t(ctx, "apps.videoface.modal_faces_hint", "Haz clic en una cara para resaltar su vídeo.")
+                            },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (clustersList.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = selectionMode,
+                                    onClick = {
+                                        if (selectionMode) selectedCids = emptySet()
+                                        selectionMode = !selectionMode
+                                    },
+                                    label = {
+                                        Text(
+                                            if (selectionMode) I18nDictionary.t(ctx, "apps.videoface.select_mode_done", "Cancelar selección")
+                                            else I18nDictionary.t(ctx, "apps.videoface.select_mode_btn", "Seleccionar erróneas"),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                )
+                                if (selectionMode || selectedCids.isNotEmpty()) {
+                                    TextButton(onClick = {
+                                        selectionMode = true
+                                        selectedCids = clustersList.mapNotNull { it.optInt("cluster_id", 0).takeIf { c -> c > 0 } }.toSet()
+                                    }) {
+                                        Text(I18nDictionary.t(ctx, "apps.videoface.select_all", "Todas"), fontSize = 11.sp)
+                                    }
+                                    TextButton(
+                                        enabled = selectedCids.isNotEmpty(),
+                                        onClick = { selectedCids = emptySet() }
+                                    ) {
+                                        Text(I18nDictionary.t(ctx, "apps.videoface.clear_selection", "Ninguna"), fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        enabled = selectedCids.isNotEmpty() && !deleting && !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                        onClick = { showDeleteConfirm = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            I18nDictionary.t(ctx, "apps.videoface.delete_selected_btn", "Borrar ({count})", mapOf("count" to selectedCids.size)),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -576,36 +700,58 @@ internal fun VideoFaceGroupInspectorDialog(
                                 val hasC = cl.optBoolean("has_crop", false)
                                 val distTxt = if (!cl.isNull("best_distance")) String.format(" %.2f", cl.optDouble("best_distance")) else ""
                                 val selected = highlightedAid == aid
+                                val isChecked = cid in selectedCids
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) Color(0xFF1E6B38) else MaterialTheme.colorScheme.outlineVariant
+                                        width = if (isChecked || selected) 2.dp else 1.dp,
+                                        color = when {
+                                            isChecked -> MaterialTheme.colorScheme.error
+                                            selected -> Color(0xFF1E6B38)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
                                     ),
                                     modifier = Modifier
                                         .width(74.dp)
-                                        .clickable { highlightedAid = aid }
+                                        .clickable {
+                                            if (selectionMode) toggleCid(cid) else highlightedAid = aid
+                                        }
                                 ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(4.dp)
-                                    ) {
-                                        VideoFaceAuthImage(
-                                            apiService = apiService,
-                                            activeUrl = activeUrl,
-                                            path = "/api/videoface/crop?cluster_id=$cid",
-                                            enabled = hasC && cid > 0,
-                                            contentDescription = "#$cid",
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.padding(4.dp)
+                                        ) {
+                                            VideoFaceAuthImage(
+                                                apiService = apiService,
+                                                activeUrl = activeUrl,
+                                                path = "/api/videoface/crop?cluster_id=$cid",
+                                                enabled = hasC && cid > 0,
+                                                contentDescription = "#$cid",
+                                                modifier = Modifier
+                                                    .size(62.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                            Text(
+                                                text = "${clObs}×$distTxt",
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { toggleCid(cid) },
                                             modifier = Modifier
-                                                .size(62.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
-                                        Text(
-                                            text = "${clObs}×$distTxt",
-                                            fontSize = 10.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1
-                                        )
+                                                .align(Alignment.TopEnd)
+                                                .size(22.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isChecked) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                                contentDescription = I18nDictionary.t(ctx, "apps.videoface.select_mode_btn", "Seleccionar"),
+                                                tint = if (isChecked) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -730,6 +876,13 @@ internal fun VideoFaceGroupInspectorDialog(
                                         color = Color(0xFF1E6B38)
                                     )
                                     if (vClusters != null && vClusters.length() > 0) {
+                                        val vidCids = buildList {
+                                            for (ci in 0 until vClusters.length()) {
+                                                val c = vClusters.optJSONObject(ci)?.optInt("cluster_id", 0) ?: 0
+                                                if (c > 0) add(c)
+                                            }
+                                        }
+                                        val allVidChecked = vidCids.isNotEmpty() && vidCids.all { it in selectedCids }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -740,7 +893,19 @@ internal fun VideoFaceGroupInspectorDialog(
                                                 val vc = vClusters.optJSONObject(ci) ?: continue
                                                 val vcid = vc.optInt("cluster_id", 0)
                                                 val vcObs = vc.optInt("observations", 0)
-                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                val vcChecked = vcid in selectedCids
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .border(
+                                                            width = if (vcChecked) 2.dp else 0.dp,
+                                                            color = if (vcChecked) MaterialTheme.colorScheme.error else Color.Transparent,
+                                                            shape = RoundedCornerShape(8.dp)
+                                                        )
+                                                        .clickable { toggleCid(vcid) }
+                                                        .padding(2.dp)
+                                                ) {
                                                     VideoFaceAuthImage(
                                                         apiService = apiService,
                                                         activeUrl = activeUrl,
@@ -753,6 +918,27 @@ internal fun VideoFaceGroupInspectorDialog(
                                                     )
                                                     Text("${vcObs}×", fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                                 }
+                                            }
+                                        }
+                                        if (vidCids.isNotEmpty()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    selectedCids = if (allVidChecked) {
+                                                        selectedCids - vidCids.toSet()
+                                                    } else {
+                                                        selectionMode = true
+                                                        selectedCids + vidCids
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    if (allVidChecked) I18nDictionary.t(ctx, "apps.videoface.unselect_video_faces", "Desmarcar vídeo")
+                                                    else I18nDictionary.t(ctx, "apps.videoface.select_video_faces", "Marcar caras del vídeo"),
+                                                    fontSize = 11.sp
+                                                )
                                             }
                                         }
                                     }
@@ -932,6 +1118,8 @@ internal fun NativeVideoFaceSection(
                 if (targetName.isEmpty() && !cNew) false
                 else runVfAction(mapOf("action" to "promote", "group_no" to gno, "person_name" to targetName, "create_new" to cNew))
             },
+            onClustersDeleted = { reloadStatus() },
+            onToast = onToast,
             onDismiss = { inspectGroupNo = null }
         )
     }
