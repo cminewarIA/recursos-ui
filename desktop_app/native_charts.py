@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """
 Recursos Cockpit — Gráficas Vectoriales y Mapa GeoIP 100 % Nativos (GTK 4 + Cairo)
-- RadialGaugeWidget: Arco segmentado con cifra tabular central y estado semántico.
-- AreaChartWidget: Serie temporal suavizada con media discontinua, pico y resumen.
-- HorizontalBarListWidget: Ranking proporcional con cifras tabulares a la derecha.
-- NativeGeoMapWidget: Mapa vectorial mundial interactivo (zoom, arrastre y selección de pines) sin WebView.
+- RadialGaugeWidget: Arco segmentado con cifra tabular central y soporte clic.
+- AreaChartWidget: Serie temporal dual-axis o multi-serie con ejes X/Y, media, pico, hover y ampliación.
+- StackedAreaChartWidget: Gráfica de áreas apiladas 24h (Top 6 procesos + Otros) con tooltip.
+- HorizontalBarListWidget: Ranking proporcional con truncado adaptativo al ancho real y max_value.
+- NativeGeoMapWidget: Mapa vectorial mundial con Ctrl+rueda zoom, pan acotado y clustering dinámico.
 """
 
 import math
@@ -16,56 +17,65 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gtk
 
+from native_core import i18n_t
+
 # Contornos vectoriales simplificados de continentes (lat, lon) para renderizado offline ultrarrápido
 _WORLD_POLYGONS = [
-    # América del Norte
     [
         (70, -165), (72, -130), (62, -92), (55, -58), (44, -64), (30, -81),
         (25, -80), (29, -95), (18, -96), (14, -84), (9, -78), (15, -92),
         (23, -106), (32, -117), (49, -125), (60, -148), (65, -166),
     ],
-    # Groenlandia
     [(82, -35), (75, -18), (60, -44), (66, -54), (78, -68)],
-    # América del Sur
     [
         (11, -74), (10, -61), (1, -50), (-6, -35), (-23, -43), (-35, -54),
         (-54, -68), (-53, -74), (-38, -73), (-18, -71), (-5, -81), (5, -78),
     ],
-    # Europa
     [
         (36, -9), (43, -9), (48, -4), (51, 2), (54, 8), (58, 5), (70, 20),
         (70, 31), (60, 30), (55, 21), (46, 30), (41, 29), (37, 23), (40, 18),
         (45, 13), (43, 5), (36, -5),
     ],
-    # Reino Unido / Irlanda
     [(50, -5), (58, -5), (58, -1), (51, 1)],
-    # África
     [
         (35, -6), (37, 10), (31, 32), (12, 44), (11, 51), (-2, 41), (-15, 40),
         (-26, 33), (-34, 20), (-34, 18), (-18, 12), (-5, 12), (4, 9), (5, -8),
         (15, -17), (28, -13),
     ],
-    # Madagascar
     [(-12, 49), (-16, 50), (-25, 47), (-25, 44), (-16, 44)],
-    # Asia
     [
         (70, 31), (73, 75), (75, 110), (68, 175), (60, 165), (52, 141),
         (40, 129), (35, 129), (31, 122), (22, 114), (10, 106), (1, 104),
         (16, 97), (22, 88), (8, 77), (23, 68), (25, 56), (13, 45),
         (29, 34), (36, 36), (41, 29), (47, 39), (55, 42),
     ],
-    # Japón
     [(31, 130), (35, 140), (43, 145), (41, 140), (34, 131)],
-    # Indonesia / Filipinas (simplificado)
     [(5, 95), (-6, 106), (-8, 115), (-5, 120), (1, 109)],
     [(18, 120), (14, 123), (7, 126), (9, 122)],
-    # Australia
     [
         (-12, 130), (-11, 142), (-25, 153), (-38, 149), (-38, 140),
         (-34, 115), (-21, 114),
     ],
-    # Nueva Zelanda
     [(-35, 173), (-41, 175), (-46, 167), (-41, 171)],
+]
+
+_STACK_PALETTE_LIGHT = [
+    (0.12, 0.42, 0.22),
+    (0.05, 0.45, 0.56),
+    (0.31, 0.27, 0.90),
+    (0.85, 0.47, 0.02),
+    (0.86, 0.15, 0.15),
+    (0.49, 0.23, 0.93),
+    (0.39, 0.45, 0.55),
+]
+_STACK_PALETTE_DARK = [
+    (0.78, 0.95, 0.62),
+    (0.37, 0.92, 0.83),
+    (0.65, 0.71, 0.99),
+    (0.98, 0.75, 0.14),
+    (0.98, 0.44, 0.52),
+    (0.75, 0.52, 0.99),
+    (0.58, 0.64, 0.72),
 ]
 
 
@@ -77,16 +87,16 @@ def _is_dark_mode():
 
 
 def _semantic_rgb(level="nominal", dark=False):
-    """Colores semánticos de telemetría compatibles con GNOME claro/oscuro."""
     if level == "critical":
         return (0.98, 0.44, 0.48) if dark else (0.78, 0.14, 0.18)
     if level == "warning":
         return (0.98, 0.75, 0.24) if dark else (0.76, 0.47, 0.04)
+    if level == "thermal":
+        return (0.98, 0.57, 0.24) if dark else (0.92, 0.35, 0.05)
     if level == "info":
         return (0.45, 0.72, 0.99) if dark else (0.14, 0.44, 0.80)
     if level == "secondary":
         return (0.68, 0.56, 0.98) if dark else (0.44, 0.28, 0.78)
-    # nominal
     return (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26)
 
 
@@ -102,10 +112,38 @@ def _level_for_pct(pct):
     return "nominal"
 
 
-class RadialGaugeWidget(Gtk.DrawingArea):
-    """Anillo radial segmentado nativo en Cairo con cifra central y etiqueta de estado."""
+def _fmt_metric_val(v, unit="%"):
+    if v is None:
+        return "—"
+    if unit == "%":
+        return f"{v:.1f}%"
+    if unit == "°C":
+        return f"{v:.1f} °C"
+    if unit == "B/s":
+        if v >= 1024 * 1024 * 1024:
+            return f"{v / (1024 * 1024 * 1024):.2f} GB/s"
+        if v >= 1024 * 1024:
+            return f"{v / (1024 * 1024):.2f} MB/s"
+        if v >= 1024:
+            return f"{v / 1024:.1f} KB/s"
+        return f"{v:.0f} B/s"
+    if unit == "MB/s":
+        return f"{v:.2f} MB/s"
+    if unit == "Mbps":
+        return f"{v:.1f} Mbps"
+    if unit == "ms":
+        return f"{v:.1f} ms"
+    if unit in ("MHz", "RPM"):
+        return f"{v:.0f} {unit}"
+    if unit:
+        return f"{v:.1f} {unit}"
+    return f"{v:.1f}"
 
-    def __init__(self, title="", size=144):
+
+class RadialGaugeWidget(Gtk.DrawingArea):
+    """Anillo radial segmentado nativo en Cairo con cifra central y soporte de clic."""
+
+    def __init__(self, title="", size=144, on_click=None):
         super().__init__()
         self._title = title
         self._percent = 0.0
@@ -113,9 +151,19 @@ class RadialGaugeWidget(Gtk.DrawingArea):
         self._subtitle = ""
         self._status_text = ""
         self._level = "nominal"
+        self._on_click = on_click
         self.set_content_width(size)
         self.set_content_height(size + 26)
         self.set_draw_func(self._on_draw)
+        if callable(on_click):
+            self.set_cursor_from_name("pointer")
+            click = Gtk.GestureClick.new()
+            click.connect("pressed", lambda *_: self._on_click())
+            self.add_controller(click)
+
+    def set_title(self, title):
+        self._title = str(title or "")
+        self.queue_draw()
 
     def update_value(self, percent, value_text=None, subtitle="", status_text="", level=None):
         try:
@@ -140,17 +188,12 @@ class RadialGaugeWidget(Gtk.DrawingArea):
         sweep_total = math.radians(270.0)
         end_ang = start_ang + sweep_total
 
-        # Pista de fondo
-        if dark:
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12)
-        else:
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.10)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.10)
         cr.set_line_width(line_w)
-        cr.set_line_cap(1)  # CAIRO_LINE_CAP_ROUND
+        cr.set_line_cap(1)
         cr.arc(cx, cy, radius, start_ang, end_ang)
         cr.stroke()
 
-        # Arco activo
         r, g, b = _semantic_rgb(self._level, dark)
         if self._percent > 0.5:
             active_end = start_ang + sweep_total * (self._percent / 100.0)
@@ -159,7 +202,6 @@ class RadialGaugeWidget(Gtk.DrawingArea):
             cr.arc(cx, cy, radius, start_ang, active_end)
             cr.stroke()
 
-        # Cifra central tabular
         fg = (0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)
         muted = (0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)
 
@@ -170,20 +212,16 @@ class RadialGaugeWidget(Gtk.DrawingArea):
         cr.move_to(cx - ext.width / 2.0 - ext.x_bearing, cy + ext.height / 2.0 - 4.0)
         cr.show_text(self._value_text)
 
-        # Subtítulo dentro del arco
         if self._subtitle:
             cr.select_font_face("sans-serif", 0, 0)
             cr.set_font_size(10.5)
-            sub = self._subtitle[:18]
+            sub = self._subtitle[:20]
             sext = cr.text_extents(sub)
             cr.set_source_rgb(*muted)
             cr.move_to(cx - sext.width / 2.0 - sext.x_bearing, cy + radius * 0.52)
             cr.show_text(sub)
 
-        # Título inferior + estado textual
-        label = self._title
-        if self._status_text:
-            label = f"{self._title} · {self._status_text}"
+        label = f"{self._title} · {self._status_text}" if self._status_text else self._title
         cr.select_font_face("sans-serif", 0, 1)
         cr.set_font_size(11.5)
         lext = cr.text_extents(label)
@@ -193,19 +231,439 @@ class RadialGaugeWidget(Gtk.DrawingArea):
 
 
 class AreaChartWidget(Gtk.DrawingArea):
-    """Gráfica temporal de área suavizada con media discontinua, pico anotado y resumen."""
+    """Gráfica temporal dual-axis o multi-serie con ejes numéricos, media, pico, hover y clic para ampliar."""
 
-    def __init__(self, title="", unit="%", height=168, primary_level="nominal", secondary_level="info"):
+    def __init__(self, title="", unit="%", height=176, primary_level="nominal", secondary_level="info", on_expand=None):
         super().__init__()
         self._title = title
         self._unit = unit
         self._primary_level = primary_level
         self._secondary_level = secondary_level
-        self._series_a = []
-        self._series_b = []
-        self._label_a = ""
-        self._label_b = ""
+        self._series_list = []  # [{"label": str, "data": [float|None], "level": str, "unit": str, "axis": "left"|"right", "dashed": bool, "fill_alpha": float}]
+        self._timestamps = []
         self._fixed_max = None
+        self._dual_right = False
+        self._right_unit = "°C"
+        self._right_max = 100.0
+        self._hover_idx = -1
+        self._on_expand = on_expand
+        self.set_content_height(height)
+        self.set_hexpand(True)
+        self.set_draw_func(self._on_draw)
+
+        motion = Gtk.EventControllerMotion.new()
+        motion.connect("motion", self._on_motion)
+        motion.connect("leave", self._on_leave)
+        self.add_controller(motion)
+
+        if callable(on_expand):
+            self.set_cursor_from_name("pointer")
+            click = Gtk.GestureClick.new()
+            click.connect("pressed", lambda *_: self._on_expand())
+            self.add_controller(click)
+
+    def set_title(self, title):
+        self._title = str(title or "")
+        self.queue_draw()
+
+    def set_on_expand(self, cb):
+        self._on_expand = cb
+        if callable(cb):
+            self.set_cursor_from_name("pointer")
+            click = Gtk.GestureClick.new()
+            click.connect("pressed", lambda *_: self._on_expand())
+            self.add_controller(click)
+
+    @staticmethod
+    def _clean_series(arr):
+        out = []
+        for v in (arr or []):
+            if v is None:
+                out.append(None)
+            else:
+                try:
+                    fv = float(v)
+                    out.append(fv if math.isfinite(fv) else None)
+                except Exception:
+                    out.append(None)
+        return out
+
+    def set_dual_axis(self, enabled, right_unit="°C", right_max=100.0):
+        self._dual_right = bool(enabled)
+        self._right_unit = str(right_unit or "°C")
+        self._right_max = float(right_max or 100.0)
+        self.queue_draw()
+
+    def set_data(
+        self,
+        series_a,
+        series_b=None,
+        label_a="",
+        label_b="",
+        unit=None,
+        fixed_max=None,
+        timestamps=None,
+        b_right_axis=False,
+        b_unit=None,
+        b_dashed=False,
+        right_max=100.0,
+    ):
+        if unit is not None:
+            self._unit = unit
+        self._fixed_max = fixed_max
+        self._timestamps = list(timestamps or [])
+        s_list = [
+            {
+                "label": str(label_a or ""),
+                "data": self._clean_series(series_a),
+                "level": self._primary_level,
+                "unit": self._unit,
+                "axis": "left",
+                "dashed": False,
+                "fill_alpha": None,
+            }
+        ]
+        cb = self._clean_series(series_b)
+        if any(v is not None for v in cb) and len(cb) >= 2:
+            axis_b = "right" if b_right_axis else "left"
+            self._dual_right = bool(b_right_axis)
+            if b_right_axis:
+                self._right_unit = str(b_unit or "°C")
+                self._right_max = float(right_max or 100.0)
+            s_list.append(
+                {
+                    "label": str(label_b or ""),
+                    "data": cb,
+                    "level": "thermal" if (b_right_axis and self._right_unit == "°C") else self._secondary_level,
+                    "unit": str(b_unit or (self._right_unit if b_right_axis else self._unit)),
+                    "axis": axis_b,
+                    "dashed": bool(b_dashed or b_right_axis),
+                    "fill_alpha": 0.0 if (b_dashed or b_right_axis) else None,
+                }
+            )
+        else:
+            self._dual_right = False
+        self._series_list = s_list
+        self.queue_draw()
+
+    def set_multi_series(self, series_items, unit=None, fixed_max=None, timestamps=None, right_unit="°C", right_max=100.0):
+        if unit is not None:
+            self._unit = unit
+        self._fixed_max = fixed_max
+        self._timestamps = list(timestamps or [])
+        cleaned = []
+        has_right = False
+        for idx, s in enumerate((series_items or [])[:8]):
+            arr = self._clean_series(s.get("data"))
+            ax = str(s.get("axis") or "left")
+            if ax == "right":
+                has_right = True
+            cleaned.append(
+                {
+                    "label": str(s.get("label") or ""),
+                    "data": arr,
+                    "level": str(s.get("level") or (self._primary_level if idx == 0 else "info")),
+                    "unit": str(s.get("unit") or (right_unit if ax == "right" else self._unit)),
+                    "axis": ax,
+                    "dashed": bool(s.get("dashed", False)),
+                    "fill_alpha": s.get("fill_alpha"),
+                }
+            )
+        self._dual_right = has_right
+        self._right_unit = str(right_unit or "°C")
+        self._right_max = float(right_max or 100.0)
+        self._series_list = cleaned
+        self.queue_draw()
+
+    def _sample_count(self):
+        return max((len(s["data"]) for s in self._series_list), default=0)
+
+    def _on_motion(self, _ctrl, x, _y):
+        n = self._sample_count()
+        w = self.get_width()
+        if n < 2 or w <= 60:
+            self._hover_idx = -1
+            return
+        pad_l = 42.0
+        pad_r = 42.0 if self._dual_right else 12.0
+        rel = max(0.0, min(1.0, (x - pad_l) / max(1.0, w - pad_l - pad_r)))
+        self._hover_idx = int(round(rel * (n - 1)))
+        self.queue_draw()
+
+    def _on_leave(self, _ctrl):
+        self._hover_idx = -1
+        self.queue_draw()
+
+    def _on_draw(self, _area, cr, width, height):
+        dark = _is_dark_mode()
+        fg = (0.94, 0.95, 0.94) if dark else (0.12, 0.14, 0.13)
+        muted = (0.64, 0.68, 0.66) if dark else (0.42, 0.46, 0.44)
+        grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
+        card_bg = (0.11, 0.14, 0.12, 0.92) if dark else (0.98, 0.98, 0.97, 0.94)
+
+        has_right = self._dual_right and any(s["axis"] == "right" for s in self._series_list)
+        pad_l = 42.0
+        pad_r = 42.0 if has_right else 12.0
+        pad_t = 32.0
+        pad_b = 24.0
+        plot_w = max(20.0, width - pad_l - pad_r)
+        plot_h = max(20.0, height - pad_t - pad_b)
+
+        primary = self._series_list[0] if self._series_list else None
+        vals_num = [v for v in (primary["data"] if primary else []) if v is not None]
+
+        # Cabecera adaptativa sin colisión
+        cr.select_font_face("sans-serif", 0, 1)
+        cr.set_font_size(12.0)
+        summary = ""
+        if len(vals_num) >= 2:
+            avg_v = sum(vals_num) / len(vals_num)
+            peak_v = max(vals_num)
+            cur_v = vals_num[-1]
+            if width >= 500:
+                summary = (
+                    f"{i18n_t('charts.stat_avg', fallback='Media')} {_fmt_metric_val(avg_v, self._unit)} · "
+                    f"{i18n_t('charts.stat_peak', fallback='Pico')} {_fmt_metric_val(peak_v, self._unit)} · "
+                    f"{i18n_t('charts.stat_now', fallback='Actual')} {_fmt_metric_val(cur_v, self._unit)}"
+                )
+            else:
+                summary = f"{_fmt_metric_val(cur_v, self._unit)} (max {_fmt_metric_val(peak_v, self._unit)})"
+            right_s = next((s for s in self._series_list if s["axis"] == "right"), None)
+            if right_s:
+                r_nums = [v for v in right_s["data"] if v is not None]
+                if r_nums:
+                    summary += f" · {_fmt_metric_val(r_nums[-1], right_s['unit'])}"
+
+        cr.select_font_face("monospace", 0, 0)
+        cr.set_font_size(10.0)
+        sext = cr.text_extents(summary) if summary else None
+        max_title_w = max(70.0, width - pad_r - 14.0 - ((sext.width + 12.0) if sext else 0.0))
+
+        cr.select_font_face("sans-serif", 0, 1)
+        cr.set_font_size(12.0)
+        title_txt = str(self._title or "")
+        while len(title_txt) > 6 and cr.text_extents(title_txt).width > max_title_w:
+            title_txt = title_txt[:-2] + "…"
+        cr.set_source_rgb(*fg)
+        cr.move_to(10.0, 18.0)
+        cr.show_text(title_txt)
+
+        if summary and sext:
+            cr.select_font_face("monospace", 0, 0)
+            cr.set_font_size(10.0)
+            cr.set_source_rgb(*muted)
+            cr.move_to(width - 10.0 - sext.width, 18.0)
+            cr.show_text(summary)
+
+        if len(vals_num) < 2 and not any(
+            sum(1 for v in s["data"] if v is not None) >= 2 for s in self._series_list
+        ):
+            cr.select_font_face("sans-serif", 0, 0)
+            cr.set_font_size(11.5)
+            cr.set_source_rgb(*muted)
+            msg = i18n_t("hardware.net.recording_traffic", fallback="Esperando muestras...")
+            ext = cr.text_extents(msg)
+            cr.move_to(max(12.0, width / 2.0 - ext.width / 2.0), height / 2.0)
+            cr.show_text(msg)
+            return
+
+        left_vals = [
+            v
+            for s in self._series_list
+            if s["axis"] != "right"
+            for v in s["data"]
+            if v is not None
+        ]
+        max_left = (
+            float(self._fixed_max)
+            if self._fixed_max is not None
+            else max((max(left_vals) * 1.15 if left_vals else 1.0), 1.0)
+        )
+        right_vals = [
+            v
+            for s in self._series_list
+            if s["axis"] == "right"
+            for v in s["data"]
+            if v is not None
+        ]
+        max_right = max(float(self._right_max or 100.0), (max(right_vals) * 1.08 if right_vals else 100.0))
+
+        # Rejilla horizontal + etiquetas eje Y izquierdo y derecho
+        cr.set_line_width(1.0)
+        for frac in (0.0, 0.5, 1.0):
+            yy = pad_t + plot_h * frac
+            cr.set_source_rgba(*grid_rgba)
+            cr.move_to(pad_l, yy)
+            cr.line_to(pad_l + plot_w, yy)
+            cr.stroke()
+
+            val_y = max_left * (1.0 - frac)
+            lbl_y = _fmt_metric_val(val_y, self._unit).replace(" MB/s", "M").replace(" KB/s", "K").replace(" B/s", "B")
+            cr.select_font_face("monospace", 0, 0)
+            cr.set_font_size(9.0)
+            cr.set_source_rgb(*muted)
+            lyext = cr.text_extents(lbl_y)
+            cr.move_to(max(2.0, pad_l - 5.0 - lyext.width), yy + 3.0)
+            cr.show_text(lbl_y)
+
+            if has_right:
+                r_val = max_right * (1.0 - frac)
+                r_lbl = f"{r_val:.0f}{self._right_unit}"
+                rc = _semantic_rgb("thermal", dark)
+                cr.set_source_rgba(rc[0], rc[1], rc[2], 0.85)
+                cr.move_to(pad_l + plot_w + 5.0, yy + 3.0)
+                cr.show_text(r_lbl)
+
+        n_samples = self._sample_count()
+
+        def _draw_one(s, idx_order):
+            arr = s["data"]
+            n = len(arr)
+            if n < 2:
+                return
+            is_r = s["axis"] == "right"
+            scale_max = max_right if is_r else max_left
+            r, g, b = _semantic_rgb(s["level"], dark)
+
+            segments = []
+            cur_seg = []
+            for i, val in enumerate(arr):
+                if val is None:
+                    if cur_seg:
+                        segments.append(cur_seg)
+                        cur_seg = []
+                else:
+                    px = pad_l + (i / max(1, n_samples - 1)) * plot_w
+                    norm = val / max(1e-6, scale_max)
+                    py = pad_t + plot_h * (1.0 - max(0.0, min(1.0, norm)))
+                    cur_seg.append((px, py))
+            if cur_seg:
+                segments.append(cur_seg)
+
+            fill_alpha = s["fill_alpha"]
+            if fill_alpha is None:
+                fill_alpha = (0.20 if idx_order == 0 else 0.11) if dark else (0.16 if idx_order == 0 else 0.09)
+
+            for pts in segments:
+                if len(pts) < 2:
+                    continue
+                if fill_alpha > 0.0:
+                    cr.move_to(pts[0][0], pad_t + plot_h)
+                    cr.line_to(pts[0][0], pts[0][1])
+                    for i in range(1, len(pts)):
+                        mx = (pts[i - 1][0] + pts[i][0]) / 2.0
+                        cr.curve_to(mx, pts[i - 1][1], mx, pts[i][1], pts[i][0], pts[i][1])
+                    cr.line_to(pts[-1][0], pad_t + plot_h)
+                    cr.close_path()
+                    cr.set_source_rgba(r, g, b, fill_alpha)
+                    cr.fill()
+
+                cr.save()
+                if s["dashed"]:
+                    cr.set_dash([5.0, 4.0])
+                cr.move_to(pts[0][0], pts[0][1])
+                for i in range(1, len(pts)):
+                    mx = (pts[i - 1][0] + pts[i][0]) / 2.0
+                    cr.curve_to(mx, pts[i - 1][1], mx, pts[i][1], pts[i][0], pts[i][1])
+                cr.set_source_rgb(r, g, b)
+                cr.set_line_width(1.9 if idx_order == 0 else 1.7)
+                cr.stroke()
+                cr.restore()
+
+        # Dibujar secundarias detrás, luego derecha, luego primaria delante
+        for i in range(len(self._series_list) - 1, -1, -1):
+            _draw_one(self._series_list[i], i)
+
+        # Línea media discontinua + punto de pico de la serie principal
+        if len(vals_num) >= 2 and primary:
+            avg_v = sum(vals_num) / len(vals_num)
+            peak_v = max(vals_num)
+            avg_y = pad_t + plot_h * (1.0 - max(0.0, min(1.0, avg_v / max(1e-6, max_left))))
+            r_a, g_a, b_a = _semantic_rgb(primary["level"], dark)
+            cr.save()
+            cr.set_dash([4.0, 4.0])
+            cr.set_line_width(1.1)
+            cr.set_source_rgba(r_a, g_a, b_a, 0.55)
+            cr.move_to(pad_l, avg_y)
+            cr.line_to(pad_l + plot_w, avg_y)
+            cr.stroke()
+            cr.restore()
+
+            p_idx = next((i for i, v in enumerate(primary["data"]) if v == peak_v), 0)
+            pkx = pad_l + (p_idx / max(1, n_samples - 1)) * plot_w
+            pky = pad_t + plot_h * (1.0 - max(0.0, min(1.0, peak_v / max(1e-6, max_left))))
+            cr.set_source_rgb(r_a, g_a, b_a)
+            cr.arc(pkx, pky, 3.3, 0, math.tau)
+            cr.fill()
+
+        # Marcas X inferiores (timestamps o leyenda)
+        ts = self._timestamps
+        if ts and len(ts) >= 2 and not (0 <= self._hover_idx < n_samples):
+            idxs = [0, len(ts) // 2, len(ts) - 1] if width >= 360 else [0, len(ts) - 1]
+            cr.select_font_face("monospace", 0, 0)
+            cr.set_font_size(9.0)
+            cr.set_source_rgb(*muted)
+            for idx_t in idxs:
+                lbl_t = str(ts[idx_t])[:16]
+                tx_pos = pad_l + (idx_t / max(1, len(ts) - 1)) * plot_w
+                w_t = cr.text_extents(lbl_t).width
+                cr.move_to(min(max(pad_l, tx_pos - w_t / 2.0), pad_l + plot_w - w_t), height - 6.0)
+                cr.show_text(lbl_t)
+        elif not (0 <= self._hover_idx < n_samples):
+            legends = [s["label"] for s in self._series_list if s["label"]]
+            if legends:
+                cr.select_font_face("sans-serif", 0, 0)
+                cr.set_font_size(10.0)
+                cr.set_source_rgb(*muted)
+                cr.move_to(pad_l, height - 6.0)
+                cr.show_text("  ·  ".join(legends[:4]))
+
+        # Tooltip interactivo al pasar el cursor
+        if 0 <= self._hover_idx < n_samples:
+            hx = pad_l + (self._hover_idx / max(1, n_samples - 1)) * plot_w
+            cr.set_source_rgba(*fg, 0.35)
+            cr.set_line_width(1.0)
+            cr.move_to(hx, pad_t)
+            cr.line_to(hx, pad_t + plot_h)
+            cr.stroke()
+
+            parts = []
+            if 0 <= self._hover_idx < len(ts):
+                parts.append(str(ts[self._hover_idx]))
+            for s in self._series_list:
+                if 0 <= self._hover_idx < len(s["data"]) and s["data"][self._hover_idx] is not None:
+                    val = s["data"][self._hover_idx]
+                    sc_max = max_right if s["axis"] == "right" else max_left
+                    hy = pad_t + plot_h * (1.0 - max(0.0, min(1.0, val / max(1e-6, sc_max))))
+                    r, g, b = _semantic_rgb(s["level"], dark)
+                    cr.set_source_rgb(r, g, b)
+                    cr.arc(hx, hy, 4.0, 0, math.tau)
+                    cr.fill()
+                    lbl_s = f"{s['label']}: " if s["label"] else ""
+                    parts.append(lbl_s + _fmt_metric_val(val, s["unit"]))
+            tip = "  |  ".join(parts)
+            if tip:
+                cr.select_font_face("monospace", 0, 1)
+                cr.set_font_size(10.0)
+                text_w = cr.text_extents(tip).width
+                box_w = min(width - 16.0, text_w + 14.0)
+                tx = min(max(8.0, hx - box_w / 2.0), width - box_w - 8.0)
+                cr.set_source_rgba(*card_bg)
+                cr.rectangle(tx, height - 20.0, box_w, 17.0)
+                cr.fill()
+                cr.set_source_rgb(*fg)
+                cr.move_to(tx + 7.0, height - 8.0)
+                cr.show_text(tip)
+
+
+class StackedAreaChartWidget(Gtk.DrawingArea):
+    """Gráfica de áreas apiladas 24h para /api/metrics/process-history."""
+
+    def __init__(self, height=220):
+        super().__init__()
+        self._timestamps = []
+        self._series = []  # [{"name": str, "data": [float]}]
+        self._unit = "%"
         self._hover_idx = -1
         self.set_content_height(height)
         self.set_hexpand(True)
@@ -216,24 +674,32 @@ class AreaChartWidget(Gtk.DrawingArea):
         motion.connect("leave", self._on_leave)
         self.add_controller(motion)
 
-    def set_data(self, series_a, series_b=None, label_a="", label_b="", unit=None, fixed_max=None):
-        self._series_a = [float(v) for v in (series_a or []) if v is not None]
-        self._series_b = [float(v) for v in (series_b or []) if v is not None]
-        self._label_a = str(label_a or "")
-        self._label_b = str(label_b or "")
-        if unit is not None:
-            self._unit = unit
-        self._fixed_max = fixed_max
+    def set_history_data(self, payload):
+        data = payload if isinstance(payload, dict) else {}
+        self._timestamps = list(data.get("timestamps") or [])
+        metric = str(data.get("metric") or "cpu").lower()
+        self._unit = "%" if metric == "cpu" else ("MB/s" if metric == "io" else "MB")
+        raw_series = data.get("series") or []
+        self._series = [
+            {
+                "name": str(s.get("name") or s.get("label") or "?"),
+                "data": [float(v or 0.0) for v in (s.get("data") or [])],
+            }
+            for s in raw_series[:7]
+            if isinstance(s, dict)
+        ]
         self.queue_draw()
 
+    def _sample_count(self):
+        return max((len(s["data"]) for s in self._series), default=0)
+
     def _on_motion(self, _ctrl, x, _y):
-        n = len(self._series_a)
+        n = self._sample_count()
         w = self.get_width()
-        if n < 2 or w <= 40:
+        if n < 2 or w <= 60:
             self._hover_idx = -1
             return
-        pad_l, pad_r = 12.0, 12.0
-        rel = max(0.0, min(1.0, (x - pad_l) / max(1.0, w - pad_l - pad_r)))
+        rel = max(0.0, min(1.0, (x - 44.0) / max(1.0, w - 56.0)))
         self._hover_idx = int(round(rel * (n - 1)))
         self.queue_draw()
 
@@ -241,171 +707,140 @@ class AreaChartWidget(Gtk.DrawingArea):
         self._hover_idx = -1
         self.queue_draw()
 
-    def _fmt_val(self, v):
-        if self._unit == "%":
-            return f"{v:.1f}%"
-        if self._unit == "B/s":
-            if v >= 1024 * 1024:
-                return f"{v / (1024 * 1024):.2f} MB/s"
-            if v >= 1024:
-                return f"{v / 1024:.1f} KB/s"
-            return f"{v:.0f} B/s"
-        if self._unit:
-            return f"{v:.1f} {self._unit}"
-        return f"{v:.1f}"
-
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
         fg = (0.94, 0.95, 0.94) if dark else (0.12, 0.14, 0.13)
         muted = (0.64, 0.68, 0.66) if dark else (0.42, 0.46, 0.44)
         grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
+        pal = _STACK_PALETTE_DARK if dark else _STACK_PALETTE_LIGHT
 
-        pad_l, pad_r, pad_t, pad_b = 12.0, 12.0, 30.0, 22.0
-        plot_w = max(20.0, width - pad_l - pad_r)
-        plot_h = max(20.0, height - pad_t - pad_b)
-
-        # Cabecera (título + Media · Pico · Actual)
-        cr.select_font_face("sans-serif", 0, 1)
-        cr.set_font_size(12.0)
-        cr.set_source_rgb(*fg)
-        cr.move_to(pad_l, 17.0)
-        cr.show_text(self._title)
-
-        vals = self._series_a
-        vals_b = self._series_b
-        if len(vals) < 2:
+        n = self._sample_count()
+        if n < 2 or not self._series:
             cr.select_font_face("sans-serif", 0, 0)
             cr.set_font_size(11.5)
             cr.set_source_rgb(*muted)
-            msg = "Esperando muestras..."
+            msg = i18n_t("apps.process_history_empty", fallback="Sin suficiente historial apilado aún...")
             ext = cr.text_extents(msg)
-            cr.move_to(width / 2.0 - ext.width / 2.0, height / 2.0)
+            cr.move_to(max(12.0, width / 2.0 - ext.width / 2.0), height / 2.0)
             cr.show_text(msg)
             return
 
-        avg_v = sum(vals) / len(vals)
-        peak_v = max(vals)
-        cur_v = vals[-1]
-        summary = f"Media {self._fmt_val(avg_v)} · Pico {self._fmt_val(peak_v)} · Actual {self._fmt_val(cur_v)}"
-        cr.select_font_face("monospace", 0, 0)
-        cr.set_font_size(10.5)
-        sext = cr.text_extents(summary)
-        cr.set_source_rgb(*muted)
-        cr.move_to(max(pad_l + 120.0, width - pad_r - sext.width), 17.0)
-        cr.show_text(summary)
+        pad_l, pad_r, pad_t, pad_b = 44.0, 12.0, 26.0, 34.0
+        plot_w = max(20.0, width - pad_l - pad_r)
+        plot_h = max(20.0, height - pad_t - pad_b)
 
-        all_vals = vals + vals_b
-        max_v = self._fixed_max if self._fixed_max is not None else max(max(all_vals) * 1.15, 1.0)
-        min_v = 0.0
+        # Calcular pilas acumuladas
+        stacks = []
+        acc = [0.0] * n
+        for s in self._series:
+            base = list(acc)
+            top = []
+            for i in range(n):
+                val = s["data"][i] if i < len(s["data"]) else 0.0
+                top.append(base[i] + max(0.0, val))
+            acc = top
+            stacks.append((s["name"], base, top, s["data"]))
+        max_total = max(max(acc) * 1.1, 1.0)
 
-        # Rejilla horizontal discreta
         cr.set_line_width(1.0)
-        cr.set_source_rgba(*grid_rgba)
-        for frac in (0.0, 0.33, 0.66, 1.0):
+        for frac in (0.0, 0.5, 1.0):
             yy = pad_t + plot_h * frac
+            cr.set_source_rgba(*grid_rgba)
             cr.move_to(pad_l, yy)
             cr.line_to(pad_l + plot_w, yy)
-        cr.stroke()
+            cr.stroke()
+            cr.select_font_face("monospace", 0, 0)
+            cr.set_font_size(9.0)
+            cr.set_source_rgb(*muted)
+            lbl = _fmt_metric_val(max_total * (1.0 - frac), self._unit)
+            w_l = cr.text_extents(lbl).width
+            cr.move_to(max(2.0, pad_l - 5.0 - w_l), yy + 3.0)
+            cr.show_text(lbl)
 
-        def _xy(series, idx):
-            n = max(1, len(series) - 1)
-            px = pad_l + (idx / n) * plot_w
-            norm = (series[idx] - min_v) / max(1e-6, (max_v - min_v))
-            py = pad_t + plot_h * (1.0 - max(0.0, min(1.0, norm)))
-            return px, py
-
-        def _draw_series(series, level, fill_alpha):
-            if len(series) < 2:
-                return
-            r, g, b = _semantic_rgb(level, dark)
-            pts = [_xy(series, i) for i in range(len(series))]
-            # Área suavizada
-            cr.move_to(pts[0][0], pad_t + plot_h)
-            cr.line_to(pts[0][0], pts[0][1])
-            for i in range(1, len(pts)):
-                mx = (pts[i - 1][0] + pts[i][0]) / 2.0
-                cr.curve_to(mx, pts[i - 1][1], mx, pts[i][1], pts[i][0], pts[i][1])
-            cr.line_to(pts[-1][0], pad_t + plot_h)
+        for idx, (nm, base, top, _raw) in enumerate(stacks):
+            r, g, b = pal[idx % len(pal)]
+            cr.move_to(pad_l, pad_t + plot_h * (1.0 - min(1.0, base[0] / max_total)))
+            for i in range(n):
+                px = pad_l + (i / max(1, n - 1)) * plot_w
+                py = pad_t + plot_h * (1.0 - min(1.0, top[i] / max_total))
+                cr.line_to(px, py)
+            for i in range(n - 1, -1, -1):
+                px = pad_l + (i / max(1, n - 1)) * plot_w
+                py = pad_t + plot_h * (1.0 - min(1.0, base[i] / max_total))
+                cr.line_to(px, py)
             cr.close_path()
-            cr.set_source_rgba(r, g, b, fill_alpha)
+            cr.set_source_rgba(r, g, b, 0.65)
             cr.fill()
 
-            # Trazo superior
-            cr.move_to(pts[0][0], pts[0][1])
-            for i in range(1, len(pts)):
-                mx = (pts[i - 1][0] + pts[i][0]) / 2.0
-                cr.curve_to(mx, pts[i - 1][1], mx, pts[i][1], pts[i][0], pts[i][1])
+        # Leyenda superior compacta
+        lx = pad_l
+        cr.select_font_face("sans-serif", 0, 1)
+        cr.set_font_size(9.5)
+        for idx, (nm, _b, _t, _r) in enumerate(stacks):
+            r, g, b = pal[idx % len(pal)]
+            lbl = nm[:14]
+            lw = cr.text_extents(lbl).width
+            if lx + lw + 18.0 > width - 8.0:
+                break
             cr.set_source_rgb(r, g, b)
-            cr.set_line_width(2.0)
-            cr.stroke()
+            cr.rectangle(lx, 7.0, 8.0, 8.0)
+            cr.fill()
+            cr.set_source_rgb(*fg)
+            cr.move_to(lx + 11.0, 14.5)
+            cr.show_text(lbl)
+            lx += lw + 22.0
 
-        if len(vals_b) >= 2:
-            _draw_series(vals_b, self._secondary_level, 0.14 if dark else 0.12)
-        _draw_series(vals, self._primary_level, 0.22 if dark else 0.17)
+        # Marcas temporales
+        if self._timestamps and len(self._timestamps) >= 2:
+            cr.select_font_face("monospace", 0, 0)
+            cr.set_font_size(9.0)
+            cr.set_source_rgb(*muted)
+            for idx_t in (0, len(self._timestamps) // 2, len(self._timestamps) - 1):
+                lt = str(self._timestamps[idx_t])[:16]
+                px = pad_l + (idx_t / max(1, len(self._timestamps) - 1)) * plot_w
+                wt = cr.text_extents(lt).width
+                cr.move_to(min(max(pad_l, px - wt / 2.0), pad_l + plot_w - wt), height - 18.0)
+                cr.show_text(lt)
 
-        # Línea discontinua de media
-        avg_norm = (avg_v - min_v) / max(1e-6, (max_v - min_v))
-        avg_y = pad_t + plot_h * (1.0 - max(0.0, min(1.0, avg_norm)))
-        r_a, g_a, b_a = _semantic_rgb(self._primary_level, dark)
-        cr.save()
-        cr.set_dash([5.0, 4.0])
-        cr.set_line_width(1.2)
-        cr.set_source_rgba(r_a, g_a, b_a, 0.65)
-        cr.move_to(pad_l, avg_y)
-        cr.line_to(pad_l + plot_w, avg_y)
-        cr.stroke()
-        cr.restore()
-
-        # Marcador de pico
-        peak_idx = vals.index(peak_v)
-        pkx, pky = _xy(vals, peak_idx)
-        cr.set_source_rgb(r_a, g_a, b_a)
-        cr.arc(pkx, pky, 3.5, 0, math.tau)
-        cr.fill()
-
-        # Cursor interactivo al pasar el ratón
-        if 0 <= self._hover_idx < len(vals):
-            hx, hy = _xy(vals, self._hover_idx)
-            cr.set_source_rgba(*fg, 0.35)
+        if 0 <= self._hover_idx < n:
+            hx = pad_l + (self._hover_idx / max(1, n - 1)) * plot_w
+            cr.set_source_rgba(*fg, 0.4)
             cr.set_line_width(1.0)
             cr.move_to(hx, pad_t)
             cr.line_to(hx, pad_t + plot_h)
             cr.stroke()
-            cr.set_source_rgb(r_a, g_a, b_a)
-            cr.arc(hx, hy, 4.5, 0, math.tau)
-            cr.fill()
-            tip = self._fmt_val(vals[self._hover_idx])
-            if 0 <= self._hover_idx < len(vals_b):
-                tip += f" / {self._fmt_val(vals_b[self._hover_idx])}"
+            parts = []
+            if 0 <= self._hover_idx < len(self._timestamps):
+                parts.append(str(self._timestamps[self._hover_idx]))
+            for nm, _b, _t, raw in stacks[:3]:
+                if self._hover_idx < len(raw):
+                    parts.append(f"{nm[:12]} {_fmt_metric_val(raw[self._hover_idx], self._unit)}")
+            tip = " · ".join(parts)
             cr.select_font_face("monospace", 0, 1)
-            cr.set_font_size(10.5)
-            text_w = cr.text_extents(tip).width
-            tx = min(max(pad_l + 4.0, hx - text_w / 2.0), width - pad_r - text_w - 4.0)
+            cr.set_font_size(9.5)
             cr.set_source_rgb(*fg)
-            cr.move_to(tx, height - 5.0)
-            cr.show_text(tip)
-        elif self._label_a or self._label_b:
-            legend = self._label_a + (f"  ·  {self._label_b}" if self._label_b else "")
-            cr.select_font_face("sans-serif", 0, 0)
-            cr.set_font_size(10.0)
-            cr.set_source_rgb(*muted)
-            cr.move_to(pad_l, height - 5.0)
-            cr.show_text(legend)
+            cr.move_to(pad_l, height - 4.0)
+            cr.show_text(tip[:90])
 
 
 class HorizontalBarListWidget(Gtk.DrawingArea):
-    """Barras horizontales proporcionales con cifras tabulares alineadas a la derecha."""
+    """Barras horizontales proporcionales con cifras tabulares y truncado adaptativo."""
 
     def __init__(self, row_height=28):
         super().__init__()
-        self._items = []  # list of (label, pct_0_100, right_text, level)
+        self._items = []
+        self._max_value = 100.0
         self._row_h = row_height
         self.set_hexpand(True)
         self.set_content_height(120)
         self.set_draw_func(self._on_draw)
 
-    def set_items(self, items):
+    def set_items(self, items, max_value=None):
         self._items = list(items or [])
+        if max_value is not None and max_value > 0:
+            self._max_value = float(max_value)
+        else:
+            self._max_value = 100.0
         target_h = max(48, len(self._items) * self._row_h + 10)
         self.set_content_height(target_h)
         self.queue_draw()
@@ -421,17 +856,13 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
             cr.set_font_size(11.5)
             cr.set_source_rgb(*muted)
             cr.move_to(12.0, height / 2.0 + 4.0)
-            cr.show_text("Sin elementos activos")
+            cr.show_text(i18n_t("apps.no_results", fallback="Sin elementos activos"))
             return
 
         y = 6.0
-        for label, pct, right_text, level in self._items:
-            p = max(0.0, min(100.0, float(pct or 0.0)))
-            cr.select_font_face("sans-serif", 0, 0)
-            cr.set_font_size(11.5)
-            cr.set_source_rgb(*fg)
-            cr.move_to(8.0, y + 12.0)
-            cr.show_text(str(label or "")[:36])
+        scale = max(1e-6, self._max_value)
+        for label, val, right_text, level in self._items:
+            p = max(0.0, min(100.0, (float(val or 0.0) / scale) * 100.0))
 
             cr.select_font_face("monospace", 0, 1)
             cr.set_font_size(11.0)
@@ -441,7 +872,16 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
             cr.move_to(width - 8.0 - rext.width, y + 12.0)
             cr.show_text(rtxt)
 
-            # Barra proporcional
+            max_lbl_w = max(40.0, width - rext.width - 26.0)
+            cr.select_font_face("sans-serif", 0, 0)
+            cr.set_font_size(11.5)
+            ltxt = str(label or "")
+            while len(ltxt) > 3 and cr.text_extents(ltxt).width > max_lbl_w:
+                ltxt = ltxt[:-2] + "…"
+            cr.set_source_rgb(*fg)
+            cr.move_to(8.0, y + 12.0)
+            cr.show_text(ltxt)
+
             bar_y = y + 17.0
             bar_w = max(20.0, width - 16.0)
             bar_h = 5.5
@@ -457,7 +897,7 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
 
 
 class NativeGeoMapWidget(Gtk.DrawingArea):
-    """Mapa GeoIP vectorial 100 % nativo en Cairo con zoom, pan y selección de conexiones."""
+    """Mapa GeoIP vectorial 100 % nativo en Cairo con Ctrl+zoom, pan acotado y clustering."""
 
     def __init__(self, on_select_connection=None):
         super().__init__()
@@ -469,25 +909,23 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         self._pan_x = 0.0
         self._pan_y = 0.0
         self._drag_origin = (0.0, 0.0)
-        self._screen_pins = []  # (sx, sy, conn_dict)
+        self._screen_clusters = []  # (sx, sy, members_list)
 
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.set_content_height(300)
+        self.set_content_height(310)
         self.set_draw_func(self._on_draw)
 
-        # Zoom con rueda
+        # Zoom solo con Ctrl+rueda para no secuestrar el scroll vertical de la página
         scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
         scroll.connect("scroll", self._on_scroll)
         self.add_controller(scroll)
 
-        # Arrastre (pan)
         drag = Gtk.GestureDrag.new()
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
         self.add_controller(drag)
 
-        # Clic en pin
         click = Gtk.GestureClick.new()
         click.connect("pressed", self._on_click)
         self.add_controller(click)
@@ -499,8 +937,17 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def adjust_zoom(self, factor):
-        self._zoom = max(1.0, min(6.0, self._zoom * factor))
+        self._zoom = max(1.0, min(8.0, self._zoom * factor))
+        self._clamp_pan()
         self.queue_draw()
+
+    def _clamp_pan(self):
+        w = max(200.0, float(self.get_width() or 600))
+        h = max(200.0, float(self.get_height() or 310))
+        max_px = (w * (self._zoom - 1.0)) / 2.0 + 40.0
+        max_py = (h * (self._zoom - 1.0)) / 2.0 + 40.0
+        self._pan_x = max(-max_px, min(max_px, self._pan_x))
+        self._pan_y = max(-max_py, min(max_py, self._pan_y))
 
     def set_geo_data(self, connections, server_node=None):
         self._connections = [
@@ -519,8 +966,11 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         sy = (y_norm * height - cy) * self._zoom + cy + self._pan_y
         return sx, sy
 
-    def _on_scroll(self, _ctrl, _dx, dy):
-        self.adjust_zoom(1.18 if dy < 0 else (1.0 / 1.18))
+    def _on_scroll(self, ctrl, _dx, dy):
+        state = ctrl.get_current_event_state()
+        if not (state & Gdk.ModifierType.CONTROL_MASK):
+            return False  # dejar que Gtk.ScrolledWindow haga scroll normal
+        self.adjust_zoom(1.20 if dy < 0 else (1.0 / 1.20))
         return True
 
     def _on_drag_begin(self, _gesture, _x, _y):
@@ -529,25 +979,26 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
     def _on_drag_update(self, _gesture, ox, oy):
         self._pan_x = self._drag_origin[0] + ox
         self._pan_y = self._drag_origin[1] + oy
+        self._clamp_pan()
         self.queue_draw()
 
     def _on_click(self, _gesture, _n, x, y):
-        best = None
-        best_d = 18.0
-        for sx, sy, conn in self._screen_pins:
+        best_members = None
+        best_d = 20.0
+        for sx, sy, members in self._screen_clusters:
             d = math.hypot(sx - x, sy - y)
             if d < best_d:
                 best_d = d
-                best = conn
-        if best is not None:
-            self._selected_id = best.get("id") or best.get("ip") or best.get("remote_ip")
+                best_members = members
+        if best_members:
+            lead = best_members[0]
+            self._selected_id = lead.get("id") or lead.get("ip") or lead.get("remote_ip")
             self.queue_draw()
             if callable(self._on_select):
-                self._on_select(best)
+                self._on_select(lead)
 
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
-        # Fondo oceánico limpio
         if dark:
             cr.set_source_rgb(0.08, 0.11, 0.14)
         else:
@@ -555,7 +1006,6 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         cr.rectangle(0, 0, width, height)
         cr.fill()
 
-        # Rejilla lat/lon sutil
         cr.set_line_width(0.8)
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.06) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.06)
         for lon in range(-150, 180, 30):
@@ -570,7 +1020,6 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
             cr.line_to(x1, y1)
         cr.stroke()
 
-        # Continentes vectoriales
         for poly in _WORLD_POLYGONS:
             if not poly:
                 continue
@@ -579,57 +1028,84 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
             for px, py in pts[1:]:
                 cr.line_to(px, py)
             cr.close_path()
-            if dark:
-                cr.set_source_rgb(0.16, 0.21, 0.24)
-            else:
-                cr.set_source_rgb(0.80, 0.85, 0.82)
+            cr.set_source_rgb(0.16, 0.21, 0.24) if dark else cr.set_source_rgb(0.80, 0.85, 0.82)
             cr.fill_preserve()
-            if dark:
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.12)
-            else:
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.12)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.12)
             cr.set_line_width(0.9)
             cr.stroke()
 
-        # Nodo servidor
         srv_xy = None
         if self._server_node and self._server_node.get("lat") is not None and self._server_node.get("lng") is not None:
             srv_xy = self._project(self._server_node["lat"], self._server_node["lng"], width, height)
 
-        self._screen_pins = []
-        for conn in self._connections[:160]:
+        # Clustering dinámico por distancia en pantalla (< 24 px)
+        clusters = []  # [{"sx": float, "sy": float, "members": [conn]}]
+        for conn in self._connections[:320]:
             try:
                 sx, sy = self._project(conn["lat"], conn["lng"], width, height)
             except Exception:
                 continue
-            direction = str(conn.get("direction") or "outgoing").lower()
-            if direction == "blocked":
+            if sx < -20 or sx > width + 20 or sy < -20 or sy > height + 20:
+                continue
+            placed = False
+            for cl in clusters:
+                if math.hypot(cl["sx"] - sx, cl["sy"] - sy) < 24.0:
+                    cl["members"].append(conn)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append({"sx": sx, "sy": sy, "members": [conn]})
+
+        self._screen_clusters = []
+        for cl in clusters:
+            sx, sy, members = cl["sx"], cl["sy"], cl["members"]
+            dirs = {str(m.get("direction") or "outgoing").lower() for m in members}
+            if "blocked" in dirs:
                 level = "critical"
-            elif direction == "incoming":
+            elif "incoming" in dirs:
                 level = "warning"
             else:
                 level = "info"
             r, g, b = _semantic_rgb(level, dark)
 
-            # Arco desde servidor
             if srv_xy is not None:
                 mx = (srv_xy[0] + sx) / 2.0
                 my = (srv_xy[1] + sy) / 2.0 - min(45.0, math.hypot(sx - srv_xy[0], sy - srv_xy[1]) * 0.18)
-                cr.set_source_rgba(r, g, b, 0.42)
-                cr.set_line_width(1.3)
+                cr.set_source_rgba(r, g, b, 0.40)
+                cr.set_line_width(1.2)
                 cr.move_to(srv_xy[0], srv_xy[1])
                 cr.curve_to(mx, my, mx, my, sx, sy)
                 cr.stroke()
 
-            cid = conn.get("id") or conn.get("ip") or conn.get("remote_ip")
-            is_sel = cid is not None and cid == self._selected_id
-            cr.set_source_rgba(r, g, b, 0.26)
-            cr.arc(sx, sy, 9.0 if is_sel else 6.0, 0, math.tau)
-            cr.fill()
-            cr.set_source_rgb(r, g, b)
-            cr.arc(sx, sy, 4.6 if is_sel else 3.2, 0, math.tau)
-            cr.fill()
-            self._screen_pins.append((sx, sy, conn))
+            count = len(members)
+            is_sel = any(
+                (m.get("id") or m.get("ip") or m.get("remote_ip")) == self._selected_id
+                for m in members
+                if self._selected_id is not None
+            )
+            if count > 1:
+                rad = 11.0 if count >= 10 else 9.0
+                cr.set_source_rgba(r, g, b, 0.30)
+                cr.arc(sx, sy, rad + (3.0 if is_sel else 1.5), 0, math.tau)
+                cr.fill()
+                cr.set_source_rgb(r, g, b)
+                cr.arc(sx, sy, rad, 0, math.tau)
+                cr.fill()
+                cr.select_font_face("monospace", 0, 1)
+                cr.set_font_size(9.5)
+                cnt_txt = str(count)
+                ext = cr.text_extents(cnt_txt)
+                cr.set_source_rgb(0.05, 0.08, 0.06) if dark else cr.set_source_rgb(1.0, 1.0, 1.0)
+                cr.move_to(sx - ext.width / 2.0 - ext.x_bearing, sy + ext.height / 2.0)
+                cr.show_text(cnt_txt)
+            else:
+                cr.set_source_rgba(r, g, b, 0.26)
+                cr.arc(sx, sy, 9.0 if is_sel else 6.0, 0, math.tau)
+                cr.fill()
+                cr.set_source_rgb(r, g, b)
+                cr.arc(sx, sy, 4.8 if is_sel else 3.3, 0, math.tau)
+                cr.fill()
+            self._screen_clusters.append((sx, sy, members))
 
         if srv_xy is not None:
             r, g, b = _semantic_rgb("nominal", dark)
@@ -639,3 +1115,10 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
             cr.set_source_rgb(r, g, b)
             cr.arc(srv_xy[0], srv_xy[1], 5.5, 0, math.tau)
             cr.fill()
+
+        # Hint discreto de zoom
+        cr.select_font_face("sans-serif", 0, 0)
+        cr.set_font_size(9.5)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.45) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.45)
+        cr.move_to(10.0, height - 8.0)
+        cr.show_text(i18n_t("network.map_zoom_hint", fallback="Ctrl + rueda para zoom · Arrastrar para mover"))

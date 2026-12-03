@@ -3,8 +3,6 @@
 """
 Recursos Cockpit — Aplicación 100 % Nativa de Escritorio Ubuntu (GTK 4 + Libadwaita + Cairo + VTE)
 Sin WebKit2, sin contenedores HTML embebidos y sin servidores loopback puente.
-Sigue el diseño nativo de GNOME (Adw.NavigationSplitView, Adw.StyleManager, Adw.ToastOverlay)
-con bloqueo estricto Zero-Trust hasta completar la certificación LAN o contraseña maestra.
 """
 
 import argparse
@@ -56,17 +54,17 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._is_authenticated = False
         self._active_page = "dex" if self._start_in_dex else "inicio"
         self._last_metrics = None
+        self._consecutive_net_failures = 0
+        self._is_reconnecting = False
 
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
-        self.set_default_size(1240, 820)
+        self.set_default_size(1280, 840)
         self.set_size_request(360, 560)
         self._apply_theme_mode(self.conn.ui_theme)
 
-        # ToastOverlay raíz
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
 
-        # Stack raíz: puerta Zero-Trust (conexión/desbloqueo) vs panel principal
         self.root_stack = Gtk.Stack()
         self.root_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.root_stack.set_transition_duration(180)
@@ -75,13 +73,39 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._build_auth_gate()
         self._build_main_shell()
 
-        # Atajos de teclado nativos
         key_ctrl = Gtk.EventControllerKey.new()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
-        self.root_stack.set_visible_child_name("gate")
-        self._start_discovery_async()
+        self.connect("close-request", self._on_close_request)
+
+        if self._start_in_dex:
+            # Permite usar Samsung DeX USB de inmediato incluso sin servidor cercano,
+            # mientras intenta descubrir el servidor en segundo plano.
+            self._active_page = "dex"
+            self.root_stack.set_visible_child_name("main")
+            self.navigate_to("dex")
+            self._start_discovery_async(background_only=True)
+        else:
+            self.root_stack.set_visible_child_name("gate")
+            self._start_discovery_async(background_only=False)
+
+    def _on_close_request(self, *_args):
+        if self._poll_timer_id is not None:
+            try:
+                GLib.source_remove(self._poll_timer_id)
+            except Exception:
+                pass
+            self._poll_timer_id = None
+        try:
+            self.dex.stop_dex_session()
+        except Exception:
+            pass
+        try:
+            self.view_system.cleanup()
+        except Exception:
+            pass
+        return False
 
     def _apply_theme_mode(self, mode):
         sm = Adw.StyleManager.get_default()
@@ -107,7 +131,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.show_toast(message)
 
     def _build_auth_gate(self):
-        """Pantalla nativa Zero-Trust: escaneo LAN, selección manual y desbloqueo por contraseña maestra."""
         gate_root = Adw.ToolbarView()
         hb = Adw.HeaderBar()
         gate_root.add_top_bar(hb)
@@ -130,19 +153,23 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.gate_title.add_css_class("title-1")
         box.append(self.gate_title)
 
-        self.gate_subtitle = Gtk.Label(label="Buscando servidor certificado en la red local...")
+        self.gate_subtitle = Gtk.Label(
+            label=i18n_t("lock.checking", fallback="Buscando servidor certificado en la red local...")
+        )
         self.gate_subtitle.add_css_class("dim-label")
         self.gate_subtitle.set_wrap(True)
         self.gate_subtitle.set_justify(Gtk.Justification.CENTER)
         box.append(self.gate_subtitle)
 
-        # Panel de contraseña maestra (visible en REVOKED o cuando el servidor exige certificación)
         self.unlock_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.unlock_box.set_visible(False)
 
         self.entry_master_pwd = Gtk.PasswordEntry()
         self.entry_master_pwd.set_show_peek_icon(True)
-        self.entry_master_pwd.set_property("placeholder-text", i18n_t("lock.master_pwd_label", fallback="Contraseña maestra"))
+        self.entry_master_pwd.set_property(
+            "placeholder-text",
+            i18n_t("lock.master_pwd_label", fallback="Contraseña maestra"),
+        )
         self.entry_master_pwd.connect("activate", lambda _e: self._submit_master_password())
         self.unlock_box.append(self.entry_master_pwd)
 
@@ -152,31 +179,37 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.lbl_unlock_error.set_visible(False)
         self.unlock_box.append(self.lbl_unlock_error)
 
-        self.btn_unlock = Gtk.Button(label=i18n_t("lock.master_pwd_btn", fallback="Desbloquear y certificar"))
+        self.btn_unlock = Gtk.Button(
+            label=i18n_t("lock.master_pwd_btn", fallback="Desbloquear y certificar")
+        )
         self.btn_unlock.add_css_class("suggested-action")
         self.btn_unlock.add_css_class("pill")
         self.btn_unlock.connect("clicked", lambda _b: self._submit_master_password())
         self.unlock_box.append(self.btn_unlock)
         box.append(self.unlock_box)
 
-        # Panel de conexión manual + reescaneo
         self.manual_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.manual_box.set_visible(False)
         self.entry_gate_host = Gtk.Entry()
-        self.entry_gate_host.set_placeholder_text("IP LAN (ej. 192.168.1.50:8085) o dominio HTTPS")
+        self.entry_gate_host.set_placeholder_text(
+            i18n_t("more.ubuntu_manual_host_placeholder", fallback="IP LAN (:8085) o dominio HTTPS")
+        )
         self.entry_gate_host.set_text(self.conn.saved_host or self.conn.wan_domain or "")
         self.entry_gate_host.connect("activate", lambda _e: self._connect_manual_from_gate())
         self.manual_box.append(self.entry_gate_host)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_row.set_halign(Gtk.Align.CENTER)
-        btn_manual = Gtk.Button(label="Conectar")
+        btn_manual = Gtk.Button(label=i18n_t("more.ubuntu_manual_connect_btn", fallback="Conectar"))
         btn_manual.add_css_class("suggested-action")
         btn_manual.connect("clicked", lambda _b: self._connect_manual_from_gate())
-        btn_rescan = Gtk.Button(label="Reescanear LAN")
+        btn_rescan = Gtk.Button(label=i18n_t("lock.retry_btn", fallback="Reescanear LAN"))
         btn_rescan.connect("clicked", lambda _b: self._start_discovery_async())
+        btn_dex_gate = Gtk.Button(label="Samsung DeX USB")
+        btn_dex_gate.connect("clicked", lambda _b: (self.root_stack.set_visible_child_name("main"), self.navigate_to("dex")))
         btn_row.append(btn_manual)
         btn_row.append(btn_rescan)
+        btn_row.append(btn_dex_gate)
         self.manual_box.append(btn_row)
         box.append(self.manual_box)
 
@@ -185,34 +218,33 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.root_stack.add_named(gate_root, "gate")
 
     def _build_main_shell(self):
-        """Shell principal GNOME: Adw.NavigationSplitView con barra lateral adaptable."""
         self.split_view = Adw.NavigationSplitView()
-
-        # Colapsar sidebar automáticamente en ventanas estrechas
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
         bp.add_setter(self.split_view, "collapsed", True)
         self.add_breakpoint(bp)
 
-        # --- Sidebar ---
         sidebar_toolbar = Adw.ToolbarView()
         sidebar_hb = Adw.HeaderBar()
         sidebar_hb.set_show_end_title_buttons(False)
-        sidebar_hb.set_title_widget(Adw.WindowTitle(title="Recursos", subtitle=f"Ubuntu v{get_app_version()}"))
+        sidebar_hb.set_title_widget(
+            Adw.WindowTitle(title=i18n_t("app.brand", fallback="Recursos"), subtitle=f"Ubuntu v{get_app_version()}")
+        )
         sidebar_toolbar.add_top_bar(sidebar_hb)
 
         self.nav_list = Gtk.ListBox()
         self.nav_list.add_css_class("navigation-sidebar")
         self.nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self._nav_items = [
-            ("inicio", i18n_t("nav.overview", fallback="Inicio"), "go-home-symbolic"),
-            ("equipo", i18n_t("nav.equipment", fallback="Equipo"), "computer-symbolic"),
-            ("red", i18n_t("nav.network", fallback="Red"), "network-wired-symbolic"),
-            ("programas", i18n_t("nav.programs", fallback="Programas"), "application-x-executable-symbolic"),
-            ("sistema", i18n_t("nav.more", fallback="Sistema"), "emblem-system-symbolic"),
-            ("dex", "Samsung DeX", "phone-symbolic"),
+        self._nav_specs = [
+            ("inicio", "nav.inicio", "Inicio", "go-home-symbolic"),
+            ("equipo", "nav.equipo", "Equipo", "computer-symbolic"),
+            ("red", "nav.red", "Red", "network-wired-symbolic"),
+            ("programas", "nav.programas", "Programas", "application-x-executable-symbolic"),
+            ("sistema", "nav.mas", "Sistema", "emblem-system-symbolic"),
+            ("dex", "more.subtabs.dex", "Samsung DeX", "phone-symbolic"),
         ]
         self._nav_rows = {}
-        for nav_id, label, icon_name in self._nav_items:
+        self._nav_labels = {}
+        for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
             row = Gtk.ListBoxRow()
             row.nav_id = nav_id
             hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -221,36 +253,36 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             hbox.set_margin_start(8)
             hbox.set_margin_end(8)
             hbox.append(Gtk.Image.new_from_icon_name(icon_name))
-            hbox.append(Gtk.Label(label=label, xalign=0.0))
+            lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
+            hbox.append(lbl)
             row.set_child(hbox)
             self.nav_list.append(row)
             self._nav_rows[nav_id] = row
+            self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
 
         self.nav_list.connect("row-selected", self._on_nav_row_selected)
         sidebar_sc = Gtk.ScrolledWindow()
         sidebar_sc.set_child(self.nav_list)
         sidebar_toolbar.set_content(sidebar_sc)
-        self.split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, "Navegación"))
+        self.split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, i18n_t("nav.desktop_aria", fallback="Navegación")))
 
-        # --- Contenido Principal ---
         content_toolbar = Adw.ToolbarView()
         content_hb = Adw.HeaderBar()
-        self.content_title = Adw.WindowTitle(title="Inicio", subtitle="—")
+        self.content_title = Adw.WindowTitle(title=i18n_t("nav.inicio", fallback="Inicio"), subtitle="—")
         content_hb.set_title_widget(self.content_title)
 
-        btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        btn_refresh.set_tooltip_text("Actualizar telemetría (Ctrl+R)")
-        btn_refresh.connect("clicked", lambda _b: self._poll_metrics_once())
-        content_hb.pack_end(btn_refresh)
+        self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self.btn_refresh.set_tooltip_text(i18n_t("network.refresh", fallback="Actualizar") + " (Ctrl+R)")
+        self.btn_refresh.connect("clicked", lambda _b: self._poll_metrics_once(force=True))
+        content_hb.pack_end(self.btn_refresh)
 
-        btn_search = Gtk.Button.new_from_icon_name("system-search-symbolic")
-        btn_search.set_tooltip_text("Búsqueda global (Ctrl+K)")
-        btn_search.connect("clicked", lambda _b: self._open_global_search())
-        content_hb.pack_end(btn_search)
+        self.btn_search = Gtk.Button.new_from_icon_name("system-search-symbolic")
+        self.btn_search.set_tooltip_text(i18n_t("search.quick_search", fallback="Búsqueda rápida") + " (Ctrl+K)")
+        self.btn_search.connect("clicked", lambda _b: self._open_global_search())
+        content_hb.pack_end(self.btn_search)
 
-        self.btn_alerts = Gtk.Button(label="0 alertas")
+        self.btn_alerts = Gtk.Button(label="0")
         self.btn_alerts.add_css_class("warning")
-        self.btn_alerts.set_tooltip_text("Ver fallos del sistema y consola")
         self.btn_alerts.set_visible(False)
         self.btn_alerts.connect("clicked", lambda _b: self.navigate_to("sistema", "console"))
         content_hb.pack_end(self.btn_alerts)
@@ -270,6 +302,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.show_toast,
             self._apply_theme_mode,
             self._reconnect_manual_host,
+            on_locale_changed=self.refresh_i18n,
         )
         self.view_dex = DexView(self.dex, self.show_toast)
 
@@ -284,7 +317,25 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
         self.root_stack.add_named(self.split_view, "main")
 
-    def navigate_to(self, nav_id, subtab_id=None):
+    def refresh_i18n(self):
+        self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
+        for nav_id, (lbl, key, fb) in self._nav_labels.items():
+            lbl.set_text(i18n_t(key, fallback=fb))
+        cur_lbl, cur_k, cur_fb = self._nav_labels.get(self._active_page, (None, "nav.inicio", "Inicio"))
+        self.content_title.set_title(i18n_t(cur_k, fallback=cur_fb))
+        self.btn_refresh.set_tooltip_text(i18n_t("network.refresh", fallback="Actualizar") + " (Ctrl+R)")
+        self.btn_search.set_tooltip_text(i18n_t("search.quick_search", fallback="Búsqueda rápida") + " (Ctrl+K)")
+        self.gate_subtitle.set_text(i18n_t("lock.checking", fallback="Buscando servidor certificado..."))
+        for v in (self.view_overview, self.view_equipment, self.view_network, self.view_programs, self.view_system, self.view_dex):
+            if hasattr(v, "refresh_i18n"):
+                try:
+                    v.refresh_i18n()
+                except Exception:
+                    pass
+        if self._last_metrics:
+            self.view_overview.update_metrics(self._last_metrics)
+
+    def navigate_to(self, nav_id, subtab_id=None, search_query=None):
         row = self._nav_rows.get(nav_id)
         if row is not None:
             self.nav_list.select_row(row)
@@ -292,11 +343,13 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             if nav_id == "equipo":
                 self.view_equipment.select_subtab(subtab_id)
             elif nav_id == "red":
-                self.view_network.select_subtab(subtab_id)
+                self.view_network.select_subtab(subtab_id, search_query=search_query)
             elif nav_id == "programas":
-                self.view_programs.select_subtab(subtab_id)
+                self.view_programs.select_subtab(subtab_id, search_query=search_query)
             elif nav_id == "sistema":
                 self.view_system.select_subtab(subtab_id)
+        elif search_query and nav_id == "programas":
+            self.view_programs.set_search_filter(search_query)
 
     def _on_nav_row_selected(self, _lb, row):
         if row is None:
@@ -304,33 +357,33 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         nav_id = getattr(row, "nav_id", "inicio")
         self._active_page = nav_id
         self.content_stack.set_visible_child_name(nav_id)
-        label = next((lbl for nid, lbl, _ in self._nav_items if nid == nav_id), "Recursos")
-        self.content_title.set_title(label)
+        _lbl, key, fb = self._nav_labels.get(nav_id, (None, "app.brand", "Recursos"))
+        self.content_title.set_title(i18n_t(key, fallback=fb))
         if nav_id == "equipo":
             self.view_equipment.on_shown()
             if self._last_metrics:
                 self.view_equipment.update_metrics(self._last_metrics)
         elif nav_id == "red":
+            self.view_network.on_shown()
             if self._last_metrics:
                 self.view_network.update_metrics(self._last_metrics)
         elif nav_id == "programas":
+            self.view_programs.on_shown()
             if self._last_metrics:
                 self.view_programs.update_metrics(self._last_metrics)
         elif nav_id == "dex":
             self.view_dex.refresh_usb()
         elif nav_id == "sistema":
-            self.view_system.refresh_updates()
+            self.view_system.on_shown()
             if self._last_metrics:
                 self.view_system.update_metrics(self._last_metrics)
         self.split_view.set_show_content(True)
 
     def _open_global_search(self):
-        """Diálogo nativo GTK 4 de búsqueda global (Ctrl+K) en vistas, procesos, Docker, servicios, discos y LAN."""
-        dlg = Adw.Window(transient_for=self, modal=True, title="Búsqueda global")
-        dlg.set_default_size(560, 480)
+        dlg = Adw.Window(transient_for=self, modal=True, title=i18n_t("search.quick_search", fallback="Búsqueda global"))
+        dlg.set_default_size(580, 500)
         tb = Adw.ToolbarView()
-        hb = Adw.HeaderBar()
-        tb.add_top_bar(hb)
+        tb.add_top_bar(Adw.HeaderBar())
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_top(12)
@@ -339,7 +392,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         box.set_margin_end(14)
 
         entry = Gtk.SearchEntry()
-        entry.set_placeholder_text("Buscar vista, proceso, contenedor, servicio, disco o equipo LAN...")
+        entry.set_placeholder_text(i18n_t("search.quick_search", fallback="Buscar vista, proceso, contenedor, servicio, disco o LAN..."))
         box.append(entry)
 
         sc = Gtk.ScrolledWindow()
@@ -349,37 +402,48 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         lb.set_selection_mode(Gtk.SelectionMode.NONE)
         sc.set_child(lb)
         box.append(sc)
-
         tb.set_content(box)
         dlg.set_content(tb)
 
+        kctrl = Gtk.EventControllerKey.new()
+        kctrl.connect("key-pressed", lambda _c, kv, _kc, _st: (dlg.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        dlg.add_controller(kctrl)
+
         static_entries = [
-            ("Inicio · Resumen general", "KPIs, tráfico en vivo y estado del servidor", "inicio", None),
-            ("Equipo · CPU", "Procesador, núcleos, historial y temperaturas", "equipo", "cpu"),
-            ("Equipo · RAM", "Memoria activa, caché, buffers, Swap y ZRAM", "equipo", "ram"),
-            ("Equipo · GPU", "Acelerador gráfico, VRAM, potencia y procesos", "equipo", "gpu"),
-            ("Equipo · Almacenamiento", "Volúmenes, E/S de discos y temperaturas", "equipo", "storage"),
-            ("Red · Tráfico y Ping", "Gráficas WAN/LAN, interfaces e historial Ping", "red", "traffic"),
-            ("Red · Test de Velocidad", "Speedtest WAN, nodo local e historial", "red", "speedtest"),
-            ("Red · Mapa GeoIP", "Conexiones externas, filtros, IA y bloqueo", "red", "map"),
-            ("Red · Seguridad Fail2ban", "IPs bloqueadas, jails e historial completo", "red", "security"),
-            ("Red · DNS y DuckDNS", "Pi-hole 24h, dominios, clientes y logs DuckDNS", "red", "dns"),
-            ("Red · Dispositivos LAN y Router", "Inventario, Wake-on-LAN, apagado remoto y SSH router", "red", "lan"),
-            ("Programas · Procesos", "Procesos activos con orden por CPU o RAM", "programas", "processes"),
-            ("Programas · Contenedores Docker", "Iniciar, reiniciar y detener contenedores", "programas", "docker"),
-            ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services"),
-            ("Programas · Multimedia", "Emby, sesiones activas y torrents", "programas", "media"),
-            ("Programas · Bot de Telegram", "Mensajes, notificaciones, lista blanca y actividad", "programas", "bots"),
-            ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates"),
-            ("Sistema · Certificados", "Dispositivos autorizados, renombrar y revocar", "sistema", "devices"),
-            ("Sistema · Consola y Fallos", "Registros filtrables, fallos, IA y terminal VTE 4", "sistema", "console"),
-            ("Sistema · Manual Nativo", "Guía rápida de funciones y arquitectura", "sistema", "manual"),
-            ("Sistema · Preferencias", "Tema GNOME, idioma OTA y dirección de servidor", "sistema", "prefs"),
-            ("Samsung DeX USB", "Proyección de escritorio USB nativa (scrcpy + UHID)", "dex", None),
+            (i18n_t("nav.inicio", fallback="Inicio"), "KPIs, tráfico WAN/LAN y aparatos en casa", "inicio", None, None),
+            ("Equipo · CPU", "Procesador, núcleos, sondas térmicas e historial", "equipo", "cpu", None),
+            ("Equipo · RAM", "Memoria activa, caché, buffers, Swap y ZRAM", "equipo", "ram", None),
+            ("Equipo · GPU", "Sub-gráficas GPU, VRAM, potencia y procesos", "equipo", "gpu", None),
+            ("Equipo · Almacenamiento", "Volúmenes, E/S MB/s, temperaturas e historial", "equipo", "storage", None),
+            ("Red · Tráfico y Analítica", "WAN/LAN, Router 20m, Ping, Top Dominios/Países", "red", "traffic", None),
+            ("Red · Test de Velocidad", "Speedtest WAN, red local real e historial", "red", "speedtest", None),
+            ("Red · Mapa GeoIP", "Conexiones externas, clustering, IA y bloqueo", "red", "map", None),
+            ("Red · Seguridad Fail2ban", "IPs bloqueadas, jails e historial completo", "red", "security", None),
+            ("Red · DNS y DuckDNS", "Pi-hole 24h, dominios, clientes y logs DuckDNS", "red", "dns", None),
+            ("Red · Dispositivos LAN y Router", "Inventario, WoL, apagado remoto y SSH router", "red", "lan", None),
+            ("Programas · Procesos", "Gráfica apilada 24h + procesos por CPU/RAM/VRAM/ES", "programas", "processes", None),
+            ("Programas · Contenedores Docker", "Iniciar, reiniciar y detener contenedores", "programas", "docker", None),
+            ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services", None),
+            ("Programas · Multimedia", "Emby, últimos añadidos y torrents", "programas", "media", None),
+            ("Programas · Bot de Telegram", "Mensajes, switches, lista blanca y actividad", "programas", "bots", None),
+            ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates", None),
+            ("Sistema · Certificados", "Dispositivos autorizados, detalles, renombrar y revocar", "sistema", "devices", None),
+            ("Sistema · Consola y Fallos", "Consola 24h filtrable, fallos, IA y terminal VTE 4", "sistema", "console", None),
+            ("Sistema · Manual Nativo", "Guía completa con buscador", "sistema", "manual", None),
+            ("Sistema · Preferencias", "Tema GNOME, idioma OTA y nodos", "sistema", "prefs", None),
+            ("Samsung DeX USB", "Proyección de escritorio USB nativa (scrcpy + UHID)", "dex", None, None),
         ]
 
+        current_matches = []
+
+        def _open_match(nav_id, sub_id, sq):
+            dlg.close()
+            self.navigate_to(nav_id, sub_id, search_query=sq)
+
         def _populate():
+            nonlocal current_matches
             q = entry.get_text().strip().lower()
+            raw_q = entry.get_text().strip()
             child = lb.get_first_child()
             while child is not None:
                 nxt = child.get_next_sibling()
@@ -387,46 +451,51 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
                 child = nxt
 
             matches = []
-            for title, sub, nav_id, sub_id in static_entries:
+            for title, sub, nav_id, sub_id, sq in static_entries:
                 if not q or q in title.lower() or q in sub.lower():
-                    matches.append((title, sub, nav_id, sub_id))
+                    matches.append((title, sub, nav_id, sub_id, sq))
 
             data = self._last_metrics if isinstance(self._last_metrics, dict) else {}
             if q:
-                for p in (data.get("system_processes") or [])[:40]:
+                for p in (data.get("system_processes") or [])[:50]:
                     nm = str(p.get("name") or "")
                     if q in nm.lower() or q in str(p.get("pid") or ""):
-                        matches.append((f"Proceso · {nm}", f"PID {p.get('pid')} · CPU {float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}%", "programas", "processes"))
+                        matches.append((f"Proceso · {nm}", f"PID {p.get('pid')} · CPU {float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}%", "programas", "processes", nm))
                 for c in (data.get("docker_activities") or [])[:30]:
                     nm = str(c.get("name") or "")
                     if q in nm.lower() or q in str(c.get("image") or "").lower():
-                        matches.append((f"Docker · {nm}", str(c.get("status") or c.get("image") or ""), "programas", "docker"))
-                for s in (data.get("systemd_services") or [])[:40]:
+                        matches.append((f"Docker · {nm}", str(c.get("status") or c.get("image") or ""), "programas", "docker", nm))
+                for s in (data.get("systemd_services") or [])[:50]:
                     nm = str(s.get("name") or s.get("unit") or "")
                     if q in nm.lower() or q in str(s.get("description") or "").lower():
-                        matches.append((f"Servicio · {nm}", "Activo" if s.get("active") else "Detenido", "programas", "services"))
+                        matches.append((f"Servicio · {nm}", str(s.get("state") or ("active" if s.get("active") else "inactive")), "programas", "services", nm))
                 for d in (data.get("disks") or []):
                     nm = str(d.get("label") or d.get("mountpoint") or "")
                     if q in nm.lower() or q in str(d.get("device") or "").lower():
-                        matches.append((f"Disco · {nm}", str(d.get("mountpoint") or d.get("device") or ""), "equipo", "storage"))
-                for w in (data.get("wifi_clients") or [])[:40]:
+                        matches.append((f"Disco · {nm}", str(d.get("mountpoint") or d.get("device") or ""), "equipo", "storage", None))
+                for w in (data.get("wifi_clients") or [])[:60]:
                     nm = str(w.get("name") or w.get("hostname") or w.get("ip") or "")
                     if q in nm.lower() or q in str(w.get("ip") or "").lower() or q in str(w.get("mac") or "").lower():
-                        matches.append((f"LAN · {nm}", f"{w.get('ip') or ''} · {w.get('mac') or ''}", "red", "lan"))
+                        matches.append((f"LAN · {nm}", f"{w.get('ip') or ''} · {w.get('mac') or ''}", "red", "lan", raw_q))
 
-            if not matches:
-                lb.append(Adw.ActionRow(title="Sin resultados para tu búsqueda"))
+            current_matches = matches[:30]
+            if not current_matches:
+                lb.append(Adw.ActionRow(title=i18n_t("apps.no_results", fallback="Sin resultados para tu búsqueda")))
                 return
 
-            for title, sub, nav_id, sub_id in matches[:30]:
+            for title, sub, nav_id, sub_id, sq in current_matches:
                 row = Adw.ActionRow(title=title, subtitle=sub)
-                btn_go = Gtk.Button(label="Abrir")
+                btn_go = Gtk.Button(label=i18n_t("apps.details", fallback="Abrir"))
                 btn_go.set_valign(Gtk.Align.CENTER)
-                btn_go.connect("clicked", lambda _b, n=nav_id, s=sub_id: (dlg.close(), self.navigate_to(n, s)))
+                btn_go.connect("clicked", lambda _b, n=nav_id, s=sub_id, q_arg=sq: _open_match(n, s, q_arg))
                 row.add_suffix(btn_go)
                 lb.append(row)
 
         entry.connect("search-changed", lambda _e: _populate())
+        entry.connect(
+            "activate",
+            lambda _e: _open_match(current_matches[0][2], current_matches[0][3], current_matches[0][4]) if current_matches else None,
+        )
         _populate()
         dlg.present()
         entry.grab_focus()
@@ -442,32 +511,33 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         if ctrl_mod and keyval in (Gdk.KEY_k, Gdk.KEY_K) and self._is_authenticated:
             self._open_global_search()
             return True
-        if ctrl_mod and keyval in (Gdk.KEY_r, Gdk.KEY_R):
-            self._poll_metrics_once()
+        if ctrl_mod and keyval in (Gdk.KEY_r, Gdk.KEY_R) and self._is_authenticated:
+            self._poll_metrics_once(force=True)
             return True
         if ctrl_mod and keyval in (Gdk.KEY_1, Gdk.KEY_2, Gdk.KEY_3, Gdk.KEY_4, Gdk.KEY_5, Gdk.KEY_6):
             idx = keyval - Gdk.KEY_1
-            if 0 <= idx < len(self._nav_items):
-                self.navigate_to(self._nav_items[idx][0])
+            if 0 <= idx < len(self._nav_specs) and (self._is_authenticated or self._nav_specs[idx][0] == "dex"):
+                self.navigate_to(self._nav_specs[idx][0])
                 return True
         return False
 
     def _show_gate_state(self, mode, subtitle=""):
         self._is_authenticated = False
-        self.root_stack.set_visible_child_name("gate")
+        if not (self._start_in_dex and self._active_page == "dex"):
+            self.root_stack.set_visible_child_name("gate")
         if mode == "SCANNING":
             self.gate_spinner.set_visible(True)
             self.gate_spinner.start()
             self.unlock_box.set_visible(False)
             self.manual_box.set_visible(False)
-            self.gate_subtitle.set_text(subtitle or "Buscando servidor en la red local...")
+            self.gate_subtitle.set_text(subtitle or i18n_t("lock.checking", fallback="Buscando servidor en la red local..."))
         elif mode == "REVOKED":
             self.gate_spinner.stop()
             self.gate_spinner.set_visible(False)
             self.unlock_box.set_visible(True)
             self.manual_box.set_visible(True)
             self.gate_subtitle.set_text(
-                subtitle or "Dispositivo pendiente de certificación. Introduce la contraseña maestra del servidor."
+                subtitle or i18n_t("lock.desc", fallback="Dispositivo pendiente de certificación. Introduce la contraseña maestra.")
             )
             self.entry_master_pwd.grab_focus()
         else:
@@ -476,11 +546,12 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.unlock_box.set_visible(False)
             self.manual_box.set_visible(True)
             self.gate_subtitle.set_text(
-                subtitle or "No se encontró ningún servidor en tu red local. Introduce la IP o dominio HTTPS."
+                subtitle or i18n_t("native_ubuntu.no_sync_server", fallback="No se encontró servidor. Introduce IP LAN o dominio HTTPS.")
             )
 
-    def _start_discovery_async(self):
-        self._show_gate_state("SCANNING", "Conectando automáticamente con el servidor...")
+    def _start_discovery_async(self, background_only=False):
+        if not background_only:
+            self._show_gate_state("SCANNING", i18n_t("native_ubuntu.searching_node", fallback="Conectando automáticamente con el servidor..."))
 
         def _worker():
             if self._initial_manual_host:
@@ -497,35 +568,31 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
         def _done(state):
             if state == "CONNECTED":
-                self._enter_dashboard()
-            elif state == "REVOKED":
-                self._show_gate_state("REVOKED")
-            else:
-                self._show_gate_state("DISCONNECTED")
+                self._enter_dashboard(preserve_view=background_only)
+            elif not background_only:
+                self._show_gate_state("REVOKED" if state == "REVOKED" else "DISCONNECTED")
             return False
 
         threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
 
     def _connect_manual_from_gate(self):
         host = self.entry_gate_host.get_text().strip()
-        if not host:
-            return
-        self._reconnect_manual_host(host)
+        if host:
+            self._reconnect_manual_host(host)
 
     def _reconnect_manual_host(self, host):
         if not host:
             return
-        self._show_gate_state("SCANNING", f"Conectando con {host}...")
+        self._show_gate_state("SCANNING", f"{i18n_t('more.ubuntu_manual_connect_btn', fallback='Conectar')} {host}...")
 
         def _worker():
-            ok, msg = self.conn.set_manual_host(host)
-            return ok, msg
+            return self.conn.set_manual_host(host)
 
         def _done(res):
             ok, msg = res
             if ok:
                 self._enter_dashboard()
-                self.show_toast(f"Conectado a {self.conn.active_url}")
+                self.show_toast(f"{i18n_t('more.ubuntu_reconnected', fallback='Conectado a')} {self.conn.active_url}")
             elif msg == "REVOKED":
                 self._show_gate_state("REVOKED")
             else:
@@ -554,24 +621,27 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             if ok:
                 self.entry_master_pwd.set_text("")
                 self._enter_dashboard()
-                self.show_toast("Dispositivo certificado correctamente")
+                self.show_toast(i18n_t("more.native_verified", fallback="Dispositivo certificado correctamente"))
             else:
-                if code == 429:
-                    msg = "Demasiados intentos fallidos. Espera unos minutos."
-                else:
-                    msg = "Contraseña maestra incorrecta. Inténtalo de nuevo."
+                msg = (
+                    i18n_t("lock.master_pwd_locked", fallback="Demasiados intentos fallidos. Espera unos minutos.")
+                    if code == 429
+                    else i18n_t("lock.master_pwd_invalid", fallback="Contraseña maestra incorrecta.")
+                )
                 self.lbl_unlock_error.set_text(msg)
                 self.lbl_unlock_error.set_visible(True)
             return False
 
         threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
 
-    def _enter_dashboard(self):
+    def _enter_dashboard(self, preserve_view=False):
         self._is_authenticated = True
+        self._consecutive_net_failures = 0
         self.root_stack.set_visible_child_name("main")
         self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
-        self.navigate_to(self._active_page)
-        self._poll_metrics_once()
+        if not preserve_view:
+            self.navigate_to(self._active_page)
+        self._poll_metrics_once(force=True)
         if self._poll_timer_id is None:
             self._poll_timer_id = GLib.timeout_add(3000, self._on_poll_tick)
 
@@ -582,8 +652,29 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._poll_metrics_once()
         return True
 
-    def _poll_metrics_once(self):
-        if self._is_fetching or not self._is_authenticated:
+    def _auto_reconnect_async(self):
+        if self._is_reconnecting:
+            return
+        self._is_reconnecting = True
+        self.content_title.set_subtitle(i18n_t("status.reconnecting", fallback="Reconectando LAN/WAN..."))
+
+        def _worker():
+            self.conn.discover_server()
+            return self.conn.connection_mode
+
+        def _done(mode):
+            self._is_reconnecting = False
+            if mode in ("LAN", "WAN") and self.conn.active_url:
+                self._consecutive_net_failures = 0
+                self.content_title.set_subtitle(f"{mode} · {self.conn.active_url}")
+            elif mode == "REVOKED":
+                self._show_gate_state("REVOKED")
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
+
+    def _poll_metrics_once(self, force=False):
+        if (self._is_fetching and not force) or not self._is_authenticated:
             return
         self._is_fetching = True
 
@@ -596,25 +687,37 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             if code == 403 or self.conn.is_revoked:
                 self._show_gate_state("REVOKED")
                 return False
-            if isinstance(data, dict):
-                self._last_metrics = data
-                self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
-                sys_errs = data.get("system_errors") or {}
-                err_cnt = int(sys_errs.get("total_errors") or 0)
-                if err_cnt > 0:
-                    self.btn_alerts.set_label(f"⚠ {err_cnt} alerta" + ("s" if err_cnt != 1 else ""))
-                    self.btn_alerts.set_visible(True)
-                else:
-                    self.btn_alerts.set_visible(False)
-                self.view_overview.update_metrics(data)
-                if self._active_page == "equipo":
-                    self.view_equipment.update_metrics(data)
-                elif self._active_page == "red":
-                    self.view_network.update_metrics(data)
-                elif self._active_page == "programas":
-                    self.view_programs.update_metrics(data)
-                elif self._active_page == "sistema":
-                    self.view_system.update_metrics(data)
+            if not isinstance(data, dict):
+                self._consecutive_net_failures += 1
+                if self._consecutive_net_failures >= 3:
+                    self._auto_reconnect_async()
+                return False
+
+            self._consecutive_net_failures = 0
+            self._last_metrics = data
+            self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
+
+            sys_errs = data.get("system_errors_summary") or data.get("system_errors") or {}
+            err_cnt = int(sys_errs.get("total_errors") or sys_errs.get("total") or 0)
+            if err_cnt > 0:
+                self.btn_alerts.set_label(f"⚠ {err_cnt}")
+                self.btn_alerts.set_tooltip_text(
+                    i18n_t("overview.errors_banner", {"count": err_cnt}, fallback=f"{err_cnt} avisos del sistema")
+                )
+                self.btn_alerts.set_visible(True)
+            else:
+                self.btn_alerts.set_visible(False)
+
+            self.view_overview.update_metrics(data)
+            self.view_network.record_live_sample(data)
+            if self._active_page == "equipo":
+                self.view_equipment.update_metrics(data)
+            elif self._active_page == "red":
+                self.view_network.update_metrics(data)
+            elif self._active_page == "programas":
+                self.view_programs.update_metrics(data)
+            elif self._active_page == "sistema":
+                self.view_system.update_metrics(data)
             return False
 
         threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()

@@ -613,40 +613,18 @@ class ApiService(
         }
     }
 
-    suspend fun fetchMetrics(baseUrl: String): Pair<MetricsResponse?, Boolean> = withContext(Dispatchers.IO) {
-        try {
-            val url = "${baseUrl.trimEnd('/')}/api/metrics"
-            val reqBuilder = Request.Builder().url(url)
-            applyAuthAndTelemetryHeaders(reqBuilder)
-
-            client.newCall(reqBuilder.build()).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string() ?: return@withContext Pair(null, false)
-                    val metrics = gson.fromJson(body, MetricsResponse::class.java)
-
-                    // Autoguardado persistente del certificado / token recibido
-                    val receivedToken = metrics.authStatus?.token?.trim()
-                    if (!receivedToken.isNullOrEmpty() && receivedToken != securePreferences.deviceToken) {
-                        Log.i("RecursosCockpit", "Nuevo token certificado recibido y persistido en KeyStore")
-                        securePreferences.deviceToken = receivedToken
-                    }
-                    securePreferences.isCertRevoked = false
-
-                    // Autoguardado dinámico del dominio WAN público para uso exterior
-                    val learnedDomain = (metrics.versionInfo?.publicDomain ?: metrics.system?.publicDomain ?: "").trim()
-                    learnWanDomain(learnedDomain)
-                    Pair(metrics, false)
-                } else if (response.code == 403) {
-                    Log.w("RecursosCockpit", "Acceso denegado (HTTP 403): Certificado de dispositivo revocado en el servidor.")
-                    securePreferences.isCertRevoked = true
-                    Pair(null, true) // True = Revocado
-                } else {
-                    Pair(null, false)
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("RecursosCockpit", "Error consultando /api/metrics en $baseUrl: ${e.message}")
-            Pair(null, false)
+    private fun isRevocationResponse(body: String): Boolean {
+        return try {
+            val trimmed = body.trim()
+            if (!trimmed.startsWith("{")) return false
+            val obj = org.json.JSONObject(trimmed)
+            if (obj.optBoolean("revoked", false)) return true
+            val code = obj.optString("code", "").lowercase(Locale.ROOT)
+            val err = (obj.optString("error", "") + " " + obj.optString("message", "")).lowercase(Locale.ROOT)
+            code.contains("revoked") || code.contains("unauthorized") || code.contains("cert") ||
+                err.contains("revocad") || err.contains("certificad") || err.contains("no autorizado") || err.contains("unauthorized")
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -669,12 +647,19 @@ class ApiService(
             callClient.newCall(reqBuilder.build()).execute().use { response ->
                 val body = response.body?.string() ?: ""
                 if (response.code == 403) {
-                    securePreferences.isCertRevoked = true
+                    if (isRevocationResponse(body) || normPath.startsWith("/api/metrics") || normPath.startsWith("/api/health")) {
+                        securePreferences.isCertRevoked = true
+                    }
                     return@withContext Pair(null, 403)
                 }
                 if (response.isSuccessful) {
                     val obj = try {
-                        org.json.JSONObject(body.ifBlank { "{}" })
+                        val trimmed = body.trim()
+                        if (trimmed.startsWith("[")) {
+                            org.json.JSONObject().apply { put("items", org.json.JSONArray(trimmed)) }
+                        } else {
+                            org.json.JSONObject(trimmed.ifBlank { "{}" })
+                        }
                     } catch (_: Exception) {
                         org.json.JSONObject()
                     }
@@ -687,6 +672,158 @@ class ApiService(
             Log.w("RecursosCockpit", "GET $normPath falló: ${e.message}")
             Pair(null, 0)
         }
+    }
+
+    suspend fun apiGetJsonArray(
+        baseUrl: String,
+        path: String,
+        timeoutMs: Long = 6000L
+    ): Pair<org.json.JSONArray?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return@withContext Pair(null, 0)
+        val normPath = if (path.startsWith("/")) path else "/$path"
+        try {
+            val reqBuilder = Request.Builder().url("$cleanBase$normPath")
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val callClient = if (timeoutMs != 4500L) {
+                client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            } else {
+                client
+            }
+            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                val body = response.body?.string() ?: ""
+                if (response.code == 403) {
+                    if (isRevocationResponse(body)) securePreferences.isCertRevoked = true
+                    return@withContext Pair(null, 403)
+                }
+                if (response.isSuccessful) {
+                    val arr = try {
+                        val trimmed = body.trim()
+                        when {
+                            trimmed.startsWith("[") -> org.json.JSONArray(trimmed)
+                            trimmed.startsWith("{") -> {
+                                val obj = org.json.JSONObject(trimmed)
+                                obj.optJSONArray("devices") ?: obj.optJSONArray("items") ?: org.json.JSONArray()
+                            }
+                            else -> org.json.JSONArray()
+                        }
+                    } catch (_: Exception) {
+                        org.json.JSONArray()
+                    }
+                    Pair(arr, response.code)
+                } else {
+                    Pair(null, response.code)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "GET array $normPath falló: ${e.message}")
+            Pair(null, 0)
+        }
+    }
+
+    suspend fun fetchEntityHistory(
+        baseUrl: String,
+        kind: String,
+        entityId: String,
+        windowSec: Int = 3600,
+        limit: Int = 240
+    ): Pair<org.json.JSONObject?, Int> {
+        val encKind = java.net.URLEncoder.encode(kind, "UTF-8")
+        val encId = java.net.URLEncoder.encode(entityId, "UTF-8")
+        val qWindow = if (windowSec > 0) "window_sec=$windowSec" else "window_sec=all"
+        return apiGetJson(
+            baseUrl,
+            "/api/metrics/entity-history?kind=$encKind&id=$encId&$qWindow&limit=$limit",
+            timeoutMs = 8000L
+        )
+    }
+
+    suspend fun fetchProcessHistory(
+        baseUrl: String,
+        metric: String = "cpu",
+        hours: Int = 24
+    ): Pair<org.json.JSONObject?, Int> {
+        val encMetric = java.net.URLEncoder.encode(metric, "UTF-8")
+        return apiGetJson(
+            baseUrl,
+            "/api/metrics/process-history?hours=$hours&metric=$encMetric",
+            timeoutMs = 8000L
+        )
+    }
+
+    suspend fun runLocalSpeedtest(
+        baseUrl: String,
+        sizeMb: Int = 16
+    ): org.json.JSONObject = withContext(Dispatchers.IO) {
+        val result = org.json.JSONObject()
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) {
+            return@withContext result.put("ok", false).put("error", "No server")
+        }
+        try {
+            // 1. Medición de descarga + latencia local
+            val latencies = mutableListOf<Double>()
+            repeat(3) {
+                val t0 = System.nanoTime()
+                val reqPing = Request.Builder().url("$cleanBase/api/health").get()
+                applyAuthAndTelemetryHeaders(reqPing, includeTelemetry = false)
+                client.newCall(reqPing.build()).execute().use { r ->
+                    r.body?.close()
+                    if (r.isSuccessful) {
+                        latencies.add((System.nanoTime() - t0) / 1_000_000.0)
+                    }
+                }
+            }
+            val pingAvg = if (latencies.isNotEmpty()) latencies.average() else 0.0
+            val jitter = if (latencies.size > 1) {
+                latencies.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average()
+            } else 0.0
+
+            val tDlStart = System.nanoTime()
+            var dlBytes = 0L
+            val dlClient = client.newBuilder().readTimeout(25, TimeUnit.SECONDS).build()
+            val reqDl = Request.Builder().url("$cleanBase/api/net/speedtest/payload?mb=${sizeMb.coerceIn(2, 64)}").get()
+            applyAuthAndTelemetryHeaders(reqDl, includeTelemetry = false)
+            dlClient.newCall(reqDl.build()).execute().use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
+                val buf = ByteArray(32768)
+                r.body?.byteStream()?.use { ins ->
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        dlBytes += n
+                    }
+                }
+            }
+            val dlElapsedSec = ((System.nanoTime() - tDlStart) / 1_000_000_000.0).coerceAtLeast(0.05)
+            val dlMbps = (dlBytes * 8.0) / (dlElapsedSec * 1_000_000.0)
+
+            // 2. Medición de subida local
+            val uploadBytes = (minOf(sizeMb, 12).coerceAtLeast(2)) * 1024 * 1024
+            val upPayload = ByteArray(uploadBytes)
+            val tUlStart = System.nanoTime()
+            val reqUl = Request.Builder()
+                .url("$cleanBase/api/net/speedtest/payload")
+                .post(upPayload.toRequestBody("application/octet-stream".toMediaType()))
+            applyAuthAndTelemetryHeaders(reqUl, includeTelemetry = false)
+            dlClient.newCall(reqUl.build()).execute().use { r ->
+                r.body?.close()
+                if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
+            }
+            val ulElapsedSec = ((System.nanoTime() - tUlStart) / 1_000_000_000.0).coerceAtLeast(0.05)
+            val ulMbps = (uploadBytes * 8.0) / (ulElapsedSec * 1_000_000.0)
+
+            result.put("ok", true)
+            result.put("download_mbps", dlMbps)
+            result.put("upload_mbps", ulMbps)
+            result.put("ping_ms", pingAvg)
+            result.put("jitter_ms", jitter)
+            result.put("bytes_transferred", dlBytes + uploadBytes)
+        } catch (e: Exception) {
+            result.put("ok", false)
+            result.put("error", e.message ?: "Error speedtest LAN")
+        }
+        result
     }
 
     suspend fun apiPostJson(
@@ -706,8 +843,15 @@ class ApiService(
             callClient.newCall(reqBuilder.build()).execute().use { response ->
                 val body = response.body?.string() ?: ""
                 if (response.code == 403) {
-                    securePreferences.isCertRevoked = true
-                    return@withContext Pair(null, 403)
+                    if (isRevocationResponse(body)) {
+                        securePreferences.isCertRevoked = true
+                    }
+                    val errObj = try {
+                        org.json.JSONObject(body.ifBlank { "{}" })
+                    } catch (_: Exception) {
+                        org.json.JSONObject()
+                    }
+                    return@withContext Pair(errObj, 403)
                 }
                 val obj = try {
                     org.json.JSONObject(body.ifBlank { "{}" })
@@ -737,8 +881,15 @@ class ApiService(
             callClient.newCall(reqBuilder.build()).execute().use { response ->
                 val body = response.body?.string() ?: ""
                 if (response.code == 403) {
-                    securePreferences.isCertRevoked = true
-                    return@withContext Pair(null, 403)
+                    if (isRevocationResponse(body)) {
+                        securePreferences.isCertRevoked = true
+                    }
+                    val errObj = try {
+                        org.json.JSONObject(body.ifBlank { "{}" })
+                    } catch (_: Exception) {
+                        org.json.JSONObject()
+                    }
+                    return@withContext Pair(errObj, 403)
                 }
                 val obj = try {
                     org.json.JSONObject(body.ifBlank { "{}" })

@@ -2,20 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 Recursos Cockpit — Vistas 100 % Nativas en GTK 4 + Libadwaita
-Paridad funcional completa con la interfaz web para todos los dominios:
-- Inicio (Overview, KPIs, alertas del sistema, tráfico en vivo, latencia ping, seguridad)
-- Equipo (CPU + sensores térmicos + top procesos, RAM + top procesos, GPU, Almacenamiento, ventana histórica 1h/6h/24h)
-- Red (Tráfico WAN/LAN + historial Ping, Speedtest WAN/local + borrado, Mapa GeoIP + filtros/IA/limpiar,
-       Fail2ban + selector jail + historial completo, DNS/Pi-hole/Top clientes/DuckDNS logs,
-       Dispositivos LAN + WoL + apagado remoto + bóveda SSH router)
-- Programas (Procesos orden CPU/RAM, Docker con Start/Restart/Stop, Servicios systemd con Start/Restart/Stop,
-             Multimedia Emby/Torrents, Bot Telegram completo con switches/whitelist/actividad)
-- Sistema (4 versiones desacopladas Web/GitHub/Ubuntu/Android + Auto-Update + commits,
-           Dispositivos certificados con Renombrar/Revocar, Consola filtrable + Fallos/Unidades + IA + VTE 4,
-           Manual Nativo, Preferencias)
-- DeX USB (Exclusivo Ubuntu Nativo: scrcpy + adb)
+Paridad funcional completa con la interfaz web:
+- Modales transversales: ChartInspectorDialog (Live/20m/1h/6h/24h/Todo + pan) y NetworkDevicesDialog.
+- Confirmaciones Adw.AlertDialog para toda acción destructiva.
+- Inicio, Equipo, Red, Programas, Sistema y DeX USB alineados con server.py.
 """
 
+import math
 import os
 import threading
 import urllib.parse
@@ -24,13 +17,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 HAS_VTE = False
 Vte = None
 try:
     gi.require_version("Vte", "3.91")
     from gi.repository import Vte as _Vte
+
     Vte = _Vte
     HAS_VTE = True
 except Exception:
@@ -41,6 +35,7 @@ from native_charts import (
     HorizontalBarListWidget,
     NativeGeoMapWidget,
     RadialGaugeWidget,
+    StackedAreaChartWidget,
 )
 from native_core import (
     fmt_bytes,
@@ -68,6 +63,28 @@ def _run_bg(fn, on_done=None):
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def _is_http_ok(res):
+    if isinstance(res, tuple) and len(res) >= 2:
+        body, code = res[0], res[1]
+        if not (200 <= int(code or 0) < 300):
+            return False
+        if isinstance(body, dict) and body.get("_error"):
+            return False
+        return True
+    return False
+
+
+def _resp_body(res):
+    return res[0] if isinstance(res, tuple) and res else res
+
+
+def _resp_msg(res, default=""):
+    body = _resp_body(res)
+    if isinstance(body, dict):
+        return str(body.get("message") or body.get("error") or body.get("_error") or default)
+    return default
+
+
 def _clear_list_box(lb):
     child = lb.get_first_child()
     while child is not None:
@@ -76,7 +93,55 @@ def _clear_list_box(lb):
         child = nxt
 
 
-def _make_scrolled_clamp(max_width=1160):
+def _clear_container(box):
+    child = box.get_first_child()
+    while child is not None:
+        nxt = child.get_next_sibling()
+        box.remove(child)
+        child = nxt
+
+
+def _confirm_action(widget, heading, body, confirm_label, on_confirm, destructive=True):
+    root = widget.get_root()
+    parent = root if isinstance(root, Gtk.Window) else None
+    if hasattr(Adw, "AlertDialog"):
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        dlg.add_response("cancel", i18n_t("status.power_confirm_cancel", fallback="Cancelar"))
+        dlg.add_response("confirm", confirm_label)
+        if destructive:
+            dlg.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
+        else:
+            dlg.set_response_appearance("confirm", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+
+        def _on_chosen(d, result):
+            try:
+                resp = d.choose_finish(result)
+            except Exception:
+                resp = "cancel"
+            if resp == "confirm":
+                on_confirm()
+
+        dlg.choose(parent, None, _on_chosen)
+        return
+    on_confirm()
+
+
+def _get_conn_ai_signature(c):
+    direction = str(c.get("direction") or "outgoing").strip().lower()
+    proto = str(c.get("protocol") or "TCP").strip().upper()
+    l_port = int(c.get("local_port") or 0)
+    r_ip = str(c.get("remote_ip") or c.get("ip") or "").strip()
+    r_port = int(c.get("remote_port") or c.get("port") or 0)
+    dom = str(c.get("domain") or "").strip().lower()
+    svc = str(c.get("service") or "").strip()
+    proc = str(c.get("process") or "").strip()
+    isp = str(c.get("isp") or c.get("org") or "").strip()
+    return f"{direction}|{proto}|{l_port}|{r_ip}|{r_port}|{dom}|{svc}|{proc}|{isp}"
+
+
+def _make_scrolled_clamp(max_width=1180):
     sc = Gtk.ScrolledWindow()
     sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     sc.set_vexpand(True)
@@ -118,8 +183,13 @@ def _make_card_frame(widget):
 
 
 def _make_subtab_bar(tabs, on_select):
-    """Barra segmentada nativa para subsecciones de cada dominio."""
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    """Barra segmentada horizontal con scroll automático si supera el ancho de la ventana."""
+    sc = Gtk.ScrolledWindow()
+    sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+    sc.set_propagate_natural_height(True)
+    sc.set_hexpand(True)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
     box.add_css_class("linked")
     box.set_halign(Gtk.Align.START)
     first_btn = None
@@ -134,11 +204,467 @@ def _make_subtab_bar(tabs, on_select):
         btn.connect("toggled", lambda b, tid=tab_id: on_select(tid) if b.get_active() else None)
         box.append(btn)
         btns[tab_id] = btn
-    return box, btns
+    sc.set_child(box)
+    return sc, btns
+
+
+def _select_subtab_safe(btns, stack, tid, on_load=None):
+    btn = btns.get(tid)
+    if btn is not None and not btn.get_active():
+        btn.set_active(True)
+    else:
+        stack.set_visible_child_name(tid)
+        if callable(on_load):
+            on_load(tid)
+
+
+class ChartInspectorDialog(Adw.Window):
+    """Modal interactivo de inspección histórica SQLite (En vivo/20m/1h/6h/24h/Todo + retroceso/avance)."""
+
+    def __init__(
+        self,
+        parent,
+        conn,
+        title,
+        subtitle="",
+        kind="metrics",
+        series_specs=None,
+        entity_kind=None,
+        entity_id=None,
+        unit="%",
+        fixed_max=None,
+        right_unit="°C",
+        right_max=100.0,
+    ):
+        super().__init__(
+            transient_for=parent if isinstance(parent, Gtk.Window) else None,
+            modal=True,
+            title=title,
+        )
+        self.set_default_size(860, 560)
+        self.conn = conn
+        self.kind = kind
+        self.series_specs = list(series_specs or [])
+        self.entity_kind = entity_kind
+        self.entity_id = entity_id
+        self.unit = unit
+        self.fixed_max = fixed_max
+        self.right_unit = right_unit
+        self.right_max = right_max
+        self._preset = "1200"
+        self._before_ts = None
+        self._after_ts = None
+        self._meta = {}
+
+        tb = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        hb.set_title_widget(Adw.WindowTitle(title=title, subtitle=subtitle or "recursos_history.db"))
+        tb.add_top_bar(hb)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_margin_top(12)
+        body.set_margin_bottom(14)
+        body.set_margin_start(14)
+        body.set_margin_end(14)
+
+        preset_bar, _ = _make_subtab_bar(
+            [
+                ("live", i18n_t("charts.presets.live", fallback="5m")),
+                ("1200", i18n_t("charts.presets.1200", fallback="20m")),
+                ("3600", i18n_t("charts.presets.3600", fallback="1h")),
+                ("21600", i18n_t("charts.presets.21600", fallback="6h")),
+                ("86400", i18n_t("charts.presets.86400", fallback="24h")),
+                ("all", i18n_t("charts.presets.all", fallback="Todo")),
+            ],
+            self._on_preset,
+        )
+        # Por defecto marcamos 20m si queremos mostrar BD ya o 5m
+        body.append(preset_bar)
+
+        self.chart = AreaChartWidget(title=title, unit=unit, height=280)
+        body.append(_make_card_frame(self.chart))
+
+        nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.btn_oldest = Gtk.Button(label=i18n_t("charts.oldest", fallback="Más antiguo"))
+        self.btn_back = Gtk.Button(label=f"◀ {i18n_t('charts.step_back', fallback='Retroceder')}")
+        self.btn_fwd = Gtk.Button(label=f"{i18n_t('charts.step_forward', fallback='Avanzar')} ▶")
+        self.btn_live = Gtk.Button(label=i18n_t("charts.back_to_live", fallback="En vivo"))
+        self.btn_live.add_css_class("suggested-action")
+        self.btn_oldest.connect("clicked", lambda _b: self._step_oldest())
+        self.btn_back.connect("clicked", lambda _b: self._step_back())
+        self.btn_fwd.connect("clicked", lambda _b: self._step_forward())
+        self.btn_live.connect("clicked", lambda _b: self._reset_live())
+        for b in (self.btn_oldest, self.btn_back, self.btn_fwd, self.btn_live):
+            nav_box.append(b)
+        self.lbl_range = _make_mono_label("—", ["dim-label"])
+        self.lbl_range.set_hexpand(True)
+        nav_box.append(self.lbl_range)
+        body.append(nav_box)
+
+        self.stats_label = Gtk.Label(label="", xalign=0.0, wrap=True)
+        self.stats_label.add_css_class("monospace")
+        body.append(self.stats_label)
+
+        tb.set_content(body)
+        self.set_content(tb)
+
+        kctrl = Gtk.EventControllerKey.new()
+        kctrl.connect("key-pressed", lambda _c, kv, _kc, _st: (self.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        self.add_controller(kctrl)
+
+        self._load()
+
+    def _on_preset(self, p):
+        self._preset = p
+        self._before_ts = None
+        self._after_ts = None
+        self._load()
+
+    def _win_seconds(self):
+        return 300 if self._preset == "live" else (None if self._preset == "all" else int(self._preset))
+
+    def _step_oldest(self):
+        oldest = self._meta.get("oldest_ts")
+        if oldest is None:
+            return
+        span = self._win_seconds() or 3600
+        self._after_ts = oldest
+        self._before_ts = oldest + span
+        self._load()
+
+    def _step_back(self):
+        ws = self._meta.get("window_start_ts")
+        if ws is None:
+            return
+        span = self._win_seconds() or 3600
+        self._before_ts = ws
+        self._after_ts = ws - span
+        self._load()
+
+    def _step_forward(self):
+        we = self._meta.get("window_end_ts")
+        if we is None:
+            return
+        span = self._win_seconds() or 3600
+        self._after_ts = we
+        self._before_ts = we + span
+        self._load()
+
+    def _reset_live(self):
+        self._before_ts = None
+        self._after_ts = None
+        self._load()
+
+    def _load(self):
+        win_arg = "all" if self._preset == "all" else str(300 if self._preset == "live" else int(self._preset))
+
+        def _req():
+            if self.kind == "ping":
+                d, c = self.conn.api_get_ping_history(win_arg, self._before_ts, self._after_ts, limit=180)
+                return d if c == 200 else None
+            if self.kind == "entity":
+                d, c = self.conn.api_get_entity_history(
+                    self.entity_kind, self.entity_id, win_arg, self._before_ts, self._after_ts, limit=240
+                )
+                if c == 200 and isinstance(d, dict) and int(d.get("returned_samples") or 0) > 0:
+                    return d
+                if self.entity_kind == "router":
+                    d2, c2 = self.conn.api_get_metrics_history(win_arg, self._before_ts, self._after_ts, limit=240)
+                    return d2 if c2 == 200 else d
+                return d if c == 200 else None
+            d, c = self.conn.api_get_metrics_history(win_arg, self._before_ts, self._after_ts, limit=240)
+            return d if c == 200 else None
+
+        def _done(res):
+            if not isinstance(res, dict):
+                return
+            self._meta = res
+            self.btn_back.set_sensitive(bool(res.get("has_older")))
+            self.btn_oldest.set_sensitive(bool(res.get("has_older")))
+            self.btn_fwd.set_sensitive(bool(res.get("has_newer")))
+
+            ser = res.get("series") or {}
+            ts = ser.get("date_timestamps") or ser.get("timestamps") or []
+            total_s = int(res.get("total_samples") or 0)
+            ret_s = int(res.get("returned_samples") or len(ts))
+            t_start = ts[0] if ts else "—"
+            t_end = ts[-1] if ts else "—"
+            self.lbl_range.set_text(f"{t_start} → {t_end} ({ret_s}/{total_s})")
+
+            items = []
+            if self.kind == "ping":
+                lvl_cycle = ["info", "nominal", "warning", "secondary"]
+                for idx, tgt in enumerate((ser.get("targets") or [])[:4]):
+                    items.append(
+                        {
+                            "label": str(tgt.get("label") or tgt.get("ip") or f"Ping {idx+1}"),
+                            "data": tgt.get("data") or [],
+                            "level": lvl_cycle[idx % len(lvl_cycle)],
+                            "unit": "ms",
+                            "axis": "left",
+                        }
+                    )
+            elif self.entity_kind == "cpu_sensor" and self.entity_id == "*" and isinstance(ser.get("probes"), dict):
+                lvl_cycle = ["thermal", "critical", "warning", "info", "secondary", "nominal"]
+                for idx, (lbl, arr) in enumerate(list(ser["probes"].items())[:6]):
+                    items.append(
+                        {
+                            "label": str(lbl),
+                            "data": arr or [],
+                            "level": lvl_cycle[idx % len(lvl_cycle)],
+                            "unit": "°C",
+                            "axis": "left",
+                        }
+                    )
+            elif self.entity_kind == "cpu_sensor" and isinstance(ser.get("temp_c"), list):
+                items.append(
+                    {
+                        "label": str(self.entity_id or "°C"),
+                        "data": ser.get("temp_c") or [],
+                        "level": "thermal",
+                        "unit": "°C",
+                        "axis": "left",
+                    }
+                )
+            else:
+                for sp in self.series_specs:
+                    key = sp.get("key")
+                    arr = ser.get(key) or []
+                    if not arr and key == "disk_temp":
+                        continue
+                    if key == "disk_temp" and not any(v and float(v) > 0 for v in arr):
+                        continue
+                    items.append(
+                        {
+                            "label": sp.get("label") or key,
+                            "data": arr,
+                            "level": sp.get("level") or "nominal",
+                            "unit": sp.get("unit") or self.unit,
+                            "axis": sp.get("axis") or "left",
+                            "dashed": bool(sp.get("dashed", False)),
+                            "fill_alpha": sp.get("fill_alpha"),
+                        }
+                    )
+
+            self.chart.set_multi_series(
+                items,
+                unit=self.unit,
+                fixed_max=self.fixed_max,
+                timestamps=ts,
+                right_unit=self.right_unit,
+                right_max=self.right_max,
+            )
+
+            stat_lines = []
+            for it in items[:4]:
+                nums = [float(v) for v in (it.get("data") or []) if v is not None]
+                if nums:
+                    u = it.get("unit") or ""
+                    stat_lines.append(
+                        f"{it['label']}: {i18n_t('charts.min_val', fallback='Mín')} {min(nums):.1f} {u} · "
+                        f"{i18n_t('charts.avg_val', fallback='Med')} {sum(nums)/len(nums):.1f} {u} · "
+                        f"{i18n_t('charts.max_val', fallback='Máx')} {max(nums):.1f} {u}"
+                    )
+            self.stats_label.set_text("   |   ".join(stat_lines))
+
+        _run_bg(_req, _done)
+
+
+class NetworkDevicesDialog(Adw.Window):
+    """Modal de inventario completo de dispositivos y velocidad WAN/LAN en tiempo real."""
+
+    def __init__(self, parent, conn, on_toast, initial_tab="devices"):
+        super().__init__(
+            transient_for=parent if isinstance(parent, Gtk.Window) else None,
+            modal=True,
+            title=i18n_t("overview.devices_modal_title", fallback="Dispositivos y Tráfico de Red"),
+        )
+        self.set_default_size(820, 620)
+        self.conn = conn
+        self.on_toast = on_toast
+        self._devices = []
+        self._summary = {}
+        self._filter_src = "online"
+
+        tb = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        btn_ref = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        btn_ref.connect("clicked", lambda _b: self._load(force=True))
+        hb.pack_end(btn_ref)
+        tb.add_top_bar(hb)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_top(10)
+        body.set_margin_bottom(12)
+        body.set_margin_start(14)
+        body.set_margin_end(14)
+
+        self.stack = Gtk.Stack()
+        tab_bar, self._tab_btns = _make_subtab_bar(
+            [
+                ("devices", i18n_t("network.subtabs.devices", fallback="Dispositivos")),
+                ("bandwidth", i18n_t("overview.tab_bandwidth_live", fallback="Velocidad en vivo")),
+            ],
+            lambda tid: self.stack.set_visible_child_name(tid),
+        )
+        body.append(tab_bar)
+
+        # Tab Dispositivos
+        dev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        filt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fbar, _ = _make_subtab_bar(
+            [("online", "Conectados"), ("all", "Todos"), ("asus", "Router"), ("pihole", "Pi-hole")],
+            self._on_filter_src,
+        )
+        self.entry_q = Gtk.SearchEntry()
+        self.entry_q.set_placeholder_text(i18n_t("network.search_devices", fallback="Buscar dispositivo, IP o MAC..."))
+        self.entry_q.set_hexpand(True)
+        self.entry_q.connect("search-changed", lambda _e: self._render())
+        filt_row.append(fbar)
+        filt_row.append(self.entry_q)
+        dev_box.append(filt_row)
+
+        sc1 = Gtk.ScrolledWindow()
+        sc1.set_vexpand(True)
+        self.dev_list = Gtk.ListBox()
+        self.dev_list.add_css_class("boxed-list")
+        self.dev_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        sc1.set_child(self.dev_list)
+        dev_box.append(sc1)
+        self.stack.add_named(dev_box, "devices")
+
+        # Tab Velocidad
+        bw_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.lbl_bw_kpi = Gtk.Label(label="—", xalign=0.0, wrap=True)
+        self.lbl_bw_kpi.add_css_class("monospace")
+        bw_box.append(_make_card_frame(self.lbl_bw_kpi))
+
+        sc2 = Gtk.ScrolledWindow()
+        sc2.set_vexpand(True)
+        self.bw_list = Gtk.ListBox()
+        self.bw_list.add_css_class("boxed-list")
+        self.bw_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        sc2.set_child(self.bw_list)
+        bw_box.append(sc2)
+        self.stack.add_named(bw_box, "bandwidth")
+
+        self.stack.set_vexpand(True)
+        body.append(self.stack)
+        tb.set_content(body)
+        self.set_content(tb)
+
+        _select_subtab_safe(self._tab_btns, self.stack, initial_tab)
+
+        kctrl = Gtk.EventControllerKey.new()
+        kctrl.connect("key-pressed", lambda _c, kv, _kc, _st: (self.close(), True)[1] if kv == Gdk.KEY_Escape else False)
+        self.add_controller(kctrl)
+        self._load(force=False)
+
+    def _on_filter_src(self, src):
+        self._filter_src = src
+        self._render()
+
+    def _load(self, force=False):
+        path = "/api/network/devices-db?refresh=1" if force else "/api/network/devices-db"
+        _run_bg(lambda: self.conn.api_get(path, timeout=8.0), self._on_loaded)
+
+    def _on_loaded(self, res):
+        if not _is_http_ok(res):
+            return
+        data = _resp_body(res) or {}
+        self._devices = data.get("devices") or []
+        self._summary = data.get("summary") or {}
+        self._render()
+
+    def _render(self):
+        q = self.entry_q.get_text().strip().lower()
+        _clear_list_box(self.dev_list)
+        _clear_list_box(self.bw_list)
+
+        s = self._summary
+        wan_d = fmt_speed(s.get("router_wan_rx_bytes_sec") or 0)
+        wan_u = fmt_speed(s.get("router_wan_tx_bytes_sec") or 0)
+        lan_t = fmt_speed((s.get("router_lan_rx_bytes_sec") or 0) + (s.get("router_lan_tx_bytes_sec") or 0))
+        src_lbl = s.get("router_traffic_source") or s.get("router_model") or "LAN"
+        self.lbl_bw_kpi.set_text(
+            f"WAN ↓ {wan_d}   ↑ {wan_u}   |   LAN {lan_t}   |   {src_lbl}   |   "
+            f"{s.get('online_clients', 0)}/{len(self._devices)} online"
+        )
+
+        items = []
+        for d in self._devices:
+            online = bool(d.get("online") or d.get("is_online"))
+            sources = [str(x).lower() for x in (d.get("sources") or [])]
+            if self._filter_src == "online" and not online:
+                continue
+            if self._filter_src == "asus" and not (d.get("asus_node") or "asus" in sources or "router" in sources):
+                continue
+            if self._filter_src == "pihole" and not (int(d.get("pihole_queries") or 0) > 0 or "pihole" in sources):
+                continue
+            hay = f"{d.get('name', '')} {d.get('ip', '')} {d.get('mac', '')} {d.get('vendor', '')}".lower()
+            if q and q not in hay:
+                continue
+            items.append(d)
+
+        for d in items[:120]:
+            nm = str(d.get("name") or d.get("ip") or "Equipo")
+            ip = str(d.get("ip") or "")
+            mac = str(d.get("mac") or "")
+            online = bool(d.get("online") or d.get("is_online"))
+            band = d.get("band") or d.get("conn_type") or ""
+            sub = f"{ip or '—'} · {mac or '—'} · {band} · {'Online' if online else d.get('last_seen') or 'Offline'}".strip(" ·")
+            row = Adw.ActionRow(title=nm, subtitle=sub)
+            row.add_suffix(_make_mono_label(f"↓ {fmt_speed(d.get('wan_speed_down') or d.get('speed_down') or 0)}"))
+            if mac and not d.get("is_server") and not d.get("is_gateway"):
+                b_wol = Gtk.Button(label="WoL")
+                b_wol.set_valign(Gtk.Align.CENTER)
+                b_wol.connect(
+                    "clicked",
+                    lambda _b, m=mac, i=ip, n=nm: _run_bg(
+                        lambda: self.conn.api_post("/api/wol/wake", {"mac": m, "ip": i, "name": n}),
+                        lambda r: self.on_toast(_resp_msg(r, f"WoL → {n}")),
+                    ),
+                )
+                row.add_suffix(b_wol)
+            if online and ip and not d.get("is_server") and not d.get("is_gateway"):
+                b_off = Gtk.Button(label=i18n_t("overview.sleep_btn", fallback="Apagar"))
+                b_off.add_css_class("destructive-action")
+                b_off.set_valign(Gtk.Align.CENTER)
+                b_off.connect(
+                    "clicked",
+                    lambda _b, m=mac, i=ip, n=nm: _confirm_action(
+                        self,
+                        i18n_t("status.power_confirm_title", fallback="¿Apagar dispositivo?"),
+                        f"{n} ({i})",
+                        i18n_t("overview.sleep_btn", fallback="Apagar"),
+                        lambda: _run_bg(
+                            lambda: self.conn.api_post("/api/wol/shutdown", {"mac": m, "ip": i, "name": n}),
+                            lambda r: self.on_toast(_resp_msg(r, f"Apagado enviado a {n}")),
+                        ),
+                    ),
+                )
+                row.add_suffix(b_off)
+            self.dev_list.append(row)
+
+        by_bw = sorted(
+            self._devices,
+            key=lambda x: float(x.get("wan_speed_down") or x.get("speed_down") or 0)
+            + float(x.get("wan_speed_up") or x.get("speed_up") or 0)
+            + float(x.get("lan_speed_down") or 0),
+            reverse=True,
+        )
+        for d in by_bw[:80]:
+            nm = str(d.get("name") or d.get("ip") or "Equipo")
+            wd = float(d.get("wan_speed_down") or d.get("speed_down") or 0)
+            wu = float(d.get("wan_speed_up") or d.get("speed_up") or 0)
+            lan = float(d.get("lan_speed_down") or 0) + float(d.get("lan_speed_up") or 0)
+            row = Adw.ActionRow(title=nm, subtitle=f"{d.get('ip') or ''} · {d.get('band') or ''}".strip(" ·"))
+            row.add_suffix(_make_mono_label(f"↓ {fmt_speed(wd)}  ↑ {fmt_speed(wu)}  · LAN {fmt_speed(lan)}"))
+            self.bw_list.append(row)
 
 
 class OverviewView(Gtk.Box):
-    """Vista Inicio: KPIs ejecutivos, alertas del sistema, tráfico en vivo, latencia y accesos rápidos."""
+    """Vista Inicio: Hero ejecutivo, anillos clicables, 4 gráficas dual-axis expandibles, discos y aparatos."""
 
     def __init__(self, conn, on_toast, on_navigate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -146,36 +672,55 @@ class OverviewView(Gtk.Box):
         self.on_toast = on_toast
         self.on_navigate = on_navigate
         self._cpu_hist = []
-        self._ram_hist = []
+        self._cpu_temp_hist = []
+        self._gpu_hist = []
+        self._gpu_temp_hist = []
         self._wan_rx_hist = []
         self._wan_tx_hist = []
+        self._lan_rx_hist = []
+        self._lan_tx_hist = []
+        self._last_data = {}
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
 
-        # Banner de alertas del sistema (visible solo si hay fallos activos)
-        self.alerts_group = Adw.PreferencesGroup(title="Alertas del Sistema")
+        # Banner de alertas + botón Simplificar fallos con IA
+        self.alerts_group = Adw.PreferencesGroup(title=i18n_t("more.system_health_title", fallback="Alertas del Sistema"))
         self.alerts_group.set_visible(False)
-        self.row_alerts = Adw.ActionRow(title="Sin fallos activos", subtitle="")
-        btn_open_alerts = Gtk.Button(label="Abrir consola")
+        self.row_alerts = Adw.ActionRow(title="", subtitle="")
+        btn_ai = Gtk.Button(label=i18n_t("more.ai_fault_simplify_btn", fallback="Simplificar con IA"))
+        btn_ai.add_css_class("suggested-action")
+        btn_ai.set_valign(Gtk.Align.CENTER)
+        btn_ai.connect("clicked", lambda _b: self._simplify_overview_faults())
+        btn_open_alerts = Gtk.Button(label=i18n_t("console.title", fallback="Abrir consola"))
         btn_open_alerts.add_css_class("warning")
         btn_open_alerts.set_valign(Gtk.Align.CENTER)
         btn_open_alerts.connect("clicked", lambda _b: self.on_navigate("sistema", "console"))
+        self.row_alerts.add_suffix(btn_ai)
         self.row_alerts.add_suffix(btn_open_alerts)
         self.alerts_group.add(self.row_alerts)
+        self.row_alerts_ai = Adw.ActionRow(title="IA", subtitle="")
+        self.row_alerts_ai.set_visible(False)
+        self.alerts_group.add(self.row_alerts_ai)
         body.append(self.alerts_group)
 
-        # Hero estado del servidor
-        self.hero_group = Adw.PreferencesGroup(
-            title=i18n_t("nav.overview", fallback="Resumen del Servidor")
-        )
+        # Hero estado del servidor + chips interactivos de dispositivos y velocidad
+        self.hero_group = Adw.PreferencesGroup(title=i18n_t("nav.inicio", fallback="Resumen del Servidor"))
         self.row_host = Adw.ActionRow(title="Servidor", subtitle="Conectando...")
+        self.btn_hero_devs = Gtk.Button(label="0 equipos")
+        self.btn_hero_devs.set_valign(Gtk.Align.CENTER)
+        self.btn_hero_devs.connect("clicked", lambda _b: self._open_devices_modal("devices"))
+        self.btn_hero_bw = Gtk.Button(label="↓ 0 / ↑ 0")
+        self.btn_hero_bw.set_valign(Gtk.Align.CENTER)
+        self.btn_hero_bw.connect("clicked", lambda _b: self._open_devices_modal("bandwidth"))
         self.lbl_uptime = _make_mono_label("—", ["dim-label"])
+        self.row_host.add_suffix(self.btn_hero_devs)
+        self.row_host.add_suffix(self.btn_hero_bw)
         self.row_host.add_suffix(self.lbl_uptime)
         self.hero_group.add(self.row_host)
         body.append(self.hero_group)
 
-        # Anillos KPI (CPU, RAM, GPU, Disco)
+        # 4 Anillos KPI clicables
         kpi_flow = Gtk.FlowBox()
         kpi_flow.set_selection_mode(Gtk.SelectionMode.NONE)
         kpi_flow.set_homogeneous(True)
@@ -184,82 +729,221 @@ class OverviewView(Gtk.Box):
         kpi_flow.set_row_spacing(12)
         kpi_flow.set_column_spacing(12)
 
-        self.gauge_cpu = RadialGaugeWidget(title="CPU")
-        self.gauge_ram = RadialGaugeWidget(title="RAM")
-        self.gauge_gpu = RadialGaugeWidget(title="GPU")
-        self.gauge_disk = RadialGaugeWidget(title=i18n_t("nav.storage", fallback="Disco"))
+        self.gauge_cpu = RadialGaugeWidget(title="CPU", on_click=lambda: self.on_navigate("equipo", "cpu"))
+        self.gauge_ram = RadialGaugeWidget(title="RAM", on_click=lambda: self.on_navigate("equipo", "ram"))
+        self.gauge_gpu = RadialGaugeWidget(title="GPU", on_click=lambda: self.on_navigate("equipo", "gpu"))
+        self.gauge_disk = RadialGaugeWidget(
+            title=i18n_t("hardware.storage.title", fallback="Disco"),
+            on_click=lambda: self.on_navigate("equipo", "storage"),
+        )
         for g in (self.gauge_cpu, self.gauge_ram, self.gauge_gpu, self.gauge_disk):
             kpi_flow.append(_make_card_frame(g))
         body.append(kpi_flow)
 
-        # Gráficas en vivo (CPU/RAM + Tráfico WAN)
-        charts_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        charts_grid.set_homogeneous(True)
-        self.chart_sys = AreaChartWidget(title="CPU / RAM", unit="%", height=164, primary_level="nominal", secondary_level="info")
-        self.chart_net = AreaChartWidget(title="Tráfico WAN (RX / TX)", unit="B/s", height=164, primary_level="info", secondary_level="secondary")
-        charts_grid.append(_make_card_frame(self.chart_sys))
-        charts_grid.append(_make_card_frame(self.chart_net))
-        body.append(charts_grid)
+        # 4 Gráficas en vivo (CPU+°C, GPU+°C, WAN Router/Host, LAN) en FlowBox responsive
+        charts_flow = Gtk.FlowBox()
+        charts_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        charts_flow.set_homogeneous(True)
+        charts_flow.set_max_children_per_line(2)
+        charts_flow.set_min_children_per_line(1)
+        charts_flow.set_row_spacing(12)
+        charts_flow.set_column_spacing(12)
 
-        # Resumen de Red, Latencia y Seguridad
-        self.net_group = Adw.PreferencesGroup(title=i18n_t("nav.network", fallback="Red y Seguridad"))
-        self.row_wan = Adw.ActionRow(title="Tráfico WAN", subtitle="Entrada / Salida en tiempo real")
-        self.lbl_wan = _make_mono_label("—")
-        self.row_wan.add_suffix(self.lbl_wan)
-        self.net_group.add(self.row_wan)
+        self.chart_cpu = AreaChartWidget(
+            title=i18n_t("hardware.cpu.title", fallback="Procesador (CPU)"),
+            unit="%",
+            height=172,
+            primary_level="nominal",
+            on_expand=lambda: self._expand_chart(
+                i18n_t("hardware.cpu.title", fallback="Procesador (CPU)"),
+                "metrics",
+                [
+                    {"key": "cpu", "label": "CPU %", "unit": "%", "axis": "left", "level": "nominal"},
+                    {"key": "cpu_temp", "label": i18n_t("hardware.cpu.series_temp", fallback="Temperatura"), "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+                ],
+                unit="%",
+                fixed_max=100.0,
+            ),
+        )
+        self.chart_gpu = AreaChartWidget(
+            title=i18n_t("hardware.gpu.title", fallback="Tarjeta Gráfica (GPU)"),
+            unit="%",
+            height=172,
+            primary_level="secondary",
+            on_expand=lambda: self._expand_chart(
+                i18n_t("hardware.gpu.title", fallback="Tarjeta Gráfica (GPU)"),
+                "metrics",
+                [
+                    {"key": "gpu", "label": "GPU %", "unit": "%", "axis": "left", "level": "secondary"},
+                    {"key": "gpu_temp", "label": i18n_t("hardware.gpu.series_temp", fallback="Temp GPU"), "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+                ],
+                unit="%",
+                fixed_max=100.0,
+            ),
+        )
+        self.chart_wan = AreaChartWidget(
+            title=i18n_t("hardware.net.router_wan_title", fallback="Router al Exterior (WAN)"),
+            unit="MB/s",
+            height=172,
+            primary_level="nominal",
+            secondary_level="info",
+            on_expand=lambda: self._expand_wan(),
+        )
+        self.chart_lan = AreaChartWidget(
+            title=i18n_t("hardware.net.local_net", fallback="Comunicación Local (LAN)"),
+            unit="MB/s",
+            height=172,
+            primary_level="secondary",
+            secondary_level="warning",
+            on_expand=lambda: self._expand_chart(
+                i18n_t("hardware.net.local_net", fallback="Comunicación Local (LAN)"),
+                "metrics",
+                [
+                    {"key": "net_lan_rx", "label": i18n_t("hardware.net.lan_download", fallback="Descarga LAN"), "unit": "MB/s", "axis": "left", "level": "secondary"},
+                    {"key": "net_lan_tx", "label": i18n_t("hardware.net.lan_upload", fallback="Subida LAN"), "unit": "MB/s", "axis": "left", "level": "warning"},
+                ],
+                unit="MB/s",
+            ),
+        )
+        for ch in (self.chart_cpu, self.chart_gpu, self.chart_wan, self.chart_lan):
+            charts_flow.append(_make_card_frame(ch))
+        body.append(charts_flow)
 
-        self.row_lan = Adw.ActionRow(title="Tráfico LAN", subtitle="Red local y dispositivos conectados")
-        self.lbl_lan = _make_mono_label("—")
-        self.row_lan.add_suffix(self.lbl_lan)
-        self.net_group.add(self.row_lan)
+        # Almacenamiento principal por pool (con botón de historial individual)
+        self.disks_list = Gtk.ListBox()
+        self.disks_list.add_css_class("boxed-list")
+        self.disks_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        disks_grp = Adw.PreferencesGroup(title=i18n_t("hardware.storage.title", fallback="Almacenamiento"))
+        disks_grp.add(self.disks_list)
+        body.append(disks_grp)
 
-        self.row_ping = Adw.ActionRow(title="Latencia Ping", subtitle="Objetivos monitorizados")
-        self.lbl_ping = _make_mono_label("—")
-        self.row_ping.add_suffix(self.lbl_ping)
-        self.net_group.add(self.row_ping)
+        # Control rápido de aparatos en casa (WoL / Apagar)
+        self.home_dev_list = Gtk.ListBox()
+        self.home_dev_list.add_css_class("boxed-list")
+        self.home_dev_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.home_grp = Adw.PreferencesGroup(
+            title=i18n_t("overview.home_devices_title", fallback="Control rápido de aparatos en casa")
+        )
+        self.home_grp.add(self.home_dev_list)
+        body.append(self.home_grp)
 
-        self.row_sec = Adw.ActionRow(title="Seguridad (Fail2ban / Pi-hole)", subtitle="Estado de protección activa")
-        self.lbl_sec = _make_mono_label("—")
-        self.row_sec.add_suffix(self.lbl_sec)
-        self.net_group.add(self.row_sec)
-        body.append(self.net_group)
-
-        # Accesos rápidos con deep-linking directo
+        # Accesos rápidos corregidos
         quick_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         for label, target, sub in (
-            (i18n_t("nav.equipment", fallback="Ver Equipo"), "equipo", "cpu"),
-            (i18n_t("nav.network", fallback="Mapa GeoIP"), "red", "map"),
-            ("Speedtest", "red", "speedtest"),
-            (i18n_t("nav.programs", fallback="Programas"), "programas", "processes"),
-            (i18n_t("nav.more", fallback="Sistema"), "sistema", "updates"),
+            (i18n_t("nav.equipo", fallback="Equipo"), "equipo", "cpu"),
+            (i18n_t("network.subtabs.map", fallback="Mapa GeoIP"), "red", "map"),
+            (i18n_t("network.subtabs.speedtest", fallback="Speedtest"), "red", "speedtest"),
+            (i18n_t("nav.programas", fallback="Programas"), "programas", "processes"),
+            (i18n_t("nav.mas", fallback="Sistema"), "sistema", "updates"),
         ):
             btn = Gtk.Button(label=label)
             btn.connect("clicked", lambda _b, t=target, s=sub: self.on_navigate(t, s))
             quick_box.append(btn)
         body.append(quick_box)
 
+    def _open_devices_modal(self, tab):
+        parent = self.get_root()
+        NetworkDevicesDialog(parent, self.conn, self.on_toast, initial_tab=tab).present()
+
+    def _expand_chart(self, title, kind, specs, unit="%", fixed_max=None, entity_kind=None, entity_id=None):
+        parent = self.get_root()
+        ChartInspectorDialog(
+            parent,
+            self.conn,
+            title=title,
+            kind=kind,
+            series_specs=specs,
+            entity_kind=entity_kind,
+            entity_id=entity_id,
+            unit=unit,
+            fixed_max=fixed_max,
+        ).present()
+
+    def _expand_wan(self):
+        wifi_sum = self._last_data.get("wifi_summary") or {}
+        if wifi_sum.get("router_wan_available"):
+            self._expand_chart(
+                i18n_t("hardware.net.router_wan_title", fallback="Router al Exterior (WAN)"),
+                "entity",
+                [
+                    {"key": "net_wan_rx", "label": i18n_t("hardware.net.wan_download", fallback="Descarga WAN"), "unit": "MB/s", "axis": "left", "level": "nominal"},
+                    {"key": "net_wan_tx", "label": i18n_t("hardware.net.wan_upload", fallback="Subida WAN"), "unit": "MB/s", "axis": "left", "level": "info"},
+                ],
+                unit="MB/s",
+                entity_kind="router",
+                entity_id="main",
+            )
+        else:
+            self._expand_chart(
+                i18n_t("hardware.net.router_wan_title", fallback="Router al Exterior (WAN)"),
+                "metrics",
+                [
+                    {"key": "net_wan_rx", "label": i18n_t("hardware.net.wan_download", fallback="Descarga WAN"), "unit": "MB/s", "axis": "left", "level": "nominal"},
+                    {"key": "net_wan_tx", "label": i18n_t("hardware.net.wan_upload", fallback="Subida WAN"), "unit": "MB/s", "axis": "left", "level": "info"},
+                ],
+                unit="MB/s",
+            )
+
+    def _simplify_overview_faults(self):
+        sys_errs = self._last_data.get("system_errors_summary") or {}
+        failed = sys_errs.get("failed_units") or []
+        payload_faults = [
+            {
+                "unit": u.get("unit") if isinstance(u, dict) else str(u),
+                "category": "service",
+                "level": "CRIT",
+                "message": (u.get("description") or str(u)) if isinstance(u, dict) else str(u),
+            }
+            for u in failed
+        ]
+        self.on_toast(i18n_t("more.ai_fault_simplifying", fallback="Analizando avisos con IA..."))
+
+        def _req():
+            return self.conn.api_post("/api/system/logs/ai-simplify", {"faults": payload_faults, "lang": self.conn.ui_locale}, timeout=18.0)
+
+        def _done(res):
+            body = _resp_body(res) or {}
+            insights = body.get("insights") if isinstance(body.get("insights"), dict) else {}
+            if not insights and isinstance(body.get("history"), list):
+                items = body["history"][:3]
+            else:
+                items = list(insights.values())[:3]
+            if items:
+                lines = [
+                    f"[{str(it.get('danger_level') or 'medium').upper()}] {it.get('title') or it.get('unit')}: "
+                    f"{it.get('summary') or ''} → {it.get('solution') or ''}"
+                    for it in items
+                    if isinstance(it, dict)
+                ]
+                self.row_alerts_ai.set_subtitle("\n".join(lines))
+                self.row_alerts_ai.set_visible(True)
+            else:
+                self.row_alerts_ai.set_subtitle(str(body.get("error") or "Sin incidencias nuevas"))
+                self.row_alerts_ai.set_visible(True)
+
+        _run_bg(_req, _done)
+
     def update_metrics(self, data):
         if not isinstance(data, dict):
             return
+        self._last_data = data
         sys_d = data.get("system") or {}
         cpu = data.get("cpu") or {}
         ram = data.get("ram") or {}
         gpu = data.get("gpu") or {}
         disks = data.get("disks") or []
         net = data.get("net") or {}
-        sec = data.get("security") or {}
+        hist = data.get("history") or {}
         wifi_sum = data.get("wifi_summary") or {}
-        sys_errs = data.get("system_errors") or {}
+        sys_errs = data.get("system_errors_summary") or data.get("system_errors") or {}
 
-        err_total = int(sys_errs.get("total_errors") or 0)
+        err_total = int(sys_errs.get("total_errors") or sys_errs.get("total") or 0)
         failed_units = sys_errs.get("failed_units") or []
         if err_total > 0 or failed_units:
             self.alerts_group.set_visible(True)
-            self.row_alerts.set_title(f"{err_total} fallo(s) reciente(s) del sistema")
-            if failed_units:
-                self.row_alerts.set_subtitle(f"Unidades con error: {', '.join(str(u) for u in failed_units[:4])}")
-            else:
-                self.row_alerts.set_subtitle("Pulsa 'Abrir consola' para revisar o analizar con IA")
+            self.row_alerts.set_title(i18n_t("overview.errors_banner", {"count": err_total}, fallback=f"{err_total} aviso(s) reciente(s)"))
+            u_names = [str(u.get("unit") or u.get("description") or u) if isinstance(u, dict) else str(u) for u in failed_units[:4]]
+            self.row_alerts.set_subtitle(", ".join(u_names) if u_names else i18n_t("more.system_health_issues", fallback="Revisa la consola o analiza con IA"))
         else:
             self.alerts_group.set_visible(False)
 
@@ -271,90 +955,178 @@ class OverviewView(Gtk.Box):
         self.row_host.set_subtitle(f"{os_str} · {kernel}".strip(" ·"))
         self.lbl_uptime.set_text(str(sys_d.get("uptime_str") or "—"))
 
+        online_dev = wifi_sum.get("online_clients") or 0
+        self.btn_hero_devs.set_label(f"{online_dev} equipos")
+
+        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_rx_bytes_sec") is not None else (net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0))
+        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_tx_bytes_sec") is not None else (net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0))
+        self.btn_hero_bw.set_label(f"↓ {fmt_speed(wan_rx)} · ↑ {fmt_speed(wan_tx)}")
+
         cpu_pct = float(cpu.get("usage_percent") or 0.0)
         cpu_temp = cpu.get("temp_c")
-        self.gauge_cpu.update_value(
-            cpu_pct,
-            f"{cpu_pct:.0f}%",
-            subtitle=fmt_temp(cpu_temp) if cpu_temp is not None else f"{cpu.get('logical_cores', 1)} hilos",
-            status_text="Alto" if cpu_pct >= 80 else "Óptimo",
-        )
+        self.gauge_cpu.update_value(cpu_pct, f"{cpu_pct:.0f}%", subtitle=fmt_temp(cpu_temp) if cpu_temp is not None else f"{cpu.get('logical_cores', 1)} hilos", status_text="Alto" if cpu_pct >= 80 else "Óptimo")
 
         ram_pct = float(ram.get("percent") or 0.0)
-        self.gauge_ram.update_value(
-            ram_pct,
-            f"{ram_pct:.0f}%",
-            subtitle=f"{fmt_bytes(ram.get('used_bytes'))}/{fmt_bytes(ram.get('total_bytes'))}",
-            status_text="Alto" if ram_pct >= 85 else "Óptimo",
-        )
+        self.gauge_ram.update_value(ram_pct, f"{ram_pct:.0f}%", subtitle=f"{fmt_bytes(ram.get('used_bytes'))}/{fmt_bytes(ram.get('total_bytes'))}", status_text="Alto" if ram_pct >= 85 else "Óptimo")
 
         gpu_avail = bool(gpu.get("available") or gpu.get("active"))
         gpu_pct = float(gpu.get("gpu_util_percent") or gpu.get("usage_percent") or 0.0) if gpu_avail else 0.0
-        self.gauge_gpu.update_value(
-            gpu_pct,
-            f"{gpu_pct:.0f}%" if gpu_avail else "N/A",
-            subtitle=fmt_temp(gpu.get("temp_c") or gpu.get("temperature")) if gpu_avail else "Sin GPU",
-            status_text="Activa" if gpu_avail else "Inactiva",
-            level="info" if gpu_avail else "nominal",
-        )
+        gpu_temp = gpu.get("temp_c") or gpu.get("temperature")
+        self.gauge_gpu.update_value(gpu_pct, f"{gpu_pct:.0f}%" if gpu_avail else "N/A", subtitle=fmt_temp(gpu_temp) if gpu_avail else "Sin GPU", status_text="Activa" if gpu_avail else "Inactiva", level="info" if gpu_avail else "nominal")
 
         primary_disk = next((d for d in disks if d.get("mountpoint") == "/"), disks[0] if disks else None)
         disk_pct = float((primary_disk or {}).get("percent") or 0.0)
-        self.gauge_disk.update_value(
-            disk_pct,
-            f"{disk_pct:.0f}%",
-            subtitle=f"{fmt_bytes((primary_disk or {}).get('free_bytes'))} libre" if primary_disk else "—",
-            status_text="Lleno" if disk_pct >= 88 else "Óptimo",
+        self.gauge_disk.update_value(disk_pct, f"{disk_pct:.0f}%", subtitle=f"{fmt_bytes((primary_disk or {}).get('free_bytes'))} libre" if primary_disk else "—", status_text="Lleno" if disk_pct >= 88 else "Óptimo")
+
+        # Gráficas dual-axis alineadas con Web (histórico de 5 min si viene en metrics.history)
+        ts_arr = (hist.get("timestamps") or [])[-60:]
+        cpu_h = (hist.get("cpu") or [])[-60:]
+        cpu_th = (hist.get("cpu_temp") or [])[-60:]
+        if len(cpu_h) < 2:
+            self._cpu_hist.append(cpu_pct)
+            if cpu_temp is not None:
+                self._cpu_temp_hist.append(float(cpu_temp))
+            self._cpu_hist = self._cpu_hist[-60:]
+            self._cpu_temp_hist = self._cpu_temp_hist[-60:]
+            cpu_h = self._cpu_hist
+            cpu_th = self._cpu_temp_hist
+        self.chart_cpu.set_data(
+            cpu_h,
+            cpu_th if (cpu_temp is not None or any(v > 0 for v in cpu_th)) else None,
+            label_a="CPU",
+            label_b=i18n_t("hardware.cpu.series_temp", fallback="Temp"),
+            unit="%",
+            fixed_max=100.0,
+            timestamps=ts_arr,
+            b_right_axis=True,
+            b_unit="°C",
+            b_dashed=True,
+            right_max=100.0,
         )
 
-        # Series en vivo (ventana móvil 60 muestras)
-        self._cpu_hist.append(cpu_pct)
-        self._ram_hist.append(ram_pct)
-        wan_rx = float(net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0)
-        wan_tx = float(net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0)
-        self._wan_rx_hist.append(wan_rx)
-        self._wan_tx_hist.append(wan_tx)
-        for arr in (self._cpu_hist, self._ram_hist, self._wan_rx_hist, self._wan_tx_hist):
-            if len(arr) > 60:
-                del arr[0]
+        gpu_h = (hist.get("gpu") or [])[-60:]
+        gpu_th = (hist.get("gpu_temp") or [])[-60:]
+        if len(gpu_h) < 2:
+            self._gpu_hist.append(gpu_pct)
+            if gpu_temp is not None:
+                self._gpu_temp_hist.append(float(gpu_temp))
+            self._gpu_hist = self._gpu_hist[-60:]
+            self._gpu_temp_hist = self._gpu_temp_hist[-60:]
+            gpu_h = self._gpu_hist
+            gpu_th = self._gpu_temp_hist
+        self.chart_gpu.set_data(
+            gpu_h,
+            gpu_th if (gpu_avail and (gpu_temp is not None or any(v > 0 for v in gpu_th))) else None,
+            label_a="GPU",
+            label_b=i18n_t("hardware.gpu.series_temp", fallback="Temp GPU"),
+            unit="%",
+            fixed_max=100.0,
+            timestamps=ts_arr,
+            b_right_axis=True,
+            b_unit="°C",
+            b_dashed=True,
+            right_max=100.0,
+        )
 
-        self.chart_sys.set_data(self._cpu_hist, self._ram_hist, label_a="CPU %", label_b="RAM %", fixed_max=100.0)
-        self.chart_net.set_data(self._wan_rx_hist, self._wan_tx_hist, label_a="Descarga WAN", label_b="Subida WAN")
+        r_hist = (wifi_sum.get("router_history_20m") or net.get("router_history_20m") or [])[-60:]
+        if wifi_sum.get("router_wan_available") and len(r_hist) >= 2:
+            wan_r_arr = [round(float(b.get("wan_rx", b.get("rx", 0))) / (1024 * 1024), 2) for b in r_hist]
+            wan_t_arr = [round(float(b.get("wan_tx", b.get("tx", 0))) / (1024 * 1024), 2) for b in r_hist]
+        else:
+            wan_r_arr = (hist.get("net_wan_rx") or [])[-60:]
+            wan_t_arr = (hist.get("net_wan_tx") or [])[-60:]
+            if len(wan_r_arr) < 2:
+                self._wan_rx_hist = (self._wan_rx_hist + [round(wan_rx / (1024 * 1024), 2)])[-60:]
+                self._wan_tx_hist = (self._wan_tx_hist + [round(wan_tx / (1024 * 1024), 2)])[-60:]
+                wan_r_arr, wan_t_arr = self._wan_rx_hist, self._wan_tx_hist
+        self.chart_wan.set_data(wan_r_arr, wan_t_arr, label_a="↓ WAN", label_b="↑ WAN", unit="MB/s", timestamps=ts_arr)
 
         lan_rx = float(net.get("lan_rx_bytes_sec") or 0.0)
         lan_tx = float(net.get("lan_tx_bytes_sec") or 0.0)
-        self.lbl_wan.set_text(f"↓ {fmt_speed(wan_rx)}   ↑ {fmt_speed(wan_tx)}")
-        online_dev = wifi_sum.get("online_clients")
-        dev_str = f" · {online_dev} equipos" if online_dev is not None else ""
-        self.lbl_lan.set_text(f"↓ {fmt_speed(lan_rx)}   ↑ {fmt_speed(lan_tx)}{dev_str}")
+        lan_r_arr = (hist.get("net_lan_rx") or [])[-60:]
+        lan_t_arr = (hist.get("net_lan_tx") or [])[-60:]
+        if len(lan_r_arr) < 2:
+            self._lan_rx_hist = (self._lan_rx_hist + [round(lan_rx / (1024 * 1024), 2)])[-60:]
+            self._lan_tx_hist = (self._lan_tx_hist + [round(lan_tx / (1024 * 1024), 2)])[-60:]
+            lan_r_arr, lan_t_arr = self._lan_rx_hist, self._lan_tx_hist
+        self.chart_lan.set_data(lan_r_arr, lan_t_arr, label_a="↓ LAN", label_b="↑ LAN", unit="MB/s", timestamps=ts_arr)
 
-        ping_targets = (net.get("ping_latency") or {}).get("targets") or []
-        if ping_targets:
-            p_parts = []
-            for pt in ping_targets[:3]:
-                ms = pt.get("last_ms")
-                lbl = pt.get("label") or pt.get("ip") or "Ping"
-                p_parts.append(f"{lbl}: {float(ms):.1f} ms" if ms is not None else f"{lbl}: —")
-            self.lbl_ping.set_text("  ·  ".join(p_parts))
+        # Discos principales (deduplicados por pool_key como en Web)
+        _clear_list_box(self.disks_list)
+        seen_pools = set()
+        for d in disks:
+            pkey = d.get("pool_key") or d.get("mountpoint") or d.get("device")
+            if pkey in seen_pools and d.get("pool_primary") is False:
+                continue
+            seen_pools.add(pkey)
+            nm = str(d.get("label") or d.get("mountpoint") or "Disco")
+            temp_s = f" · {fmt_temp(d.get('temp_c'))}" if d.get("temp_c") is not None else ""
+            sub = f"{d.get('mountpoint') or ''} · {d.get('transport') or d.get('fstype') or ''} · R {fmt_speed(d.get('read_bytes_sec'))} / W {fmt_speed(d.get('write_bytes_sec'))}{temp_s}".strip(" ·")
+            row = Adw.ActionRow(title=nm, subtitle=sub)
+            row.add_suffix(_make_mono_label(f"{fmt_pct(d.get('percent'))} ({fmt_bytes(d.get('used_bytes'))}/{fmt_bytes(d.get('total_bytes'))})"))
+            btn_h = Gtk.Button.new_from_icon_name("document-open-recent-symbolic")
+            btn_h.set_tooltip_text(i18n_t("charts.history_inspect", fallback="Historial SQLite"))
+            btn_h.set_valign(Gtk.Align.CENTER)
+            specs = [
+                {"key": "disk_r", "label": i18n_t("hardware.storage.read", fallback="Lectura"), "unit": "MB/s", "axis": "left", "level": "nominal"},
+                {"key": "disk_w", "label": i18n_t("hardware.storage.write", fallback="Escritura"), "unit": "MB/s", "axis": "left", "level": "warning"},
+                {"key": "disk_temp", "label": i18n_t("hardware.cpu.series_temp", fallback="Temp"), "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+            ]
+            dev_id = d.get("device") or d.get("mountpoint") or "/"
+            btn_h.connect("clicked", lambda _b, n=nm, eid=dev_id, sp=specs: self._expand_chart(n, "entity", sp, unit="MB/s", entity_kind="disk", entity_id=eid))
+            row.add_suffix(btn_h)
+            self.disks_list.append(row)
+
+        # Control rápido de aparatos en casa
+        _clear_list_box(self.home_dev_list)
+        clients = [
+            w for w in (data.get("wifi_clients") or [])
+            if not w.get("is_server") and not w.get("is_gateway") and (w.get("mac") or w.get("ip"))
+        ]
+        clients.sort(key=lambda c: (not bool(c.get("online") or c.get("is_online")), str(c.get("name") or c.get("ip") or "")))
+        if not clients:
+            self.home_dev_list.append(Adw.ActionRow(title=i18n_t("overview.home_devices_empty", fallback="Sin aparatos LAN registrados")))
         else:
-            self.lbl_ping.set_text("—")
-
-        f2b = sec.get("fail2ban") or {}
-        pih = sec.get("pihole") or {}
-        banned = f2b.get("total_banned", len(f2b.get("banned_ips") or []))
-        blocked_pct = pih.get("percent_blocked") or pih.get("ads_percentage_today") or 0.0
-        self.lbl_sec.set_text(f"Fail2ban: {banned} bloqueadas · DNS: {float(blocked_pct):.1f}% bloq.")
+            for c in clients[:6]:
+                nm = str(c.get("name") or c.get("hostname") or c.get("ip") or "Equipo")
+                ip = str(c.get("ip") or "")
+                mac = str(c.get("mac") or "")
+                onl = bool(c.get("online") or c.get("is_online"))
+                r = Adw.ActionRow(title=nm, subtitle=f"{ip} · {'Online' if onl else 'Offline'} · {c.get('band') or ''}".strip(" ·"))
+                if mac:
+                    bw = Gtk.Button(label="WoL")
+                    bw.set_valign(Gtk.Align.CENTER)
+                    bw.connect("clicked", lambda _b, m=mac, i=ip, n=nm: _run_bg(lambda: self.conn.api_post("/api/wol/wake", {"mac": m, "ip": i, "name": n}), lambda res: self.on_toast(_resp_msg(res, f"WoL → {n}"))))
+                    r.add_suffix(bw)
+                if onl and ip:
+                    bo = Gtk.Button(label=i18n_t("overview.sleep_btn", fallback="Apagar"))
+                    bo.add_css_class("destructive-action")
+                    bo.set_valign(Gtk.Align.CENTER)
+                    bo.connect(
+                        "clicked",
+                        lambda _b, m=mac, i=ip, n=nm: _confirm_action(
+                            self,
+                            i18n_t("status.power_confirm_title", fallback="¿Apagar dispositivo?"),
+                            f"{n} ({i})",
+                            i18n_t("overview.sleep_btn", fallback="Apagar"),
+                            lambda: _run_bg(lambda: self.conn.api_post("/api/wol/shutdown", {"mac": m, "ip": i, "name": n}), lambda res: self.on_toast(_resp_msg(res, f"Apagado → {n}"))),
+                        ),
+                    )
+                    r.add_suffix(bo)
+                self.home_dev_list.append(r)
 
 
 class EquipmentView(Gtk.Box):
-    """Vista Equipo: CPU (+ sensores térmicos + top procesos), RAM (+ top procesos), GPU y Almacenamiento con historial 1h/6h/24h."""
+    """Vista Equipo: CPU (+ subgráficas + temp_sensors clicables), RAM dual, GPU dinámica y Almacenamiento MB/s."""
 
     def __init__(self, conn, on_toast):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
         self._history_loaded = False
-        self._history_window_sec = 3600
+        self._history_window = "3600"
+        self._last_data = {}
+        self._cpu_submode = "usage_temp"
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -363,47 +1135,79 @@ class EquipmentView(Gtk.Box):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(150)
 
-        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         tab_bar, self._tab_btns = _make_subtab_bar(
-            [("cpu", "CPU"), ("ram", "RAM"), ("gpu", "GPU"), ("storage", "Almacenamiento")],
+            [
+                ("cpu", "CPU"),
+                ("ram", "RAM"),
+                ("gpu", "GPU"),
+                ("storage", i18n_t("hardware.storage.title", fallback="Almacenamiento")),
+            ],
             lambda tid: self.stack.set_visible_child_name(tid),
         )
+        tab_bar.set_hexpand(True)
         top_bar.append(tab_bar)
 
-        # Selector de ventana histórica SQLite (1h / 6h / 24h)
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        top_bar.append(spacer)
         win_bar, _ = _make_subtab_bar(
-            [("3600", "1h"), ("21600", "6h"), ("86400", "24h")],
+            [("1200", "20m"), ("3600", "1h"), ("21600", "6h"), ("86400", "24h"), ("all", "Todo")],
             self._on_history_window,
         )
+        win_bar.set_hexpand(False)
         top_bar.append(win_bar)
-
         body.append(top_bar)
         body.append(self.stack)
 
-        # --- Subvista CPU ---
+        # --- CPU ---
         cpu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.cpu_info_group = Adw.PreferencesGroup(title="Procesador")
+        self.cpu_info_group = Adw.PreferencesGroup(title=i18n_t("hardware.cpu.title", fallback="Procesador"))
         self.row_cpu_model = Adw.ActionRow(title="Modelo", subtitle="—")
         self.lbl_cpu_stats = _make_mono_label("—")
         self.row_cpu_model.add_suffix(self.lbl_cpu_stats)
         self.cpu_info_group.add(self.row_cpu_model)
         cpu_box.append(self.cpu_info_group)
 
-        self.chart_cpu_hist = AreaChartWidget(title="Historial CPU (%)", unit="%", height=180, primary_level="nominal")
+        cpu_sub_bar, _ = _make_subtab_bar(
+            [
+                ("usage_temp", "Uso y °C"),
+                ("power_temp", "Consumo W / °C"),
+                ("freq", "Frecuencia MHz"),
+                ("times", "User/Sys/IO"),
+                ("load", "Carga 1m/5m"),
+            ],
+            self._on_cpu_submode,
+        )
+        cpu_box.append(cpu_sub_bar)
+
+        self.chart_cpu_hist = AreaChartWidget(
+            title="CPU (% + °C)",
+            unit="%",
+            height=190,
+            primary_level="nominal",
+            on_expand=lambda: self._open_inspector(
+                "CPU (% + °C)",
+                "metrics",
+                [
+                    {"key": "cpu", "label": "CPU %", "unit": "%", "axis": "left", "level": "nominal"},
+                    {"key": "cpu_temp", "label": "Temp °C", "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+                ],
+                unit="%",
+                fixed_max=100.0,
+            ),
+        )
         cpu_box.append(_make_card_frame(self.chart_cpu_hist))
 
-        self.cores_bars = HorizontalBarListWidget(row_height=26)
-        cores_group = Adw.PreferencesGroup(title="Uso por núcleo")
+        self.cores_bars = HorizontalBarListWidget(row_height=24)
+        cores_group = Adw.PreferencesGroup(title="Uso por núcleo lógico")
         cores_group.add(_make_card_frame(self.cores_bars))
         cpu_box.append(cores_group)
 
         self.thermal_list = Gtk.ListBox()
         self.thermal_list.add_css_class("boxed-list")
         self.thermal_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        thermal_grp = Adw.PreferencesGroup(title="Sensores Térmicos")
+        thermal_grp = Adw.PreferencesGroup(title=i18n_t("hardware.cpu.graph_probes_title", fallback="Sondas Térmicas (clic para historial)"))
+        btn_all_probes = Gtk.Button(label=i18n_t("charts.history_inspect", fallback="Comparar sondas"))
+        btn_all_probes.connect("clicked", lambda _b: self._open_inspector("Sondas Térmicas CPU", "entity", [], unit="°C", entity_kind="cpu_sensor", entity_id="*"))
+        thermal_grp.set_header_suffix(btn_all_probes)
         thermal_grp.add(self.thermal_list)
         cpu_box.append(thermal_grp)
 
@@ -415,26 +1219,39 @@ class EquipmentView(Gtk.Box):
         cpu_box.append(top_cpu_grp)
         self.stack.add_named(cpu_box, "cpu")
 
-        # --- Subvista RAM ---
+        # --- RAM ---
         ram_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.ram_group = Adw.PreferencesGroup(title="Memoria RAM y Swap")
         self.row_ram_used = Adw.ActionRow(title="RAM Activa")
         self.lbl_ram_used = _make_mono_label("—")
         self.row_ram_used.add_suffix(self.lbl_ram_used)
         self.ram_group.add(self.row_ram_used)
-
         self.row_ram_cache = Adw.ActionRow(title="Caché / Buffers")
         self.lbl_ram_cache = _make_mono_label("—")
         self.row_ram_cache.add_suffix(self.lbl_ram_cache)
         self.ram_group.add(self.row_ram_cache)
-
         self.row_ram_swap = Adw.ActionRow(title="Swap / ZRAM")
         self.lbl_ram_swap = _make_mono_label("—")
         self.row_ram_swap.add_suffix(self.lbl_ram_swap)
         self.ram_group.add(self.row_ram_swap)
         ram_box.append(self.ram_group)
 
-        self.chart_ram_hist = AreaChartWidget(title="Historial Memoria RAM (%)", unit="%", height=180, primary_level="info")
+        self.chart_ram_hist = AreaChartWidget(
+            title="Historial Memoria RAM (%)",
+            unit="%",
+            height=190,
+            primary_level="info",
+            on_expand=lambda: self._open_inspector(
+                "Historial Memoria RAM (%)",
+                "metrics",
+                [
+                    {"key": "ram", "label": i18n_t("hardware.ram.active_series", fallback="RAM activa"), "unit": "%", "axis": "left", "level": "info"},
+                    {"key": "ram_total", "label": i18n_t("hardware.ram.total_cached_series", fallback="RAM + caché"), "unit": "%", "axis": "left", "dashed": True, "fill_alpha": 0.0, "level": "secondary"},
+                ],
+                unit="%",
+                fixed_max=100.0,
+            ),
+        )
         ram_box.append(_make_card_frame(self.chart_ram_hist))
 
         self.top_ram_list = Gtk.ListBox()
@@ -445,26 +1262,50 @@ class EquipmentView(Gtk.Box):
         ram_box.append(top_ram_grp)
         self.stack.add_named(ram_box, "ram")
 
-        # --- Subvista GPU ---
+        # --- GPU ---
         gpu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.gpu_group = Adw.PreferencesGroup(title="Acelerador Gráfico (GPU)")
+        self.gpu_group = Adw.PreferencesGroup(title=i18n_t("hardware.gpu.title", fallback="Acelerador Gráfico (GPU)"))
         self.row_gpu_name = Adw.ActionRow(title="GPU", subtitle="—")
         self.lbl_gpu_meta = _make_mono_label("—")
         self.row_gpu_name.add_suffix(self.lbl_gpu_meta)
         self.gpu_group.add(self.row_gpu_name)
-
         self.row_gpu_vram = Adw.ActionRow(title="Memoria VRAM")
         self.lbl_gpu_vram = _make_mono_label("—")
         self.row_gpu_vram.add_suffix(self.lbl_gpu_vram)
         self.gpu_group.add(self.row_gpu_vram)
-
-        self.row_gpu_power = Adw.ActionRow(title="Potencia / Relojes / Video")
+        self.row_gpu_power = Adw.ActionRow(title="Potencia / Relojes / Ventilador / PCIe")
         self.lbl_gpu_power = _make_mono_label("—")
         self.row_gpu_power.add_suffix(self.lbl_gpu_power)
         self.gpu_group.add(self.row_gpu_power)
         gpu_box.append(self.gpu_group)
 
-        self.chart_gpu_hist = AreaChartWidget(title="Historial GPU (%)", unit="%", height=180, primary_level="secondary")
+        self._gpu_submode = "compute"
+        gpu_sub_bar, _ = _make_subtab_bar(
+            [
+                ("compute", "3D y °C"),
+                ("vram", "VRAM / Ctrl"),
+                ("video", "Enc / Dec"),
+                ("power_temp", "Potencia / °C"),
+                ("clocks", "Relojes MHz"),
+                ("pcie", "PCIe RX/TX"),
+            ],
+            self._on_gpu_submode,
+        )
+        gpu_box.append(gpu_sub_bar)
+
+        self.chart_gpu_hist = AreaChartWidget(
+            title="GPU (% + °C)",
+            unit="%",
+            height=190,
+            primary_level="secondary",
+            on_expand=lambda: self._open_inspector(
+                "GPU — Historial",
+                "metrics",
+                self._gpu_specs_for_mode(self._gpu_submode),
+                unit=self._gpu_unit_for_mode(self._gpu_submode),
+                fixed_max=100.0 if self._gpu_submode in ("compute", "vram", "video") else None,
+            ),
+        )
         gpu_box.append(_make_card_frame(self.chart_gpu_hist))
 
         self.gpu_procs_list = Gtk.ListBox()
@@ -475,9 +1316,25 @@ class EquipmentView(Gtk.Box):
         gpu_box.append(gpu_proc_group)
         self.stack.add_named(gpu_box, "gpu")
 
-        # --- Subvista Almacenamiento ---
+        # --- Almacenamiento ---
         st_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.chart_disk_io = AreaChartWidget(title="Actividad E/S de Discos (Lectura / Escritura)", unit="B/s", height=170, primary_level="nominal", secondary_level="warning")
+        self.chart_disk_io = AreaChartWidget(
+            title="Actividad E/S Global (MB/s + % ocupado)",
+            unit="MB/s",
+            height=180,
+            primary_level="nominal",
+            secondary_level="warning",
+            on_expand=lambda: self._open_inspector(
+                "E/S Global de Discos",
+                "metrics",
+                [
+                    {"key": "disk_r", "label": "Lectura", "unit": "MB/s", "axis": "left", "level": "nominal"},
+                    {"key": "disk_w", "label": "Escritura", "unit": "MB/s", "axis": "left", "level": "warning"},
+                    {"key": "disk_pct", "label": "Uso %", "unit": "%", "axis": "right", "dashed": True, "level": "info"},
+                ],
+                unit="MB/s",
+            ),
+        )
         st_box.append(_make_card_frame(self.chart_disk_io))
 
         self.disks_list = Gtk.ListBox()
@@ -486,105 +1343,236 @@ class EquipmentView(Gtk.Box):
         disks_group = Adw.PreferencesGroup(title="Unidades y Volúmenes")
         disks_group.add(self.disks_list)
         st_box.append(disks_group)
+
+        self.top_io_list = Gtk.ListBox()
+        self.top_io_list.add_css_class("boxed-list")
+        self.top_io_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        io_grp = Adw.PreferencesGroup(title="Top Procesos por E/S Disco")
+        io_grp.add(self.top_io_list)
+        st_box.append(io_grp)
         self.stack.add_named(st_box, "storage")
 
+        self._last_history_series = {}
+
     def select_subtab(self, tid):
-        btn = self._tab_btns.get(tid)
-        if btn is not None:
-            btn.set_active(True)
-        self.stack.set_visible_child_name(tid)
+        _select_subtab_safe(self._tab_btns, self.stack, tid)
+
+    def _open_inspector(self, title, kind, specs, unit="%", fixed_max=None, entity_kind=None, entity_id=None):
+        ChartInspectorDialog(
+            self.get_root(),
+            self.conn,
+            title=title,
+            kind=kind,
+            series_specs=specs,
+            entity_kind=entity_kind,
+            entity_id=entity_id,
+            unit=unit,
+            fixed_max=fixed_max,
+        ).present()
+
+    def _on_cpu_submode(self, mode):
+        self._cpu_submode = mode
+        self._render_history_charts()
+
+    def _on_gpu_submode(self, mode):
+        self._gpu_submode = mode
+        self._render_history_charts()
 
     def _on_history_window(self, sec_str):
-        try:
-            self._history_window_sec = int(sec_str)
-        except Exception:
-            self._history_window_sec = 3600
+        self._history_window = sec_str
         self.load_history()
 
     def on_shown(self):
-        if not self._history_loaded:
-            self._history_loaded = True
-            self.load_history()
+        self.load_history()
 
     def load_history(self):
-        w = self._history_window_sec
+        self._history_loaded = True
+        w = self._history_window
 
         def _fetch():
-            data, code = self.conn.api_get(f"/api/metrics/history?window_sec={w}&limit=180", timeout=6.0)
+            data, code = self.conn.api_get_metrics_history(window_sec=w, limit=180)
             return data if code == 200 else None
 
         def _apply(res):
-            if not isinstance(res, dict):
-                return
-            ser = res.get("series") or {}
-            if ser.get("cpu"):
-                self.chart_cpu_hist.set_data(ser.get("cpu"), fixed_max=100.0)
-            if ser.get("ram"):
-                self.chart_ram_hist.set_data(ser.get("ram"), fixed_max=100.0)
-            if ser.get("gpu"):
-                self.chart_gpu_hist.set_data(ser.get("gpu"), fixed_max=100.0)
-            if ser.get("disk_r") or ser.get("disk_w"):
-                self.chart_disk_io.set_data(ser.get("disk_r") or [], ser.get("disk_w") or [], label_a="Lectura", label_b="Escritura")
+            if isinstance(res, dict):
+                self._last_history_series = res.get("series") or {}
+                self._render_history_charts()
 
         _run_bg(_fetch, _apply)
+
+    @staticmethod
+    def _gpu_unit_for_mode(mode):
+        return {"power_temp": "W", "clocks": "MHz", "pcie": "MB/s"}.get(mode, "%")
+
+    @staticmethod
+    def _gpu_specs_for_mode(mode):
+        if mode == "vram":
+            return [
+                {"key": "gpu_vram_pct", "label": "VRAM %", "unit": "%", "axis": "left", "level": "nominal"},
+                {"key": "gpu_mem_ctrl", "label": "Controlador %", "unit": "%", "axis": "left", "dashed": True, "level": "info"},
+            ]
+        if mode == "video":
+            return [
+                {"key": "gpu_enc", "label": "Encoder %", "unit": "%", "axis": "left", "level": "nominal"},
+                {"key": "gpu_dec", "label": "Decoder %", "unit": "%", "axis": "left", "level": "warning"},
+            ]
+        if mode == "power_temp":
+            return [
+                {"key": "gpu_power", "label": "Consumo W", "unit": "W", "axis": "left", "level": "warning"},
+                {"key": "gpu_temp", "label": "Temp GPU", "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+            ]
+        if mode == "clocks":
+            return [
+                {"key": "gpu_clk_gfx", "label": "Gráficos MHz", "unit": "MHz", "axis": "left", "level": "nominal"},
+                {"key": "gpu_clk_mem", "label": "Memoria MHz", "unit": "MHz", "axis": "left", "dashed": True, "level": "secondary"},
+            ]
+        if mode == "pcie":
+            return [
+                {"key": "gpu_pcie_rx", "label": "PCIe RX", "unit": "MB/s", "axis": "left", "level": "nominal"},
+                {"key": "gpu_pcie_tx", "label": "PCIe TX", "unit": "MB/s", "axis": "left", "level": "info"},
+            ]
+        return [
+            {"key": "gpu", "label": "GPU 3D %", "unit": "%", "axis": "left", "level": "secondary"},
+            {"key": "gpu_temp", "label": "Temp GPU", "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+        ]
+
+    def _render_history_charts(self):
+        ser = self._last_history_series or {}
+        if not ser:
+            return
+        ts = ser.get("timestamps") or []
+
+        # CPU submodo
+        cm = self._cpu_submode
+        if cm == "power_temp":
+            c_items = [
+                {"label": "Consumo W", "data": ser.get("cpu_power") or [], "level": "warning", "unit": "W", "axis": "left"},
+                {"label": "Temp °C", "data": ser.get("cpu_temp") or [], "level": "thermal", "unit": "°C", "axis": "right", "dashed": True, "fill_alpha": 0.0},
+            ]
+            self.chart_cpu_hist.set_title("Consumo RAPL / Temperatura CPU")
+            self.chart_cpu_hist.set_multi_series(c_items, unit="W", fixed_max=None, timestamps=ts)
+        elif cm == "freq":
+            self.chart_cpu_hist.set_title("Frecuencia CPU (MHz)")
+            self.chart_cpu_hist.set_data(ser.get("cpu_freq") or [], label_a="MHz", unit="MHz", timestamps=ts)
+        elif cm == "times":
+            self.chart_cpu_hist.set_title("Ejecución (Usuario / Sistema / E/S)")
+            self.chart_cpu_hist.set_multi_series(
+                [
+                    {"label": "Usuario %", "data": ser.get("cpu_user") or [], "level": "nominal", "unit": "%"},
+                    {"label": "Sistema %", "data": ser.get("cpu_system") or [], "level": "info", "unit": "%"},
+                    {"label": "E/S %", "data": ser.get("cpu_iowait") or [], "level": "warning", "unit": "%"},
+                ],
+                unit="%",
+                fixed_max=100.0,
+                timestamps=ts,
+            )
+        elif cm == "load":
+            self.chart_cpu_hist.set_title("Cola de Carga (Load 1m / 5m)")
+            self.chart_cpu_hist.set_data(ser.get("cpu_load_1m") or [], ser.get("cpu_load_5m") or [], label_a="1m", label_b="5m", unit="", timestamps=ts)
+        else:
+            self.chart_cpu_hist.set_title("Uso CPU (%) y Temperatura (°C)")
+            self.chart_cpu_hist.set_data(ser.get("cpu") or [], ser.get("cpu_temp") or [], label_a="CPU", label_b="Temp", unit="%", fixed_max=100.0, timestamps=ts, b_right_axis=True, b_unit="°C", b_dashed=True)
+
+        # RAM doble serie
+        self.chart_ram_hist.set_data(ser.get("ram") or [], ser.get("ram_total") or [], label_a="RAM activa", label_b="RAM + caché", unit="%", fixed_max=100.0, timestamps=ts, b_dashed=True)
+
+        # GPU submodo
+        gm = self._gpu_submode
+        specs = self._gpu_specs_for_mode(gm)
+        u_gpu = self._gpu_unit_for_mode(gm)
+        self.chart_gpu_hist.set_title(f"GPU ({gm})")
+        self.chart_gpu_hist.set_multi_series(
+            [
+                {
+                    "label": sp["label"],
+                    "data": ser.get(sp["key"]) or [],
+                    "level": sp["level"],
+                    "unit": sp["unit"],
+                    "axis": sp.get("axis", "left"),
+                    "dashed": bool(sp.get("dashed", False)),
+                    "fill_alpha": 0.0 if sp.get("dashed") else None,
+                }
+                for sp in specs
+            ],
+            unit=u_gpu,
+            fixed_max=100.0 if gm in ("compute", "vram", "video") else None,
+            timestamps=ts,
+        )
+
+        # Disco global en MB/s + disk_pct
+        self.chart_disk_io.set_multi_series(
+            [
+                {"label": "Lectura", "data": ser.get("disk_r") or [], "level": "nominal", "unit": "MB/s", "axis": "left"},
+                {"label": "Escritura", "data": ser.get("disk_w") or [], "level": "warning", "unit": "MB/s", "axis": "left"},
+                {"label": "Uso %", "data": ser.get("disk_pct") or [], "level": "info", "unit": "%", "axis": "right", "dashed": True, "fill_alpha": 0.0},
+            ],
+            unit="MB/s",
+            timestamps=ts,
+            right_unit="%",
+            right_max=100.0,
+        )
 
     def update_metrics(self, data):
         if not isinstance(data, dict):
             return
+        self._last_data = data
+        if not self._last_history_series and isinstance(data.get("history"), dict):
+            self._last_history_series = data.get("history") or {}
+            self._render_history_charts()
+
         cpu = data.get("cpu") or {}
         self.row_cpu_model.set_title(str(cpu.get("model") or "CPU"))
-        freq = cpu.get("freq_mhz")
-        load1 = cpu.get("load_1m")
-        load5 = cpu.get("load_5m")
-        load15 = cpu.get("load_15m")
-        sub_parts = [f"{cpu.get('physical_cores', '?')}C / {cpu.get('logical_cores', '?')}T"]
-        if freq:
-            sub_parts.append(f"{float(freq):.0f} MHz")
-        if load1 is not None:
-            l_str = f"Load {float(load1):.2f}"
-            if load5 is not None and load15 is not None:
-                l_str += f" / {float(load5):.2f} / {float(load15):.2f}"
-            sub_parts.append(l_str)
-        self.row_cpu_model.set_subtitle(" · ".join(sub_parts))
+        parts = [f"{cpu.get('physical_cores', '?')}C / {cpu.get('logical_cores', '?')}T"]
+        if cpu.get("freq_mhz"):
+            parts.append(f"{float(cpu['freq_mhz']):.0f} MHz")
+        if cpu.get("power_watts") is not None:
+            parts.append(f"{float(cpu['power_watts']):.1f} W")
+        if cpu.get("load_1m") is not None:
+            parts.append(f"Load {float(cpu['load_1m']):.2f} / {float(cpu.get('load_5m') or 0):.2f} / {float(cpu.get('load_15m') or 0):.2f}")
+        self.row_cpu_model.set_subtitle(" · ".join(parts))
         self.lbl_cpu_stats.set_text(f"{fmt_pct(cpu.get('usage_percent'))}  ·  {fmt_temp(cpu.get('temp_c'))}")
 
         cores = cpu.get("per_core_percent") or []
         self.cores_bars.set_items([(f"Núcleo {i}", float(v or 0), f"{float(v or 0):.0f}%", None) for i, v in enumerate(cores[:32])])
 
-        # Sensores térmicos
+        # Corregido: temp_sensors (no thermal_sensors)
         _clear_list_box(self.thermal_list)
-        sensors = cpu.get("thermal_sensors") or []
+        sensors = cpu.get("temp_sensors") or cpu.get("thermal_sensors") or []
         if not sensors:
             self.thermal_list.append(Adw.ActionRow(title="Temperatura principal", subtitle=fmt_temp(cpu.get("temp_c"))))
         else:
             for s in sensors[:14]:
-                lbl = str(s.get("label") or s.get("name") or "Sensor")
+                lbl = str(s.get("label") or s.get("name") or "Sonda")
                 val = s.get("temp_c") if s.get("temp_c") is not None else s.get("current")
                 r = Adw.ActionRow(title=lbl, subtitle=str(s.get("chip") or s.get("source") or ""))
                 r.add_suffix(_make_mono_label(fmt_temp(val)))
+                btn_p = Gtk.Button.new_from_icon_name("document-open-recent-symbolic")
+                btn_p.set_valign(Gtk.Align.CENTER)
+                btn_p.connect("clicked", lambda _b, probe_lbl=lbl: self._open_inspector(f"Sonda · {probe_lbl}", "entity", [], unit="°C", entity_kind="cpu_sensor", entity_id=probe_lbl))
+                r.add_suffix(btn_p)
                 self.thermal_list.append(r)
 
-        # Top procesos por CPU y RAM
         procs = data.get("system_processes") or []
         _clear_list_box(self.top_cpu_list)
-        top_cpu = sorted(procs, key=lambda p: float(p.get("cpu_norm_percent") or p.get("cpu_percent") or 0), reverse=True)[:6]
-        if not top_cpu:
-            self.top_cpu_list.append(Adw.ActionRow(title="Sin procesos activos"))
-        else:
-            for p in top_cpu:
-                r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
-                r.add_suffix(_make_mono_label(f"{float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}% CPU"))
-                self.top_cpu_list.append(r)
+        for p in sorted(procs, key=lambda x: float(x.get("cpu_norm_percent") or x.get("cpu_percent") or 0), reverse=True)[:8]:
+            r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
+            r.add_suffix(_make_mono_label(f"{float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}%"))
+            self.top_cpu_list.append(r)
 
         _clear_list_box(self.top_ram_list)
-        top_ram = sorted(procs, key=lambda p: float(p.get("mem_mb") or 0), reverse=True)[:6]
-        if not top_ram:
-            self.top_ram_list.append(Adw.ActionRow(title="Sin procesos activos"))
-        else:
-            for p in top_ram:
-                r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
-                r.add_suffix(_make_mono_label(f"{float(p.get('mem_mb') or 0):.0f} MB"))
-                self.top_ram_list.append(r)
+        for p in sorted(procs, key=lambda x: float(x.get("mem_mb") or 0), reverse=True)[:8]:
+            r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
+            r.add_suffix(_make_mono_label(f"{float(p.get('mem_mb') or 0):.0f} MB"))
+            self.top_ram_list.append(r)
+
+        _clear_list_box(self.top_io_list)
+        for p in sorted(procs, key=lambda x: float(x.get("io_read_bytes") or 0) + float(x.get("io_write_bytes") or 0), reverse=True)[:8]:
+            tot_io = float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0)
+            if tot_io <= 0:
+                continue
+            r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'}")
+            r.add_suffix(_make_mono_label(fmt_bytes(tot_io)))
+            self.top_io_list.append(r)
 
         ram = data.get("ram") or {}
         self.lbl_ram_used.set_text(f"{fmt_bytes(ram.get('used_bytes'))} / {fmt_bytes(ram.get('total_bytes'))} ({fmt_pct(ram.get('percent'))})")
@@ -595,22 +1583,28 @@ class EquipmentView(Gtk.Box):
         gpu = data.get("gpu") or {}
         gpu_avail = bool(gpu.get("available") or gpu.get("active"))
         if gpu_avail:
+            cuda = f" · CUDA {gpu.get('cuda')}" if gpu.get("cuda") else ""
             self.row_gpu_name.set_title(str(gpu.get("name") or "GPU"))
-            self.row_gpu_name.set_subtitle(f"Driver {gpu.get('driver') or '—'}")
+            self.row_gpu_name.set_subtitle(f"Driver {gpu.get('driver') or '—'}{cuda}")
             self.lbl_gpu_meta.set_text(f"{fmt_pct(gpu.get('gpu_util_percent') or gpu.get('usage_percent'))} · {fmt_temp(gpu.get('temp_c') or gpu.get('temperature'))}")
-            v_used = gpu.get("vram_used_mb") or 0
-            v_tot = gpu.get("vram_total_mb") or 0
-            self.lbl_gpu_vram.set_text(f"{v_used} / {v_tot} MB ({fmt_pct(gpu.get('vram_percent'))})")
+            self.lbl_gpu_vram.set_text(f"{gpu.get('vram_used_mb') or 0} / {gpu.get('vram_total_mb') or 0} MB ({fmt_pct(gpu.get('vram_percent'))})")
             pw = gpu.get("power_watts")
             clk = gpu.get("clock_graphics_mhz")
-            self.lbl_gpu_power.set_text(f"{f'{float(pw):.1f} W' if pw is not None else '—'} · {f'{int(clk)} MHz' if clk else '—'}")
+            fan = gpu.get("fan_percent")
+            pcie_rx = gpu.get("pcie_rx_kbps")
+            self.lbl_gpu_power.set_text(
+                f"{f'{float(pw):.1f} W' if pw is not None else '—'} · "
+                f"{f'{int(clk)} MHz' if clk else '—'} · "
+                f"{f'Fan {fan}%' if fan is not None else 'Auto'} · "
+                f"{f'PCIe {float(pcie_rx)/1024:.1f} MB/s' if pcie_rx is not None else ''}".strip(" ·")
+            )
             _clear_list_box(self.gpu_procs_list)
             g_procs = gpu.get("processes") or []
             if not g_procs:
                 self.gpu_procs_list.append(Adw.ActionRow(title="Sin procesos activos en GPU"))
             else:
                 for gp in g_procs[:12]:
-                    r = Adw.ActionRow(title=str(gp.get("name") or "Proceso"), subtitle=f"PID {gp.get('pid') or '—'}")
+                    r = Adw.ActionRow(title=str(gp.get("name") or "Proceso"), subtitle=f"PID {gp.get('pid') or '—'} · {gp.get('type') or ''}".strip(" ·"))
                     r.add_suffix(_make_mono_label(f"{gp.get('vram_mb', 0)} MB"))
                     self.gpu_procs_list.append(r)
         else:
@@ -618,38 +1612,53 @@ class EquipmentView(Gtk.Box):
             self.row_gpu_name.set_subtitle("Este servidor no expone telemetría GPU activa")
             self.lbl_gpu_meta.set_text("—")
 
-        # Discos
-        disks = data.get("disks") or []
         _clear_list_box(self.disks_list)
-        if not disks:
-            self.disks_list.append(Adw.ActionRow(title="Sin discos detectados"))
-        else:
-            for d in disks:
-                title = str(d.get("label") or d.get("mountpoint") or "Disco")
-                sub = f"{d.get('device') or ''} · {d.get('mountpoint') or ''} · {d.get('transport') or d.get('fstype') or ''}".strip(" ·")
-                row = Adw.ActionRow(title=title, subtitle=sub)
-                rw = f"R {fmt_speed(d.get('read_bytes_sec'))} / W {fmt_speed(d.get('write_bytes_sec'))}"
-                temp_s = f" · {fmt_temp(d.get('temp_c'))}" if d.get("temp_c") is not None else ""
-                row.add_suffix(_make_mono_label(f"{fmt_pct(d.get('percent'))} ({fmt_bytes(d.get('used_bytes'))}/{fmt_bytes(d.get('total_bytes'))}) · {rw}{temp_s}"))
-                self.disks_list.append(row)
+        for d in (data.get("disks") or []):
+            title = str(d.get("label") or d.get("mountpoint") or "Disco")
+            sub = f"{d.get('device') or ''} · {d.get('mountpoint') or ''} · {d.get('transport') or d.get('fstype') or ''}".strip(" ·")
+            row = Adw.ActionRow(title=title, subtitle=sub)
+            rw = f"R {fmt_speed(d.get('read_bytes_sec'))} / W {fmt_speed(d.get('write_bytes_sec'))}"
+            temp_s = f" · {fmt_temp(d.get('temp_c'))}" if d.get("temp_c") is not None else ""
+            row.add_suffix(_make_mono_label(f"{fmt_pct(d.get('percent'))} ({fmt_bytes(d.get('used_bytes'))}/{fmt_bytes(d.get('total_bytes'))}) · {rw}{temp_s}"))
+            btn_dh = Gtk.Button.new_from_icon_name("document-open-recent-symbolic")
+            btn_dh.set_valign(Gtk.Align.CENTER)
+            dev_id = d.get("device") or d.get("mountpoint") or "/"
+            specs = [
+                {"key": "disk_r", "label": "Lectura", "unit": "MB/s", "axis": "left", "level": "nominal"},
+                {"key": "disk_w", "label": "Escritura", "unit": "MB/s", "axis": "left", "level": "warning"},
+                {"key": "disk_temp", "label": "Temp °C", "unit": "°C", "axis": "right", "dashed": True, "level": "thermal"},
+            ]
+            btn_dh.connect("clicked", lambda _b, nm=title, eid=dev_id, sp=specs: self._open_inspector(nm, "entity", sp, unit="MB/s", entity_kind="disk", entity_id=eid))
+            row.add_suffix(btn_dh)
+            self.disks_list.append(row)
 
 
 class NetworkView(Gtk.Box):
-    """Vista Red: Tráfico + Ping History, Speedtest completo, Mapa GeoIP + IA + filtros, Fail2ban + historial, DNS + logs, LAN + WoL + Shutdown + Router SSH."""
+    """Vista Red: Tráfico + Router 20m + Analítica 24h, Speedtest WAN/Local real, GeoIP clustering+IA, Fail2ban, DNS y LAN."""
 
     def __init__(self, conn, on_toast):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
         self._selected_geo = None
-        self._geo_direction = "all"
+        self._geo_mode = "history"  # "live" | "history"
+        self._geo_hours = "24"
+        self._geo_direction = ""  # "", "incoming", "outgoing", "blocked"
+        self._geo_service = ""
+        self._geo_device = ""
+        self._geo_live_conns = []
+        self._geo_live_srv = None
         self._all_lan_devices = []
-        self._f2b_jails = ["sshd", "recidive", "caddy", "nginx-http-auth"]
+        self._lan_filter = "online"
+        self._lan_sort = "down"
+        self._f2b_jails = ["sshd", "caddy-scan", "recidive"]
         self._wan_rx = []
         self._wan_tx = []
         self._lan_rx = []
         self._lan_tx = []
         self._ping_hist_loaded = False
+        self._dns_only_blocked = False
+        self._last_dns_traf = {}
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -660,23 +1669,71 @@ class NetworkView(Gtk.Box):
 
         tab_bar, self._tab_btns = _make_subtab_bar(
             [
-                ("traffic", "Tráfico"),
-                ("speedtest", "Velocidad"),
-                ("map", "Mapa GeoIP"),
-                ("security", "Seguridad"),
-                ("dns", "DNS"),
-                ("lan", "Dispositivos LAN"),
+                ("traffic", i18n_t("network.subtabs.traffic", fallback="Tráfico y Analítica")),
+                ("speedtest", i18n_t("network.subtabs.speedtest", fallback="Velocidad")),
+                ("map", i18n_t("network.subtabs.map", fallback="Mapa GeoIP")),
+                ("security", i18n_t("network.subtabs.security", fallback="Seguridad")),
+                ("dns", i18n_t("network.subtabs.dns", fallback="DNS")),
+                ("lan", i18n_t("network.subtabs.devices", fallback="Dispositivos LAN")),
             ],
             self._on_subtab,
         )
         body.append(tab_bar)
         body.append(self.stack)
 
-        # --- 1. Tráfico ---
+        # --- 1. Tráfico + Router + Ping + Analítica 24h ---
         tr_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.chart_wan = AreaChartWidget(title="Tráfico WAN (Internet)", unit="B/s", height=160, primary_level="info", secondary_level="secondary")
-        self.chart_lan = AreaChartWidget(title="Tráfico LAN (Local)", unit="B/s", height=160, primary_level="nominal", secondary_level="warning")
-        self.chart_ping_hist = AreaChartWidget(title="Historial Latencia Ping (1h)", unit="ms", height=150, primary_level="info", secondary_level="nominal")
+        self.chart_wan = AreaChartWidget(
+            title="Router WAN (Internet)",
+            unit="MB/s",
+            height=168,
+            primary_level="nominal",
+            secondary_level="info",
+            on_expand=lambda: ChartInspectorDialog(
+                self.get_root(),
+                self.conn,
+                "Historial Tráfico WAN",
+                kind="entity",
+                entity_kind="router",
+                entity_id="main",
+                series_specs=[
+                    {"key": "net_wan_rx", "label": "Descarga WAN", "unit": "MB/s", "axis": "left", "level": "nominal"},
+                    {"key": "net_wan_tx", "label": "Subida WAN", "unit": "MB/s", "axis": "left", "level": "info"},
+                ],
+                unit="MB/s",
+            ).present(),
+        )
+        self.chart_lan = AreaChartWidget(
+            title="Tráfico LAN (Local)",
+            unit="MB/s",
+            height=168,
+            primary_level="secondary",
+            secondary_level="warning",
+            on_expand=lambda: ChartInspectorDialog(
+                self.get_root(),
+                self.conn,
+                "Historial Tráfico LAN",
+                kind="metrics",
+                series_specs=[
+                    {"key": "net_lan_rx", "label": "Descarga LAN", "unit": "MB/s", "axis": "left", "level": "secondary"},
+                    {"key": "net_lan_tx", "label": "Subida LAN", "unit": "MB/s", "axis": "left", "level": "warning"},
+                ],
+                unit="MB/s",
+            ).present(),
+        )
+        self.chart_ping_hist = AreaChartWidget(
+            title="Latencia Ping Multi-Destino (1h)",
+            unit="ms",
+            height=160,
+            primary_level="info",
+            on_expand=lambda: ChartInspectorDialog(
+                self.get_root(),
+                self.conn,
+                "Historial Latencia Ping",
+                kind="ping",
+                unit="ms",
+            ).present(),
+        )
         tr_box.append(_make_card_frame(self.chart_wan))
         tr_box.append(_make_card_frame(self.chart_lan))
         tr_box.append(_make_card_frame(self.chart_ping_hist))
@@ -684,31 +1741,43 @@ class NetworkView(Gtk.Box):
         self.ifaces_list = Gtk.ListBox()
         self.ifaces_list.add_css_class("boxed-list")
         self.ifaces_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        if_group = Adw.PreferencesGroup(title="Interfaces de Red y Latencia Ping")
+        if_group = Adw.PreferencesGroup(title="Interfaces de Red (clic historial) y Ping")
         if_group.add(self.ifaces_list)
         tr_box.append(if_group)
+
+        self.analytics_list = Gtk.ListBox()
+        self.analytics_list.add_css_class("boxed-list")
+        self.analytics_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        an_group = Adw.PreferencesGroup(title="Analítica de Red 24h (Dominios, Servicios y Países)")
+        btn_an_ref = Gtk.Button(label="Actualizar")
+        btn_an_ref.connect("clicked", lambda _b: self.refresh_analytics_24h())
+        an_group.set_header_suffix(btn_an_ref)
+        an_group.add(self.analytics_list)
+        tr_box.append(an_group)
         self.stack.add_named(tr_box, "traffic")
 
-        # --- 2. Test de Velocidad ---
+        # --- 2. Test de Velocidad (WAN + Local real + evolución) ---
         sp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         sp_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.btn_run_wan_sp = Gtk.Button(label="Ejecutar Speedtest WAN")
+        self.btn_run_wan_sp = Gtk.Button(label="Speedtest WAN")
         self.btn_run_wan_sp.add_css_class("suggested-action")
-        self.btn_run_wan_sp.connect("clicked", lambda _b: self._start_speedtest("wan"))
-        self.btn_run_lan_sp = Gtk.Button(label="Probar Red Local")
-        self.btn_run_lan_sp.connect("clicked", lambda _b: self._start_speedtest("local_node"))
-        btn_sp_clear = Gtk.Button(label="Limpiar historial")
+        self.btn_run_wan_sp.connect("clicked", lambda _b: self._start_wan_speedtest())
+        self.btn_run_lan_sp = Gtk.Button(label="Probar Red Local (Cliente↔Servidor)")
+        self.btn_run_lan_sp.connect("clicked", lambda _b: self._start_local_speedtest())
+        btn_sp_clear = Gtk.Button(label="Vaciar historial")
         btn_sp_clear.add_css_class("destructive-action")
         btn_sp_clear.connect("clicked", lambda _b: self._clear_speedtest_history())
-        sp_actions.append(self.btn_run_wan_sp)
-        sp_actions.append(self.btn_run_lan_sp)
-        sp_actions.append(btn_sp_clear)
+        for b in (self.btn_run_wan_sp, self.btn_run_lan_sp, btn_sp_clear):
+            sp_actions.append(b)
         sp_box.append(sp_actions)
 
         self.sp_progress = Gtk.ProgressBar()
         self.sp_progress.set_show_text(True)
         self.sp_progress.set_text("Listo para medir velocidad")
         sp_box.append(self.sp_progress)
+
+        self.chart_sp_hist = AreaChartWidget(title="Evolución Speedtest (Mbps)", unit="Mbps", height=150, primary_level="nominal", secondary_level="info")
+        sp_box.append(_make_card_frame(self.chart_sp_hist))
 
         sp_sum_grp = Adw.PreferencesGroup(title="Resumen de Rendimiento")
         self.row_sp_summary = Adw.ActionRow(title="Mejor / Media histórica", subtitle="Sin mediciones registradas aún")
@@ -723,30 +1792,32 @@ class NetworkView(Gtk.Box):
         sp_box.append(sp_group)
         self.stack.add_named(sp_box, "speedtest")
 
-        # --- 3. Mapa GeoIP Nativo (Cairo) ---
+        # --- 3. Mapa GeoIP Nativo (Cairo + clustering + IA signature) ---
         map_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         map_toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        mode_bar, _ = _make_subtab_bar([("history", "Historial"), ("live", "En vivo")], self._on_geo_mode)
         btn_zin = Gtk.Button(label="+")
         btn_zin.connect("clicked", lambda _b: self.geo_map.adjust_zoom(1.3))
         btn_zout = Gtk.Button(label="−")
         btn_zout.connect("clicked", lambda _b: self.geo_map.adjust_zoom(1.0 / 1.3))
-        btn_zrst = Gtk.Button(label="Restablecer")
+        btn_zrst = Gtk.Button(label="Encuadrar")
         btn_zrst.connect("clicked", lambda _b: self.geo_map.reset_view())
-        btn_geo_ref = Gtk.Button(label="Actualizar")
-        btn_geo_ref.connect("clicked", lambda _b: self.refresh_geoip())
+        btn_geo_res = Gtk.Button(label="Forzar GeoIP")
+        btn_geo_res.connect("clicked", lambda _b: self._force_geoip_resolve())
         btn_geo_clr = Gtk.Button(label="Limpiar historial")
         btn_geo_clr.add_css_class("destructive-action")
         btn_geo_clr.connect("clicked", lambda _b: self._clear_geo_history())
-        for b in (btn_zin, btn_zout, btn_zrst, btn_geo_ref, btn_geo_clr):
+        map_toolbar.append(mode_bar)
+        for b in (btn_zin, btn_zout, btn_zrst, btn_geo_res, btn_geo_clr):
             map_toolbar.append(b)
         map_box.append(map_toolbar)
 
-        # Filtros dirección + búsqueda
         geo_filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         dir_bar, _ = _make_subtab_bar(
-            [("all", "Todas"), ("in", "Entrantes"), ("out", "Salientes")],
+            [("", "Todas"), ("incoming", "Entrantes"), ("outgoing", "Salientes"), ("blocked", "Bloqueadas")],
             self._on_geo_dir_change,
         )
+        rng_bar, _ = _make_subtab_bar([("1", "1h"), ("6", "6h"), ("24", "24h"), ("168", "7d"), ("all", "Todo")], self._on_geo_hours_change)
         self.entry_geo_search = Gtk.SearchEntry()
         self.entry_geo_search.set_placeholder_text("Filtrar IP, servicio, dominio o país...")
         self.entry_geo_search.set_hexpand(True)
@@ -754,6 +1825,7 @@ class NetworkView(Gtk.Box):
         btn_geo_find = Gtk.Button(label="Buscar")
         btn_geo_find.connect("clicked", lambda _b: self.refresh_geoip())
         geo_filter_bar.append(dir_bar)
+        geo_filter_bar.append(rng_bar)
         geo_filter_bar.append(self.entry_geo_search)
         geo_filter_bar.append(btn_geo_find)
         map_box.append(geo_filter_bar)
@@ -762,7 +1834,7 @@ class NetworkView(Gtk.Box):
         map_box.append(_make_card_frame(self.geo_map))
 
         self.geo_inspector = Adw.PreferencesGroup(title="Inspector de Conexión")
-        self.row_geo_sel = Adw.ActionRow(title="Pulsa cualquier nodo del mapa", subtitle="Verás IP, país, ISP, puerto, identificación IA y bloqueo rápido")
+        self.row_geo_sel = Adw.ActionRow(title="Pulsa cualquier nodo o cluster del mapa", subtitle="Verás IP, país, ISP, puerto, identificación IA y bloqueo")
         self.btn_geo_ai = Gtk.Button(label="Identificar con IA")
         self.btn_geo_ai.set_valign(Gtk.Align.CENTER)
         self.btn_geo_ai.set_sensitive(False)
@@ -780,7 +1852,6 @@ class NetworkView(Gtk.Box):
         self.geo_inspector.add(self.row_geo_ai_res)
         map_box.append(self.geo_inspector)
 
-        # Resumen Top Servicios / Top Países
         geo_sum_grp = Adw.PreferencesGroup(title="Resumen GeoIP")
         self.row_geo_services = Adw.ActionRow(title="Top Servicios", subtitle="—")
         self.row_geo_countries = Adw.ActionRow(title="Top Países", subtitle="—")
@@ -791,19 +1862,24 @@ class NetworkView(Gtk.Box):
         self.geo_list = Gtk.ListBox()
         self.geo_list.add_css_class("boxed-list")
         self.geo_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        geo_list_grp = Adw.PreferencesGroup(title="Conexiones Externas Registradas")
+        geo_list_grp = Adw.PreferencesGroup(title="Conexiones Externas")
         geo_list_grp.add(self.geo_list)
         map_box.append(geo_list_grp)
         self.stack.add_named(map_box, "map")
 
         # --- 4. Seguridad (Fail2ban) ---
         sec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.row_f2b_stats = Adw.ActionRow(title="Estado Fail2ban", subtitle="—")
+        f2b_sum_grp = Adw.PreferencesGroup(title="Ciberseguridad y Cortafuegos")
+        f2b_sum_grp.add(self.row_f2b_stats)
+        sec_box.append(f2b_sum_grp)
+
         ban_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.entry_ban_ip = Gtk.Entry()
-        self.entry_ban_ip.set_placeholder_text("IP a bloquear (ej. 203.0.113.10)")
+        self.entry_ban_ip.set_placeholder_text("IP a bloquear...")
         self.entry_ban_ip.set_hexpand(True)
         self.dd_f2b_jail = Gtk.DropDown.new_from_strings(self._f2b_jails)
-        btn_ban_now = Gtk.Button(label="Bloquear en Fail2ban")
+        btn_ban_now = Gtk.Button(label="Bloquear IP")
         btn_ban_now.add_css_class("destructive-action")
         btn_ban_now.connect("clicked", lambda _b: self._ban_manual_ip())
         ban_bar.append(self.entry_ban_ip)
@@ -814,7 +1890,7 @@ class NetworkView(Gtk.Box):
         self.f2b_list = Gtk.ListBox()
         self.f2b_list.add_css_class("boxed-list")
         self.f2b_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        f2b_grp = Adw.PreferencesGroup(title="IPs Bloqueadas Activas (Fail2ban)")
+        f2b_grp = Adw.PreferencesGroup(title="IPs Bloqueadas Activas")
         f2b_grp.add(self.f2b_list)
         sec_box.append(f2b_grp)
 
@@ -826,11 +1902,11 @@ class NetworkView(Gtk.Box):
         sec_box.append(f2b_h_grp)
         self.stack.add_named(sec_box, "security")
 
-        # --- 5. DNS / DuckDNS ---
+        # --- 5. DNS / DuckDNS / Pi-hole ---
         dns_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.dns_duck_group = Adw.PreferencesGroup(title="DuckDNS y Pi-hole")
         self.row_duck = Adw.ActionRow(title="DuckDNS", subtitle="—")
-        btn_duck_upd = Gtk.Button(label="Forzar actualización")
+        btn_duck_upd = Gtk.Button(label="Actualizar ahora")
         btn_duck_upd.set_valign(Gtk.Align.CENTER)
         btn_duck_upd.connect("clicked", lambda _b: self._force_duckdns())
         self.row_duck.add_suffix(btn_duck_upd)
@@ -841,10 +1917,12 @@ class NetworkView(Gtk.Box):
         self.dns_duck_group.add(self.row_pihole)
         dns_box.append(self.dns_duck_group)
 
+        dom_filter_bar, _ = _make_subtab_bar([("all", "Todos"), ("blocked", "Solo bloqueados")], self._on_dns_dom_filter)
         self.dns_domains_list = Gtk.ListBox()
         self.dns_domains_list.add_css_class("boxed-list")
         self.dns_domains_list.set_selection_mode(Gtk.SelectionMode.NONE)
         dns_dom_grp = Adw.PreferencesGroup(title="Top Dominios DNS (24h)")
+        dns_dom_grp.set_header_suffix(dom_filter_bar)
         dns_dom_grp.add(self.dns_domains_list)
         dns_box.append(dns_dom_grp)
 
@@ -855,25 +1933,34 @@ class NetworkView(Gtk.Box):
         dns_cli_grp.add(self.dns_clients_list)
         dns_box.append(dns_cli_grp)
 
+        self.dns_recent_list = Gtk.ListBox()
+        self.dns_recent_list.add_css_class("boxed-list")
+        self.dns_recent_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        dns_rec_grp = Adw.PreferencesGroup(title="Consultas Recientes en Vivo")
+        dns_rec_grp.add(self.dns_recent_list)
+        dns_box.append(dns_rec_grp)
+
         self.dns_logs_list = Gtk.ListBox()
         self.dns_logs_list.add_css_class("boxed-list")
         self.dns_logs_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        dns_log_grp = Adw.PreferencesGroup(title="Registros en Vivo de DuckDNS")
+        dns_log_grp = Adw.PreferencesGroup(title="Registros DuckDNS")
         dns_log_grp.add(self.dns_logs_list)
         dns_box.append(dns_log_grp)
         self.stack.add_named(dns_box, "dns")
 
-        # --- 6. Dispositivos LAN / WoL / Shutdown / Credenciales Router SSH ---
+        # --- 6. Dispositivos LAN / WoL / Shutdown / Bóveda SSH ---
         lan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         lan_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lan_fbar, _ = _make_subtab_bar([("online", "Conectados"), ("all", "Todos"), ("asus", "Router"), ("pihole", "Pi-hole")], self._on_lan_filter)
+        lan_sbar, _ = _make_subtab_bar([("down", "↓ WAN"), ("up", "↑ WAN"), ("lan", "LAN"), ("name", "Nombre")], self._on_lan_sort)
         self.entry_lan_search = Gtk.SearchEntry()
-        self.entry_lan_search.set_placeholder_text("Filtrar por nombre, IP o MAC...")
+        self.entry_lan_search.set_placeholder_text("Filtrar equipo, IP o MAC...")
         self.entry_lan_search.set_hexpand(True)
         self.entry_lan_search.connect("search-changed", lambda _e: self._render_lan_devices())
         btn_lan_ref = Gtk.Button(label="Refrescar")
-        btn_lan_ref.connect("clicked", lambda _b: self.refresh_lan_devices())
-        lan_top.append(self.entry_lan_search)
-        lan_top.append(btn_lan_ref)
+        btn_lan_ref.connect("clicked", lambda _b: self.refresh_lan_devices(force=True))
+        for w in (lan_fbar, lan_sbar, self.entry_lan_search, btn_lan_ref):
+            lan_top.append(w)
         lan_box.append(lan_top)
 
         self.lan_list = Gtk.ListBox()
@@ -883,11 +1970,10 @@ class NetworkView(Gtk.Box):
         lan_grp.add(self.lan_list)
         lan_box.append(lan_grp)
 
-        # Bóveda cifrada AES-256-GCM de credenciales SSH del Router
         router_grp = Adw.PreferencesGroup(title="Credenciales SSH del Router (AES-256-GCM)")
         self.exp_router = Adw.ExpanderRow(title="Configurar acceso SSH al router", subtitle="Sin configurar")
         self.entry_r_ip = Gtk.Entry()
-        self.entry_r_ip.set_placeholder_text("IP del router (ej. 192.168.1.1)")
+        self.entry_r_ip.set_placeholder_text("IP del router")
         r_ip_row = Adw.ActionRow(title="IP del Router")
         r_ip_row.add_suffix(self.entry_r_ip)
         self.exp_router.add_row(r_ip_row)
@@ -899,7 +1985,7 @@ class NetworkView(Gtk.Box):
         self.exp_router.add_row(r_port_row)
 
         self.entry_r_user = Gtk.Entry()
-        self.entry_r_user.set_placeholder_text("Usuario SSH (ej. admin)")
+        self.entry_r_user.set_placeholder_text("Usuario SSH")
         r_user_row = Adw.ActionRow(title="Usuario")
         r_user_row.add_suffix(self.entry_r_user)
         self.exp_router.add_row(r_user_row)
@@ -929,16 +2015,20 @@ class NetworkView(Gtk.Box):
         lan_box.append(router_grp)
         self.stack.add_named(lan_box, "lan")
 
-    def select_subtab(self, tid):
-        btn = self._tab_btns.get(tid)
-        if btn is not None:
-            btn.set_active(True)
-        self._on_subtab(tid)
+    def select_subtab(self, tid, search_query=None):
+        if search_query and tid == "lan":
+            self.entry_lan_search.set_text(str(search_query))
+        _select_subtab_safe(self._tab_btns, self.stack, tid, self._on_subtab)
+
+    def on_shown(self):
+        cur = self.stack.get_visible_child_name()
+        self._on_subtab(cur)
 
     def _on_subtab(self, tid):
         self.stack.set_visible_child_name(tid)
         if tid == "traffic":
             self.refresh_ping_history()
+            self.refresh_analytics_24h()
         elif tid == "speedtest":
             self.refresh_speedtest()
         elif tid == "map":
@@ -948,45 +2038,126 @@ class NetworkView(Gtk.Box):
         elif tid == "dns":
             self.refresh_dns()
         elif tid == "lan":
-            self.refresh_lan_devices()
+            self.refresh_lan_devices(force=False)
             self.refresh_router_creds()
+
+    def record_live_sample(self, data):
+        net = data.get("net") or {}
+        wifi_sum = data.get("wifi_summary") or {}
+        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_rx_bytes_sec") is not None else (net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0))
+        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_tx_bytes_sec") is not None else (net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0))
+        lan_rx = float(net.get("lan_rx_bytes_sec") or 0.0)
+        lan_tx = float(net.get("lan_tx_bytes_sec") or 0.0)
+        for arr, val in (
+            (self._wan_rx, round(wan_rx / (1024 * 1024), 2)),
+            (self._wan_tx, round(wan_tx / (1024 * 1024), 2)),
+            (self._lan_rx, round(lan_rx / (1024 * 1024), 2)),
+            (self._lan_tx, round(lan_tx / (1024 * 1024), 2)),
+        ):
+            arr.append(val)
+            if len(arr) > 60:
+                del arr[0]
+        cm = net.get("connections_map") or {}
+        if isinstance(cm, dict):
+            conns = [c for c in (cm.get("connections") or []) if isinstance(c, dict)]
+            srv = next((c for c in conns if c.get("is_server_node")), cm.get("server_node"))
+            self._geo_live_conns = [c for c in conns if not c.get("is_server_node")]
+            self._geo_live_srv = srv
 
     def refresh_ping_history(self):
         def _req():
-            d, c = self.conn.api_get("/api/net/ping-history?window_sec=3600&limit=120", timeout=6.0)
+            d, c = self.conn.api_get_ping_history(3600, limit=120)
             return d if c == 200 else None
 
         def _done(res):
             if not isinstance(res, dict):
                 return
-            targets = ((res.get("series") or {}).get("targets")) or []
-            if len(targets) >= 2:
-                self.chart_ping_hist.set_data(
-                    targets[0].get("data") or [],
-                    targets[1].get("data") or [],
-                    label_a=str(targets[0].get("label") or "Target 1"),
-                    label_b=str(targets[1].get("label") or "Target 2"),
-                )
-            elif len(targets) == 1:
-                self.chart_ping_hist.set_data(
-                    targets[0].get("data") or [],
-                    label_a=str(targets[0].get("label") or "Ping"),
-                )
+            ser = res.get("series") or {}
+            ts = ser.get("timestamps") or []
+            targets = ser.get("targets") or []
+            lvl_cycle = ["info", "nominal", "warning", "secondary"]
+            self.chart_ping_hist.set_multi_series(
+                [
+                    {"label": str(t.get("label") or t.get("ip") or "Ping"), "data": t.get("data") or [], "level": lvl_cycle[i % len(lvl_cycle)], "unit": "ms"}
+                    for i, t in enumerate(targets[:4])
+                ],
+                unit="ms",
+                timestamps=ts,
+            )
 
         _run_bg(_req, _done)
 
-    def _start_speedtest(self, scope):
-        self.sp_progress.set_text("Iniciando test de velocidad...")
-        self.sp_progress.set_fraction(0.1)
+    def refresh_analytics_24h(self):
+        def _req():
+            nh, _ = self.conn.api_get(f"/api/net/history?limit=400&lang={self.conn.ui_locale}", timeout=7.0)
+            dt, _ = self.conn.api_get("/api/dns/traffic?limit=80", timeout=6.0)
+            return {"nh": nh if isinstance(nh, dict) else {}, "dt": dt if isinstance(dt, dict) else {}}
+
+        def _done(res):
+            _clear_list_box(self.analytics_list)
+            nh = res.get("nh") or {}
+            dt = res.get("dt") or {}
+            svcs = nh.get("services_catalog") or []
+            ctrs = nh.get("countries_catalog") or []
+            doms = dt.get("top_domains") or []
+            ai_ins = nh.get("ai_insights") or {}
+
+            if svcs:
+                top_s = "  ·  ".join(f"{s.get('service')} ({s.get('total_hits', s.get('connections_count', 0))} hits)" for s in svcs[:5] if isinstance(s, dict))
+                self.analytics_list.append(Adw.ActionRow(title="Top Servicios 24h", subtitle=top_s))
+            if ctrs:
+                top_c = "  ·  ".join(f"{c.get('country')} ({c.get('total_hits', c.get('connections_count', 0))} hits)" for c in ctrs[:5] if isinstance(c, dict))
+                self.analytics_list.append(Adw.ActionRow(title="Top Países 24h", subtitle=top_c))
+            if doms:
+                top_d = "  ·  ".join(f"{d.get('domain')} ({d.get('count', 0)})" for d in doms[:5] if isinstance(d, dict))
+                self.analytics_list.append(Adw.ActionRow(title="Top Dominios DNS 24h", subtitle=top_d))
+            if ai_ins:
+                self.analytics_list.append(Adw.ActionRow(title="Identificaciones IA en Caché", subtitle=f"{len(ai_ins)} firmas analizadas persistidas en SQLite"))
+            if not (svcs or ctrs or doms):
+                self.analytics_list.append(Adw.ActionRow(title="Sin analíticas registradas todavía"))
+
+        _run_bg(_req, _done)
+
+    def _start_wan_speedtest(self):
+        self.sp_progress.set_text("Iniciando Speedtest WAN...")
+        self.sp_progress.set_fraction(0.08)
 
         def _req():
-            return self.conn.api_post("/api/net/speedtest/run", {"scope": scope}, timeout=8.0)
+            return self.conn.api_post("/api/net/speedtest/run", {}, timeout=8.0)
 
-        def _done(_res):
-            self.on_toast("Test de velocidad en marcha...")
-            GLib.timeout_add(1200, self._poll_speedtest)
+        def _done(res):
+            if not _is_http_ok(res):
+                self.on_toast(_resp_msg(res, "Error iniciando Speedtest"))
+                return
+            self.on_toast("Test de velocidad WAN en marcha...")
+            GLib.timeout_add(900, self._poll_speedtest)
 
         _run_bg(_req, _done)
+
+    def _start_local_speedtest(self):
+        self.sp_progress.set_text("Midiendo velocidad cliente↔servidor local...")
+        self.sp_progress.set_fraction(0.15)
+        self.btn_run_lan_sp.set_sensitive(False)
+
+        def _prog(phase, frac, mbps):
+            def _u():
+                self.sp_progress.set_fraction(frac)
+                self.sp_progress.set_text(f"LOCAL {phase.upper()} · {mbps:.1f} Mbps")
+                return False
+
+            GLib.idle_add(_u)
+
+        def _done(res):
+            self.btn_run_lan_sp.set_sensitive(True)
+            if isinstance(res, dict) and res.get("ok"):
+                self.sp_progress.set_fraction(1.0)
+                txt = f"LOCAL · ↓ {res['download_mbps']:.1f} Mbps · ↑ {res['upload_mbps']:.1f} Mbps · Ping {res['ping_ms']:.1f} ms"
+                self.sp_progress.set_text(txt)
+                self.on_toast(txt)
+            else:
+                self.on_toast(str((res or {}).get("error") or "Error en test local"))
+
+        _run_bg(lambda: self.conn.run_local_speedtest(on_progress=_prog), _done)
 
     def _poll_speedtest(self):
         def _req():
@@ -999,11 +2170,9 @@ class NetworkView(Gtk.Box):
             pct = max(0.0, min(1.0, float(st.get("progress_pct") or 0) / 100.0))
             phase = str(st.get("phase") or "idle")
             self.sp_progress.set_fraction(pct if st.get("running") else (1.0 if phase == "done" else 0.0))
-            self.sp_progress.set_text(
-                f"{phase.upper()} · ↓ {float(st.get('download_mbps') or 0):.1f} Mbps · ↑ {float(st.get('upload_mbps') or 0):.1f} Mbps · Ping {float(st.get('ping_ms') or 0):.1f} ms"
-            )
+            self.sp_progress.set_text(f"{phase.upper()} · ↓ {float(st.get('download_mbps') or 0):.1f} Mbps · ↑ {float(st.get('upload_mbps') or 0):.1f} Mbps · Ping {float(st.get('ping_ms') or 0):.1f} ms")
             if st.get("running"):
-                GLib.timeout_add(1200, self._poll_speedtest)
+                GLib.timeout_add(900, self._poll_speedtest)
             else:
                 self.refresh_speedtest()
 
@@ -1013,18 +2182,24 @@ class NetworkView(Gtk.Box):
     def _delete_speedtest_entry(self, entry_id):
         _run_bg(
             lambda: self.conn.api_delete(f"/api/net/speedtest/history?id={entry_id}", timeout=6.0),
-            lambda _r: (self.on_toast("Medición eliminada"), self.refresh_speedtest()),
+            lambda res: (self.on_toast("Medición eliminada" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_speedtest()),
         )
 
     def _clear_speedtest_history(self):
-        _run_bg(
-            lambda: self.conn.api_post("/api/net/speedtest/history/clear", {}, timeout=6.0),
-            lambda _r: (self.on_toast("Historial de Speedtest vaciado"), self.refresh_speedtest()),
+        _confirm_action(
+            self,
+            "¿Vaciar historial de Speedtest?",
+            "Se eliminarán todas las mediciones almacenadas.",
+            "Vaciar",
+            lambda: _run_bg(
+                lambda: self.conn.api_delete("/api/net/speedtest/history", timeout=6.0),
+                lambda res: (self.on_toast("Historial vaciado" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_speedtest()),
+            ),
         )
 
     def refresh_speedtest(self):
         def _req():
-            d, c = self.conn.api_get("/api/net/speedtest/history?limit=25", timeout=5.0)
+            d, c = self.conn.api_get("/api/net/speedtest/history?limit=40", timeout=5.0)
             return d if c == 200 else None
 
         def _done(res):
@@ -1032,28 +2207,26 @@ class NetworkView(Gtk.Box):
             items = (res or {}).get("items") or []
             if not items:
                 self.row_sp_summary.set_subtitle("Sin mediciones registradas aún")
+                self.chart_sp_hist.set_data([], label_a="Descarga")
                 self.sp_history_list.append(Adw.ActionRow(title="Sin mediciones guardadas"))
                 return
             dls = [float(it.get("download_mbps") or 0) for it in items]
             uls = [float(it.get("upload_mbps") or 0) for it in items]
             pings = [float(it.get("ping_ms") or 0) for it in items if float(it.get("ping_ms") or 0) > 0]
+            self.chart_sp_hist.set_data(list(reversed(dls)), list(reversed(uls)), label_a="↓ Mbps", label_b="↑ Mbps", unit="Mbps")
             avg_dl = sum(dls) / len(dls)
             avg_ul = sum(uls) / len(uls)
             avg_p = (sum(pings) / len(pings)) if pings else 0.0
-            self.row_sp_summary.set_subtitle(
-                f"Máx ↓ {max(dls):.1f} / ↑ {max(uls):.1f} Mbps  ·  Media ↓ {avg_dl:.1f} / ↑ {avg_ul:.1f} Mbps  ·  Ping medio {avg_p:.1f} ms ({len(items)} tests)"
-            )
+            self.row_sp_summary.set_subtitle(f"Máx ↓ {max(dls):.1f} / ↑ {max(uls):.1f} Mbps  ·  Media ↓ {avg_dl:.1f} / ↑ {avg_ul:.1f} Mbps  ·  Ping {avg_p:.1f} ms ({len(items)})")
             for it in items:
                 eid = it.get("id")
-                row = Adw.ActionRow(
-                    title=f"{it.get('server_name') or it.get('scope') or 'Test'}",
-                    subtitle=f"{it.get('created_at') or ''} · {it.get('server_location') or ''}".strip(" ·"),
-                )
-                row.add_suffix(
-                    _make_mono_label(
-                        f"↓ {float(it.get('download_mbps') or 0):.1f}  ↑ {float(it.get('upload_mbps') or 0):.1f} Mbps · {float(it.get('ping_ms') or 0):.0f} ms"
-                    )
-                )
+                jit = it.get("jitter_ms")
+                loss = it.get("packet_loss")
+                extra = f" · Jitter {float(jit):.1f} ms" if jit is not None else ""
+                if loss is not None:
+                    extra += f" · Pérdida {float(loss):.1f}%"
+                row = Adw.ActionRow(title=f"{it.get('server_name') or it.get('scope') or 'Test'}", subtitle=f"{it.get('created_at') or ''} · {it.get('server_location') or ''}{extra}".strip(" ·"))
+                row.add_suffix(_make_mono_label(f"↓ {float(it.get('download_mbps') or 0):.1f}  ↑ {float(it.get('upload_mbps') or 0):.1f} Mbps · {float(it.get('ping_ms') or 0):.0f} ms"))
                 if eid is not None:
                     btn_del = Gtk.Button(label="Eliminar")
                     btn_del.set_valign(Gtk.Align.CENTER)
@@ -1063,25 +2236,55 @@ class NetworkView(Gtk.Box):
 
         _run_bg(_req, _done)
 
+    def _on_geo_mode(self, m):
+        self._geo_mode = m
+        self.refresh_geoip()
+
     def _on_geo_dir_change(self, direction):
         self._geo_direction = direction
         self.refresh_geoip()
 
-    def _clear_geo_history(self):
+    def _on_geo_hours_change(self, hrs):
+        self._geo_hours = hrs
+        self.refresh_geoip()
+
+    def _force_geoip_resolve(self):
         _run_bg(
-            lambda: self.conn.api_post("/api/net/history/clear", {}, timeout=6.0),
-            lambda _r: (self.on_toast("Historial GeoIP vaciado"), self.refresh_geoip()),
+            lambda: self.conn.api_post("/api/net/geoip/resolve", {"ips": [], "force_sync": True}, timeout=12.0),
+            lambda res: (self.on_toast("Resolución GeoIP actualizada" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_geoip()),
+        )
+
+    def _clear_geo_history(self):
+        _confirm_action(
+            self,
+            "¿Vaciar historial GeoIP?",
+            "Se borrará el registro histórico de conexiones externas.",
+            "Vaciar",
+            lambda: _run_bg(
+                lambda: self.conn.api_post("/api/net/history/clear", {}, timeout=6.0),
+                lambda res: (self.on_toast("Historial GeoIP vaciado" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_geoip()),
+            ),
         )
 
     def refresh_geoip(self):
         q = self.entry_geo_search.get_text().strip()
+        if self._geo_mode == "live":
+            conns = [c for c in self._geo_live_conns if (not self._geo_direction or str(c.get("direction") or "").lower() == self._geo_direction) and (not q or q.lower() in str(c).lower())]
+            self._apply_geo_data(conns, self._geo_live_srv, [], [])
+            return
+
         direction = self._geo_direction
+        hours = self._geo_hours
 
         def _req():
-            qs = f"limit=300&direction={urllib.parse.quote(direction)}"
+            params = {"limit": "300", "lang": self.conn.ui_locale}
+            if direction:
+                params["direction"] = direction
+            if hours != "all":
+                params["hours"] = hours
             if q:
-                qs += f"&q={urllib.parse.quote(q)}"
-            hist, c1 = self.conn.api_get(f"/api/net/history?{qs}", timeout=7.0)
+                params["q"] = q
+            hist, c1 = self.conn.api_get("/api/net/history?" + urllib.parse.urlencode(params), timeout=8.0)
             geo, _c2 = self.conn.api_get("/api/net/geoip", timeout=6.0)
             return {"hist": hist if c1 == 200 else {}, "geo": geo if isinstance(geo, dict) else {}}
 
@@ -1090,50 +2293,44 @@ class NetworkView(Gtk.Box):
             geo = (res or {}).get("geo") or {}
             conns = hist.get("connections") or []
             srv = geo.get("server_node") or hist.get("server_node")
-            self.geo_map.set_geo_data(conns, srv)
-
-            svc_cat = hist.get("services_catalog") or []
-            if svc_cat:
-                self.row_geo_services.set_subtitle(
-                    "  ·  ".join(f"{s.get('name') or s.get('service') or s} ({s.get('count', '')})" if isinstance(s, dict) else str(s) for s in svc_cat[:6])
-                )
-            else:
-                self.row_geo_services.set_subtitle("—")
-
-            ctry_cat = hist.get("countries_catalog") or []
-            if ctry_cat:
-                self.row_geo_countries.set_subtitle(
-                    "  ·  ".join(f"{c.get('country') or c.get('name') or c} ({c.get('count', '')})" if isinstance(c, dict) else str(c) for c in ctry_cat[:6])
-                )
-            else:
-                self.row_geo_countries.set_subtitle("—")
-
-            _clear_list_box(self.geo_list)
-            if not conns:
-                self.geo_list.append(Adw.ActionRow(title="Sin conexiones GeoIP para el filtro actual"))
-                return
-            for c in conns[:40]:
-                ip = c.get("remote_ip") or c.get("ip") or "—"
-                loc = f"{c.get('city') or ''} {c.get('country') or ''}".strip() or "Ubicación pendiente"
-                dir_tag = "←" if str(c.get("direction") or "").lower() == "in" else "→"
-                row = Adw.ActionRow(
-                    title=f"{dir_tag} {ip}  ·  {c.get('service') or c.get('process') or c.get('domain') or 'Conexión'}",
-                    subtitle=f"{loc} · {c.get('isp') or c.get('org') or ''} · Puerto {c.get('remote_port') or c.get('port') or '—'}",
-                )
-                btn_sel = Gtk.Button(label="Inspeccionar")
-                btn_sel.set_valign(Gtk.Align.CENTER)
-                btn_sel.connect("clicked", lambda _b, item=c: self._on_geo_selected(item))
-                row.add_suffix(btn_sel)
-                self.geo_list.append(row)
+            self._apply_geo_data(conns, srv, hist.get("services_catalog") or [], hist.get("countries_catalog") or [])
 
         _run_bg(_req, _done)
+
+    def _apply_geo_data(self, conns, srv, svc_cat, ctry_cat):
+        self.geo_map.set_geo_data(conns, srv)
+        self.row_geo_services.set_subtitle(
+            "  ·  ".join(f"{s.get('service') or s.get('name') or s} ({s.get('total_hits') or s.get('connections_count') or 0})" if isinstance(s, dict) else str(s) for s in svc_cat[:6]) or "—"
+        )
+        self.row_geo_countries.set_subtitle(
+            "  ·  ".join(f"{c.get('country') or c.get('name') or c} ({c.get('total_hits') or c.get('connections_count') or 0})" if isinstance(c, dict) else str(c) for c in ctry_cat[:6]) or "—"
+        )
+        _clear_list_box(self.geo_list)
+        if not conns:
+            self.geo_list.append(Adw.ActionRow(title="Sin conexiones GeoIP para el filtro actual"))
+            return
+        for c in conns[:40]:
+            ip = c.get("remote_ip") or c.get("ip") or "—"
+            loc = f"{c.get('city') or ''} {c.get('country') or ''}".strip() or "Ubicación pendiente"
+            d_str = str(c.get("direction") or "").lower()
+            dir_tag = "←" if d_str in ("in", "incoming") else ("⊘" if d_str == "blocked" else "→")
+            hits = c.get("hit_count") or 1
+            row = Adw.ActionRow(
+                title=f"{dir_tag} {ip}  ·  {c.get('service') or c.get('process') or c.get('domain') or 'Conexión'}",
+                subtitle=f"{loc} · {c.get('isp') or c.get('org') or ''} · Puerto {c.get('remote_port') or c.get('port') or '—'} · {hits} hits",
+            )
+            btn_sel = Gtk.Button(label="Inspeccionar")
+            btn_sel.set_valign(Gtk.Align.CENTER)
+            btn_sel.connect("clicked", lambda _b, item=c: self._on_geo_selected(item))
+            row.add_suffix(btn_sel)
+            self.geo_list.append(row)
 
     def _on_geo_selected(self, conn_dict):
         self._selected_geo = conn_dict
         ip = conn_dict.get("remote_ip") or conn_dict.get("ip") or "—"
         loc = f"{conn_dict.get('city') or ''}, {conn_dict.get('country') or ''}".strip(", ")
         isp = conn_dict.get("isp") or conn_dict.get("org") or "—"
-        self.row_geo_sel.set_title(f"{ip} ({conn_dict.get('direction') or 'out'})")
+        self.row_geo_sel.set_title(f"{ip} ({conn_dict.get('direction') or 'outgoing'})")
         self.row_geo_sel.set_subtitle(f"{loc} · {isp} · {conn_dict.get('process') or conn_dict.get('service') or '—'}")
         has_ip = bool(ip and ip != "—")
         self.btn_geo_ban.set_sensitive(has_ip)
@@ -1144,27 +2341,23 @@ class NetworkView(Gtk.Box):
         if not self._selected_geo:
             return
         self.on_toast("Analizando conexión con IA...")
-        conn_item = dict(self._selected_geo)
+        c = dict(self._selected_geo)
+        sig = _get_conn_ai_signature(c)
+        c["signature"] = sig
 
         def _req():
-            return self.conn.api_post(
-                "/api/net/ai-identify",
-                {"connections": [conn_item], "lang": self.conn.ui_locale or "es"},
-                timeout=18.0,
-            )
+            return self.conn.api_post("/api/net/ai-identify", {"connections": [c], "lang": self.conn.ui_locale or "es"}, timeout=18.0)
 
         def _done(res):
-            body = res[0] if isinstance(res, tuple) else res
-            items = (body or {}).get("items") or (body or {}).get("results") or []
-            if items and isinstance(items[0], dict):
-                it = items[0]
-                title = str(it.get("title") or it.get("service_name") or it.get("risk") or "Diagnóstico IA")
-                desc = str(it.get("summary") or it.get("explanation") or it.get("description") or "")
-                self.row_geo_ai_res.set_title(title)
-                self.row_geo_ai_res.set_subtitle(desc)
+            body = _resp_body(res) or {}
+            insights = body.get("insights") if isinstance(body.get("insights"), dict) else {}
+            it = insights.get(sig) or (next(iter(insights.values())) if insights else None)
+            if isinstance(it, dict):
+                self.row_geo_ai_res.set_title(f"{it.get('app_name') or 'IA'} ({it.get('category') or ''})".strip(" ()"))
+                self.row_geo_ai_res.set_subtitle(str(it.get("summary") or it.get("role") or ""))
             else:
                 self.row_geo_ai_res.set_title("Resultado IA")
-                self.row_geo_ai_res.set_subtitle(str((body or {}).get("summary") or (body or {}).get("error") or "Sin diagnóstico disponible"))
+                self.row_geo_ai_res.set_subtitle(str(body.get("error") or "Sin diagnóstico disponible"))
             self.row_geo_ai_res.set_visible(True)
 
         _run_bg(_req, _done)
@@ -1174,7 +2367,8 @@ class NetworkView(Gtk.Box):
             return
         ip = self._selected_geo.get("remote_ip") or self._selected_geo.get("ip")
         if ip:
-            self._ban_ip(ip)
+            jail = self._f2b_jails[0] if self._f2b_jails else "sshd"
+            _confirm_action(self, f"¿Bloquear IP {ip}?", f"Se añadirá al jail {jail} de Fail2ban.", "Bloquear", lambda: self._ban_ip(ip, jail=jail))
 
     def _ban_manual_ip(self):
         ip = self.entry_ban_ip.get_text().strip()
@@ -1182,28 +2376,25 @@ class NetworkView(Gtk.Box):
             return
         idx = self.dd_f2b_jail.get_selected()
         jail = self._f2b_jails[idx] if 0 <= idx < len(self._f2b_jails) else "sshd"
-        self._ban_ip(ip, jail=jail)
-        self.entry_ban_ip.set_text("")
+        _confirm_action(
+            self,
+            f"¿Bloquear IP {ip}?",
+            f"Se bloqueará en Fail2ban ({jail}).",
+            "Bloquear",
+            lambda: (self._ban_ip(ip, jail=jail), self.entry_ban_ip.set_text("")),
+        )
 
     def _ban_ip(self, ip, jail="sshd"):
-        def _req():
-            return self.conn.api_post("/api/fail2ban/ban", {"ip": ip, "jail": jail}, timeout=6.0)
-
-        def _done(_res):
-            self.on_toast(f"IP {ip} bloqueada en Fail2ban ({jail})")
-            self.refresh_fail2ban_history()
-
-        _run_bg(_req, _done)
+        _run_bg(
+            lambda: self.conn.api_post("/api/fail2ban/ban", {"ip": ip, "jail": jail}, timeout=6.0),
+            lambda res: (self.on_toast(_resp_msg(res, f"IP {ip} bloqueada ({jail})") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_fail2ban_history()),
+        )
 
     def _unban_ip(self, ip, jail="sshd"):
-        def _req():
-            return self.conn.api_post("/api/fail2ban/unban", {"ip": ip, "jail": jail}, timeout=6.0)
-
-        def _done(_res):
-            self.on_toast(f"IP {ip} desbloqueada")
-            self.refresh_fail2ban_history()
-
-        _run_bg(_req, _done)
+        _run_bg(
+            lambda: self.conn.api_post("/api/fail2ban/unban", {"ip": ip, "jail": jail}, timeout=6.0),
+            lambda res: (self.on_toast(_resp_msg(res, f"IP {ip} desbloqueada") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_fail2ban_history()),
+        )
 
     def refresh_fail2ban_history(self):
         def _req():
@@ -1220,52 +2411,74 @@ class NetworkView(Gtk.Box):
                 if isinstance(h, dict):
                     ip = h.get("ip") or "—"
                     jail = h.get("jail") or "sshd"
-                    sub = f"Jail: {jail} · {h.get('country') or ''} · {h.get('banned_at_str') or h.get('time') or ''}".strip(" ·")
-                    self.f2b_hist_list.append(Adw.ActionRow(title=str(ip), subtitle=sub))
+                    dt = h.get("date") or h.get("banned_at_str") or ""
+                    cnt = h.get("bancount") or 1
+                    st = "Activo" if h.get("is_active") else "Expirado"
+                    self.f2b_hist_list.append(Adw.ActionRow(title=str(ip), subtitle=f"Jail: {jail} · {dt} · {cnt}x · {st}".strip(" ·")))
                 else:
                     self.f2b_hist_list.append(Adw.ActionRow(title=str(h)))
 
         _run_bg(_req, _done)
+
+    def _on_dns_dom_filter(self, mode):
+        self._dns_only_blocked = (mode == "blocked")
+        self._render_dns_domains()
+
+    def _render_dns_domains(self):
+        _clear_list_box(self.dns_domains_list)
+        top = self._last_dns_traf.get("top_domains") or []
+        if self._dns_only_blocked:
+            top = [d for d in top if int(d.get("blocked_count") or 0) > 0]
+        if not top:
+            self.dns_domains_list.append(Adw.ActionRow(title="Sin dominios para mostrar"))
+            return
+        for d in top[:25]:
+            row = Adw.ActionRow(title=str(d.get("domain") or "—"), subtitle=f"{float(d.get('pct_blocked') or 0):.1f}% bloq. · {d.get('clients_count') or 1} cliente(s)")
+            row.add_suffix(_make_mono_label(f"{d.get('count', 0)} req · {d.get('blocked_count', 0)} bloq."))
+            self.dns_domains_list.append(row)
 
     def refresh_dns(self):
         def _req():
             duck, _ = self.conn.api_get("/api/dns/duckdns", timeout=5.0)
             traf, _ = self.conn.api_get("/api/dns/traffic?limit=80", timeout=5.0)
             logs, _ = self.conn.api_get("/api/dns/logs", timeout=5.0)
-            return {"duck": duck, "traf": traf, "logs": logs}
+            return {"duck": duck if isinstance(duck, dict) else {}, "traf": traf if isinstance(traf, dict) else {}, "logs": logs if isinstance(logs, dict) else {}}
 
         def _done(res):
-            duck = (res or {}).get("duck") or {}
-            traf = (res or {}).get("traf") or {}
-            logs_d = (res or {}).get("logs") or {}
-            dom = duck.get("domain") or duck.get("domains") or "No configurado"
-            ip_pub = duck.get("current_ip") or duck.get("ip") or "—"
-            self.row_duck.set_subtitle(f"{dom} · IP pública: {ip_pub}")
+            duck = res.get("duck") or {}
+            traf = res.get("traf") or {}
+            logs_d = res.get("logs") or {}
+            self._last_dns_traf = traf
+
+            dom = duck.get("full_domain") or duck.get("domain") or "No configurado"
+            ip_pub = duck.get("last_registered_ip") or duck.get("current_ip") or duck.get("ip") or "—"
+            self.row_duck.set_subtitle(f"{dom} · IP pública: {ip_pub} · {duck.get('last_update_time') or ''}".strip(" ·"))
 
             sm = traf.get("summary") or {}
-            self.lbl_pihole.set_text(
-                f"{sm.get('total_queries_24h', 0)} consultas · {float(sm.get('pct_blocked_24h') or 0):.1f}% bloq."
-            )
-            _clear_list_box(self.dns_domains_list)
-            top = traf.get("top_domains") or []
-            if not top:
-                self.dns_domains_list.append(Adw.ActionRow(title="Sin tráfico DNS registrado"))
-            else:
-                for d in top[:25]:
-                    row = Adw.ActionRow(title=str(d.get("domain") or "—"))
-                    row.add_suffix(_make_mono_label(f"{d.get('count', 0)} req · {d.get('blocked_count', 0)} bloq."))
-                    self.dns_domains_list.append(row)
+            self.lbl_pihole.set_text(f"{sm.get('total_queries_24h', 0)} req · {sm.get('blocked_queries_24h', 0)} bloq. ({float(sm.get('pct_blocked_24h') or 0):.1f}%)")
+            self._render_dns_domains()
 
             _clear_list_box(self.dns_clients_list)
-            clients = traf.get("top_clients") or []
+            clients = traf.get("clients") or traf.get("top_clients") or []
             if not clients:
                 self.dns_clients_list.append(Adw.ActionRow(title="Sin clientes DNS registrados"))
             else:
                 for cl in clients[:20]:
                     name = cl.get("name") or cl.get("client") or cl.get("ip") or "Cliente"
-                    row = Adw.ActionRow(title=str(name), subtitle=str(cl.get("ip") or ""))
-                    row.add_suffix(_make_mono_label(f"{cl.get('count', 0)} consultas"))
+                    row = Adw.ActionRow(title=str(name), subtitle=f"{cl.get('ip') or ''} · {float(cl.get('pct_blocked') or 0):.1f}% bloq.")
+                    row.add_suffix(_make_mono_label(f"{cl.get('total', cl.get('count', 0))} req ({cl.get('blocked', 0)} bloq.)"))
                     self.dns_clients_list.append(row)
+
+            _clear_list_box(self.dns_recent_list)
+            rec = traf.get("recent_queries") or []
+            if not rec:
+                self.dns_recent_list.append(Adw.ActionRow(title="Sin consultas recientes"))
+            else:
+                for q_item in rec[:25]:
+                    st_lbl = "BLOQ" if q_item.get("is_blocked") else "OK"
+                    r = Adw.ActionRow(title=str(q_item.get("domain") or "—"), subtitle=f"{q_item.get('time') or ''} · {q_item.get('client_name') or q_item.get('client_ip') or ''} · {q_item.get('forward') or ''}")
+                    r.add_suffix(_make_mono_label(st_lbl, ["error" if q_item.get("is_blocked") else "success"]))
+                    self.dns_recent_list.append(r)
 
             _clear_list_box(self.dns_logs_list)
             dlogs = logs_d.get("logs") or []
@@ -1274,22 +2487,17 @@ class NetworkView(Gtk.Box):
             else:
                 for entry in dlogs[:20]:
                     if isinstance(entry, dict):
-                        self.dns_logs_list.append(
-                            Adw.ActionRow(
-                                title=str(entry.get("message") or entry.get("status") or entry),
-                                subtitle=str(entry.get("timestamp") or entry.get("time") or ""),
-                            )
-                        )
+                        self.dns_logs_list.append(Adw.ActionRow(title=str(entry.get("message") or entry.get("status") or entry), subtitle=str(entry.get("timestamp") or entry.get("time") or "")))
                     else:
                         self.dns_logs_list.append(Adw.ActionRow(title=str(entry)))
 
         _run_bg(_req, _done)
 
     def _force_duckdns(self):
-        def _req():
-            return self.conn.api_post("/api/dns/duckdns/update", {}, timeout=8.0)
-
-        _run_bg(_req, lambda _r: (self.on_toast("DuckDNS actualizado"), self.refresh_dns()))
+        _run_bg(
+            lambda: self.conn.api_post("/api/dns/duckdns/update", {}, timeout=8.0),
+            lambda res: (self.on_toast(_resp_msg(res, "DuckDNS actualizado") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_dns()),
+        )
 
     def refresh_router_creds(self):
         def _req():
@@ -1318,70 +2526,92 @@ class NetworkView(Gtk.Box):
             "router_user": self.entry_r_user.get_text().strip(),
             "router_pass": self.entry_r_pass.get_text(),
         }
+        _run_bg(
+            lambda: self.conn.api_post("/api/network/router-credentials", payload, timeout=12.0),
+            lambda res: (
+                self.on_toast(_resp_msg(res, f"Acción {action} completada")),
+                self.entry_r_pass.set_text("") if action in ("save", "clear") else None,
+                self.refresh_router_creds() if action in ("save", "clear") else None,
+            ),
+        )
 
-        def _req():
-            return self.conn.api_post("/api/network/router-credentials", payload, timeout=12.0)
+    def _on_lan_filter(self, f):
+        self._lan_filter = f
+        self._render_lan_devices()
 
-        def _done(res):
-            body = res[0] if isinstance(res, tuple) else res
-            msg = (body or {}).get("message") or (body or {}).get("error") or f"Acción {action} completada"
-            self.on_toast(msg)
-            if action in ("save", "clear"):
-                self.entry_r_pass.set_text("")
-                self.refresh_router_creds()
+    def _on_lan_sort(self, s):
+        self._lan_sort = s
+        self._render_lan_devices()
 
-        _run_bg(_req, _done)
-
-    def refresh_lan_devices(self):
-        def _req():
-            d, c = self.conn.api_get("/api/network/devices-db", timeout=6.0)
-            return d if c == 200 else None
-
-        def _done(res):
-            if isinstance(res, dict) and isinstance(res.get("devices"), list):
-                self._all_lan_devices = res.get("devices") or []
-                self._render_lan_devices()
-
-        _run_bg(_req, _done)
+    def refresh_lan_devices(self, force=False):
+        path = "/api/network/devices-db?refresh=1" if force else "/api/network/devices-db"
+        _run_bg(
+            lambda: self.conn.api_get(path, timeout=8.0),
+            lambda res: (
+                setattr(self, "_all_lan_devices", (_resp_body(res) or {}).get("devices") or []),
+                self._render_lan_devices(),
+            ) if _is_http_ok(res) else None,
+        )
 
     def _render_lan_devices(self):
         q = self.entry_lan_search.get_text().strip().lower()
         _clear_list_box(self.lan_list)
-        filtered = [
-            d for d in self._all_lan_devices
-            if not q or q in f"{d.get('name', '')} {d.get('hostname', '')} {d.get('ip', '')} {d.get('mac', '')} {d.get('vendor', '')}".lower()
-        ]
+        filtered = []
+        for d in self._all_lan_devices:
+            onl = bool(d.get("online") or d.get("is_online"))
+            srcs = [str(x).lower() for x in (d.get("sources") or [])]
+            if self._lan_filter == "online" and not onl:
+                continue
+            if self._lan_filter == "asus" and not (d.get("asus_node") or "asus" in srcs or "router" in srcs):
+                continue
+            if self._lan_filter == "pihole" and not (int(d.get("pihole_queries") or 0) > 0 or "pihole" in srcs):
+                continue
+            if q and q not in f"{d.get('name', '')} {d.get('hostname', '')} {d.get('ip', '')} {d.get('mac', '')} {d.get('vendor', '')}".lower():
+                continue
+            filtered.append(d)
+
+        if self._lan_sort == "name":
+            filtered.sort(key=lambda d: str(d.get("name") or d.get("ip") or "").lower())
+        elif self._lan_sort == "up":
+            filtered.sort(key=lambda d: float(d.get("wan_speed_up") or d.get("speed_up") or 0), reverse=True)
+        elif self._lan_sort == "lan":
+            filtered.sort(key=lambda d: float(d.get("lan_speed_down") or 0) + float(d.get("lan_speed_up") or 0), reverse=True)
+        else:
+            filtered.sort(key=lambda d: float(d.get("wan_speed_down") or d.get("speed_down") or 0), reverse=True)
+
         if not filtered:
             self.lan_list.append(Adw.ActionRow(title="Sin dispositivos que coincidan"))
             return
-        for dev in filtered[:60]:
+        for dev in filtered[:80]:
             name = dev.get("name") or dev.get("hostname") or dev.get("ip") or "Dispositivo"
             online = bool(dev.get("online") or dev.get("is_online"))
+            band = dev.get("band") or dev.get("conn_type") or ""
             status = "En línea" if online else "Inactivo"
-            sub = f"{dev.get('ip') or '—'} · {dev.get('mac') or '—'} · {dev.get('vendor') or ''} · {status}".strip(" ·")
+            sub = f"{dev.get('ip') or '—'} · {dev.get('mac') or '—'} · {band} · {dev.get('vendor') or ''} · {status}".strip(" ·")
             row = Adw.ActionRow(title=str(name), subtitle=sub)
+            wd = float(dev.get("wan_speed_down") or dev.get("speed_down") or 0)
+            wu = float(dev.get("wan_speed_up") or dev.get("speed_up") or 0)
+            if online or wd > 0 or wu > 0:
+                row.add_suffix(_make_mono_label(f"↓ {fmt_speed(wd)} ↑ {fmt_speed(wu)}"))
             mac = str(dev.get("mac") or "").strip()
             ip = str(dev.get("ip") or "").strip()
-            if mac:
+            if mac and not dev.get("is_server") and not dev.get("is_gateway"):
                 btn_wol = Gtk.Button(label="WoL")
                 btn_wol.set_valign(Gtk.Align.CENTER)
-                btn_wol.connect(
-                    "clicked",
-                    lambda _b, m=mac, i=ip: _run_bg(
-                        lambda: self.conn.api_post("/api/wol/wake", {"mac": m, "ip": i}),
-                        lambda _r: self.on_toast(f"Paquete Wake-on-LAN enviado a {m}"),
-                    ),
-                )
+                btn_wol.connect("clicked", lambda _b, m=mac, i=ip, n=str(name): _run_bg(lambda: self.conn.api_post("/api/wol/wake", {"mac": m, "ip": i, "name": n}), lambda res: self.on_toast(_resp_msg(res, f"WoL → {n}"))))
                 row.add_suffix(btn_wol)
-            if online and ip:
+            if online and ip and not dev.get("is_server") and not dev.get("is_gateway"):
                 btn_off = Gtk.Button(label="Apagar")
                 btn_off.add_css_class("destructive-action")
                 btn_off.set_valign(Gtk.Align.CENTER)
                 btn_off.connect(
                     "clicked",
-                    lambda _b, m=mac, i=ip, n=str(name): _run_bg(
-                        lambda: self.conn.api_post("/api/wol/shutdown", {"mac": m, "ip": i, "name": n}),
-                        lambda res: self.on_toast((res[0] or {}).get("message") or (res[0] or {}).get("error") or f"Orden de apagado enviada a {n}"),
+                    lambda _b, m=mac, i=ip, n=str(name): _confirm_action(
+                        self,
+                        "¿Apagar dispositivo?",
+                        f"{n} ({i})",
+                        "Apagar",
+                        lambda: _run_bg(lambda: self.conn.api_post("/api/wol/shutdown", {"mac": m, "ip": i, "name": n}), lambda res: self.on_toast(_resp_msg(res, f"Apagado → {n}"))),
                     ),
                 )
                 row.add_suffix(btn_off)
@@ -1394,25 +2624,47 @@ class NetworkView(Gtk.Box):
             self._ping_hist_loaded = True
             self.refresh_ping_history()
         net = data.get("net") or {}
-        wan_rx = float(net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0)
-        wan_tx = float(net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0)
-        lan_rx = float(net.get("lan_rx_bytes_sec") or 0.0)
-        lan_tx = float(net.get("lan_tx_bytes_sec") or 0.0)
-        for arr, val in ((self._wan_rx, wan_rx), (self._wan_tx, wan_tx), (self._lan_rx, lan_rx), (self._lan_tx, lan_tx)):
-            arr.append(val)
-            if len(arr) > 60:
-                del arr[0]
-        self.chart_wan.set_data(self._wan_rx, self._wan_tx, label_a="Descarga WAN", label_b="Subida WAN")
-        self.chart_lan.set_data(self._lan_rx, self._lan_tx, label_a="Descarga LAN", label_b="Subida LAN")
+        wifi_sum = data.get("wifi_summary") or {}
+        r_hist = (wifi_sum.get("router_history_20m") or net.get("router_history_20m") or [])[-60:]
+        if wifi_sum.get("router_wan_available") and len(r_hist) >= 2:
+            self.chart_wan.set_data(
+                [round(float(b.get("wan_rx", b.get("rx", 0))) / (1024 * 1024), 2) for b in r_hist],
+                [round(float(b.get("wan_tx", b.get("tx", 0))) / (1024 * 1024), 2) for b in r_hist],
+                label_a="↓ WAN",
+                label_b="↑ WAN",
+                unit="MB/s",
+            )
+        else:
+            self.chart_wan.set_data(self._wan_rx, self._wan_tx, label_a="↓ WAN", label_b="↑ WAN", unit="MB/s")
+        self.chart_lan.set_data(self._lan_rx, self._lan_tx, label_a="↓ LAN", label_b="↑ LAN", unit="MB/s")
 
-        # Interfaces + Ping
         _clear_list_box(self.ifaces_list)
         for nic in (net.get("interfaces_list") or [])[:12]:
+            n_name = str(nic.get("name") or "nic")
             r = Adw.ActionRow(
-                title=f"{nic.get('name') or 'nic'}  ({nic.get('ip') or '—'})",
+                title=f"{n_name}  ({nic.get('ip') or '—'})",
                 subtitle=f"MAC {nic.get('mac') or '—'} · {'UP' if nic.get('is_up') else 'DOWN'} · {nic.get('speed_mbps') or 0} Mbps",
             )
             r.add_suffix(_make_mono_label(f"↓ {fmt_speed(nic.get('rx_bytes_sec'))}  ↑ {fmt_speed(nic.get('tx_bytes_sec'))}"))
+            b_nh = Gtk.Button.new_from_icon_name("document-open-recent-symbolic")
+            b_nh.set_valign(Gtk.Align.CENTER)
+            b_nh.connect(
+                "clicked",
+                lambda _b, nn=n_name: ChartInspectorDialog(
+                    self.get_root(),
+                    self.conn,
+                    f"Interfaz {nn}",
+                    kind="entity",
+                    entity_kind="nic",
+                    entity_id=nn,
+                    series_specs=[
+                        {"key": "net_wan_rx", "label": "WAN RX", "unit": "MB/s", "axis": "left", "level": "nominal"},
+                        {"key": "net_wan_tx", "label": "WAN TX", "unit": "MB/s", "axis": "left", "level": "info"},
+                    ],
+                    unit="MB/s",
+                ).present(),
+            )
+            r.add_suffix(b_nh)
             self.ifaces_list.append(r)
 
         ping = (net.get("ping_latency") or {}).get("targets") or []
@@ -1425,12 +2677,16 @@ class NetworkView(Gtk.Box):
             r.add_suffix(_make_mono_label(f"{float(last_ms):.1f} ms" if last_ms is not None else "—"))
             self.ifaces_list.append(r)
 
-        # Fail2ban lista viva + jails dinámicas
         f2b = (data.get("security") or {}).get("fail2ban") or {}
-        dyn_jails = [str(j) for j in (f2b.get("jails") or []) if j]
+        jails_raw = f2b.get("jails")
+        dyn_jails = list(jails_raw.keys()) if isinstance(jails_raw, dict) else [str(j) for j in (jails_raw or []) if j]
         if dyn_jails and set(dyn_jails) != set(self._f2b_jails):
             self._f2b_jails = dyn_jails
             self.dd_f2b_jail.set_model(Gtk.StringList.new(self._f2b_jails))
+
+        self.row_f2b_stats.set_subtitle(
+            f"Activo: {'Sí' if f2b.get('active') else 'No'} · Bloqueadas actuales: {f2b.get('currently_banned', 0)} · Acumulado: {f2b.get('total_banned', 0)} · Jails: {', '.join(self._f2b_jails)}"
+        )
 
         details = f2b.get("banned_details") or []
         _clear_list_box(self.f2b_list)
@@ -1440,13 +2696,10 @@ class NetworkView(Gtk.Box):
             for item in details[:40]:
                 ip = item.get("ip") or "—"
                 jail = item.get("jail") or "sshd"
-                r = Adw.ActionRow(
-                    title=ip,
-                    subtitle=f"Jail: {jail} · {item.get('country') or ''} {item.get('banned_at_str') or ''}".strip(" ·"),
-                )
+                r = Adw.ActionRow(title=ip, subtitle=f"Jail: {jail} · {item.get('country') or ''} {item.get('banned_at_str') or ''}".strip(" ·"))
                 btn_unban = Gtk.Button(label="Desbloquear")
                 btn_unban.set_valign(Gtk.Align.CENTER)
-                btn_unban.connect("clicked", lambda _b, i=ip, j=jail: self._unban_ip(i, j))
+                btn_unban.connect("clicked", lambda _b, i=ip, j=jail: _confirm_action(self, f"¿Desbloquear IP {i}?", f"Se eliminará del jail {j}.", "Desbloquear", lambda: self._unban_ip(i, j), destructive=False))
                 r.add_suffix(btn_unban)
                 self.f2b_list.append(r)
 
@@ -1456,16 +2709,19 @@ class NetworkView(Gtk.Box):
 
 
 class ProgramsView(Gtk.Box):
-    """Vista Programas: Procesos (orden CPU/RAM), Docker (Start/Restart/Stop), Servicios systemd, Multimedia y Bot Telegram completo."""
+    """Vista Programas: Gráfica apilada 24h + Procesos (CPU/RAM/VRAM/ES), Docker buscable, Systemd, Emby/Torrents y Telegram."""
 
     def __init__(self, conn, on_toast):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
         self._processes = []
+        self._dockers = []
         self._services = []
         self._proc_sort = "cpu"
+        self._proc_hist_metric = "cpu"
         self._updating_tg_switches = False
+        self._ram_total_mb = 16384.0
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -1476,11 +2732,11 @@ class ProgramsView(Gtk.Box):
 
         tab_bar, self._tab_btns = _make_subtab_bar(
             [
-                ("processes", "Procesos"),
-                ("docker", "Contenedores"),
-                ("services", "Servicios"),
-                ("media", "Multimedia"),
-                ("bots", "Bot Telegram"),
+                ("processes", i18n_t("apps.subtabs.processes", fallback="Procesos")),
+                ("docker", i18n_t("apps.subtabs.containers", fallback="Contenedores")),
+                ("services", i18n_t("apps.subtabs.services", fallback="Servicios")),
+                ("media", i18n_t("apps.subtabs.media", fallback="Multimedia")),
+                ("bots", i18n_t("apps.subtabs.bots", fallback="Bot Telegram")),
             ],
             self._on_subtab,
         )
@@ -1489,12 +2745,17 @@ class ProgramsView(Gtk.Box):
 
         # --- Procesos ---
         proc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        ph_bar, _ = _make_subtab_bar([("cpu", "24h CPU"), ("ram", "24h RAM"), ("vram", "24h VRAM"), ("io", "24h E/S")], self._on_proc_hist_metric)
+        proc_box.append(ph_bar)
+        self.proc_stacked_chart = StackedAreaChartWidget(height=210)
+        proc_box.append(_make_card_frame(self.proc_stacked_chart))
+
         proc_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.entry_proc_search = Gtk.SearchEntry()
-        self.entry_proc_search.set_placeholder_text("Buscar proceso por nombre o PID...")
+        self.entry_proc_search.set_placeholder_text("Buscar proceso por nombre, PID o usuario...")
         self.entry_proc_search.set_hexpand(True)
         self.entry_proc_search.connect("search-changed", lambda _e: self._render_processes())
-        sort_bar, _ = _make_subtab_bar([("cpu", "Por CPU"), ("ram", "Por RAM")], self._on_proc_sort)
+        sort_bar, _ = _make_subtab_bar([("cpu", "CPU"), ("ram", "RAM"), ("vram", "VRAM"), ("io", "E/S")], self._on_proc_sort)
         proc_top.append(self.entry_proc_search)
         proc_top.append(sort_bar)
         proc_box.append(proc_top)
@@ -1511,12 +2772,18 @@ class ProgramsView(Gtk.Box):
         self.stack.add_named(proc_box, "processes")
 
         # --- Docker ---
+        dock_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.entry_dock_search = Gtk.SearchEntry()
+        self.entry_dock_search.set_placeholder_text("Filtrar contenedor o imagen...")
+        self.entry_dock_search.connect("search-changed", lambda _e: self._render_dockers())
+        dock_box.append(self.entry_dock_search)
         self.docker_list = Gtk.ListBox()
         self.docker_list.add_css_class("boxed-list")
         self.docker_list.set_selection_mode(Gtk.SelectionMode.NONE)
         dock_grp = Adw.PreferencesGroup(title="Contenedores Docker")
         dock_grp.add(self.docker_list)
-        self.stack.add_named(dock_grp, "docker")
+        dock_box.append(dock_grp)
+        self.stack.add_named(dock_box, "docker")
 
         # --- Servicios systemd ---
         svc_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -1524,7 +2791,6 @@ class ProgramsView(Gtk.Box):
         self.entry_svc_search.set_placeholder_text("Filtrar servicio systemd...")
         self.entry_svc_search.connect("search-changed", lambda _e: self._render_services())
         svc_box.append(self.entry_svc_search)
-
         self.svc_list = Gtk.ListBox()
         self.svc_list.add_css_class("boxed-list")
         self.svc_list.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -1533,21 +2799,21 @@ class ProgramsView(Gtk.Box):
         svc_box.append(svc_grp)
         self.stack.add_named(svc_box, "services")
 
-        # --- Multimedia (Emby + Torrents) ---
+        # --- Multimedia ---
         media_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.emby_list = Gtk.ListBox()
         self.emby_list.add_css_class("boxed-list")
         self.emby_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        emby_grp = Adw.PreferencesGroup(title="Emby / Sesiones Activas")
+        emby_grp = Adw.PreferencesGroup(title="Emby / Sesiones y Novedades")
         emby_grp.add(self.emby_list)
         media_box.append(emby_grp)
 
         self.torrents_list = Gtk.ListBox()
         self.torrents_list.add_css_class("boxed-list")
         self.torrents_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        tor_grp = Adw.PreferencesGroup(title="Torrents Activos")
-        tor_grp.add(self.torrents_list)
-        media_box.append(tor_grp)
+        self.tor_grp = Adw.PreferencesGroup(title="Torrents Activos (qBittorrent)")
+        self.tor_grp.add(self.torrents_list)
+        media_box.append(self.tor_grp)
         self.stack.add_named(media_box, "media")
 
         # --- Bot Telegram ---
@@ -1565,23 +2831,25 @@ class ProgramsView(Gtk.Box):
             "clicked",
             lambda _b: _run_bg(
                 lambda: self.conn.api_post("/api/telegram_bot/test", {}),
-                lambda _r: (self.on_toast("Prueba de Telegram enviada"), self.refresh_telegram()),
+                lambda res: (self.on_toast(_resp_msg(res, "Prueba enviada") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_telegram()),
             ),
         )
         btn_tg_clr = Gtk.Button(label="Limpiar historial")
         btn_tg_clr.add_css_class("destructive-action")
         btn_tg_clr.connect(
             "clicked",
-            lambda _b: _run_bg(
-                lambda: self.conn.api_post("/api/telegram_bot/activity/clear", {}),
-                lambda _r: (self.on_toast("Actividad de Telegram vaciada"), self.refresh_telegram()),
+            lambda _b: _confirm_action(
+                self,
+                "¿Vaciar actividad de Telegram?",
+                "Se borrará el registro reciente de eventos.",
+                "Vaciar",
+                lambda: _run_bg(lambda: self.conn.api_post("/api/telegram_bot/activity/clear", {}), lambda res: (self.on_toast("Actividad vaciada" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_telegram())),
             ),
         )
         for w in (self.entry_tg_msg, btn_tg_send, btn_tg_test, btn_tg_clr):
             bot_bar.append(w)
         bot_box.append(bot_bar)
 
-        # Estado + Notificaciones del bot
         tg_cfg_grp = Adw.PreferencesGroup(title="Estado y Notificaciones")
         self.row_tg_status = Adw.ActionRow(title="Bot de Telegram", subtitle="Comprobando...")
         tg_cfg_grp.add(self.row_tg_status)
@@ -1593,7 +2861,6 @@ class ProgramsView(Gtk.Box):
         tg_cfg_grp.add(self.sw_tg_network)
         bot_box.append(tg_cfg_grp)
 
-        # Lista blanca de Chat IDs
         wl_grp = Adw.PreferencesGroup(title="Lista Blanca de Administradores (Chat ID)")
         wl_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.entry_tg_uid = Gtk.Entry()
@@ -1614,21 +2881,45 @@ class ProgramsView(Gtk.Box):
         self.tg_list = Gtk.ListBox()
         self.tg_list.add_css_class("boxed-list")
         self.tg_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        tg_grp = Adw.PreferencesGroup(title="Actividad del Bot de Telegram")
+        tg_grp = Adw.PreferencesGroup(title="Actividad del Bot")
         tg_grp.add(self.tg_list)
         bot_box.append(tg_grp)
         self.stack.add_named(bot_box, "bots")
 
-    def select_subtab(self, tid):
-        btn = self._tab_btns.get(tid)
-        if btn is not None:
-            btn.set_active(True)
-        self._on_subtab(tid)
+    def set_search_filter(self, q):
+        self.entry_proc_search.set_text(str(q or ""))
+        self.entry_dock_search.set_text(str(q or ""))
+        self.entry_svc_search.set_text(str(q or ""))
+
+    def select_subtab(self, tid, search_query=None):
+        if search_query:
+            if tid == "processes":
+                self.entry_proc_search.set_text(str(search_query))
+            elif tid == "docker":
+                self.entry_dock_search.set_text(str(search_query))
+            elif tid == "services":
+                self.entry_svc_search.set_text(str(search_query))
+        _select_subtab_safe(self._tab_btns, self.stack, tid, self._on_subtab)
+
+    def on_shown(self):
+        self._on_subtab(self.stack.get_visible_child_name())
 
     def _on_subtab(self, tid):
         self.stack.set_visible_child_name(tid)
-        if tid == "bots":
+        if tid == "processes":
+            self.refresh_process_history()
+        elif tid == "bots":
             self.refresh_telegram()
+
+    def _on_proc_hist_metric(self, m):
+        self._proc_hist_metric = m
+        self.refresh_process_history()
+
+    def refresh_process_history(self):
+        _run_bg(
+            lambda: self.conn.api_get_process_history(hours=24, metric=self._proc_hist_metric),
+            lambda res: self.proc_stacked_chart.set_history_data(_resp_body(res)) if _is_http_ok(res) else None,
+        )
 
     def _on_proc_sort(self, mode):
         self._proc_sort = mode
@@ -1641,7 +2932,7 @@ class ProgramsView(Gtk.Box):
         self.entry_tg_msg.set_text("")
         _run_bg(
             lambda: self.conn.api_post("/api/telegram_bot/send", {"text": txt}),
-            lambda _r: (self.on_toast("Mensaje enviado por Telegram"), self.refresh_telegram()),
+            lambda res: (self.on_toast(_resp_msg(res, "Mensaje enviado") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_telegram()),
         )
 
     def _save_tg_config(self):
@@ -1653,7 +2944,7 @@ class ProgramsView(Gtk.Box):
         }
         _run_bg(
             lambda: self.conn.api_post("/api/telegram_bot/config", payload),
-            lambda _r: self.on_toast("Preferencias de Telegram guardadas"),
+            lambda res: self.on_toast("Preferencias guardadas" if _is_http_ok(res) else _resp_msg(res, "Error")),
         )
 
     def _add_tg_whitelist(self):
@@ -1663,18 +2954,18 @@ class ProgramsView(Gtk.Box):
         self.entry_tg_uid.set_text("")
         _run_bg(
             lambda: self.conn.api_post("/api/telegram_bot/whitelist/add", {"user_id": uid}),
-            lambda res: (
-                self.on_toast((res[0] or {}).get("message") or (res[0] or {}).get("error") or "Lista blanca actualizada"),
-                self.refresh_telegram(),
-            ),
+            lambda res: (self.on_toast(_resp_msg(res, "Lista blanca actualizada")), self.refresh_telegram()),
         )
 
     def _remove_tg_whitelist(self, uid):
-        _run_bg(
-            lambda: self.conn.api_post("/api/telegram_bot/whitelist/remove", {"user_id": uid}),
-            lambda res: (
-                self.on_toast((res[0] or {}).get("message") or (res[0] or {}).get("error") or "Usuario revocado"),
-                self.refresh_telegram(),
+        _confirm_action(
+            self,
+            f"¿Revocar Chat ID {uid}?",
+            "Dejará de recibir respuestas del bot.",
+            "Revocar",
+            lambda: _run_bg(
+                lambda: self.conn.api_post("/api/telegram_bot/whitelist/remove", {"user_id": uid}),
+                lambda res: (self.on_toast(_resp_msg(res, "Usuario revocado")), self.refresh_telegram()),
             ),
         )
 
@@ -1722,67 +3013,94 @@ class ProgramsView(Gtk.Box):
             else:
                 for ev in acts[:30]:
                     if isinstance(ev, dict):
-                        title = str(ev.get("title") or ev.get("command") or ev.get("action") or "Evento")
-                        sub = f"{ev.get('content') or ev.get('message') or ''} · {ev.get('timestamp') or ev.get('time_str') or ev.get('user_name') or ''}".strip(" ·")
-                        self.tg_list.append(Adw.ActionRow(title=title, subtitle=sub))
+                        self.tg_list.append(
+                            Adw.ActionRow(
+                                title=str(ev.get("title") or ev.get("command") or ev.get("action") or "Evento"),
+                                subtitle=f"{ev.get('content') or ev.get('message') or ''} · {ev.get('timestamp') or ev.get('time_str') or ev.get('user_name') or ''}".strip(" ·"),
+                            )
+                        )
 
         _run_bg(_req, _done)
 
     def _render_processes(self):
         q = self.entry_proc_search.get_text().strip().lower()
-        filtered = [
-            p for p in self._processes
-            if not q or q in f"{p.get('name', '')} {p.get('pid', '')} {p.get('user', '')}".lower()
-        ]
-        if self._proc_sort == "ram":
-            filtered.sort(key=lambda p: float(p.get("mem_mb") or 0), reverse=True)
-        else:
-            filtered.sort(key=lambda p: float(p.get("cpu_norm_percent") or p.get("cpu_percent") or 0), reverse=True)
+        filtered = [p for p in self._processes if not q or q in f"{p.get('name', '')} {p.get('pid', '')} {p.get('user', '')}".lower()]
 
+        def _val_for_sort(p):
+            if self._proc_sort == "ram":
+                return float(p.get("mem_mb") or 0)
+            if self._proc_sort == "vram":
+                return float(p.get("gpu_mem_mb") or p.get("vram_mb") or 0)
+            if self._proc_sort == "io":
+                return (float(p.get("io_read_bytes") or 0) + float(p.get("io_write_bytes") or 0)) / (1024 * 1024)
+            return float(p.get("cpu_norm_percent") or p.get("cpu_percent") or 0)
+
+        filtered.sort(key=_val_for_sort, reverse=True)
+        top_max = max([_val_for_sort(p) for p in filtered[:8]], default=100.0)
+        scale_max = 100.0 if self._proc_sort == "cpu" else max(top_max, 1.0)
         top_bars = [
             (
                 f"{p.get('name', 'proc')} ({p.get('pid', '')})",
-                float(p.get("mem_mb") or 0) if self._proc_sort == "ram" else float(p.get("cpu_norm_percent") or p.get("cpu_percent") or 0),
+                _val_for_sort(p),
                 f"{float(p.get('mem_mb') or 0):.0f} MB · CPU {float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}%",
-                None,
+                "info" if self._proc_sort != "cpu" else None,
             )
             for p in filtered[:8]
         ]
-        self.proc_bars.set_items(top_bars)
+        self.proc_bars.set_items(top_bars, max_value=scale_max)
 
         _clear_list_box(self.proc_list)
         if not filtered:
             self.proc_list.append(Adw.ActionRow(title="Sin procesos que coincidan"))
             return
-        for p in filtered[:40]:
-            r = Adw.ActionRow(
-                title=str(p.get("name") or "Proceso"),
-                subtitle=f"PID {p.get('pid')} · Usuario {p.get('user') or '—'} · Hilos {p.get('num_threads') or 1}",
-            )
-            r.add_suffix(
-                _make_mono_label(
-                    f"{float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}% CPU · {float(p.get('mem_mb') or 0):.0f} MB"
-                )
-            )
+        for p in filtered[:45]:
+            vram_s = f" · VRAM {p.get('gpu_mem_mb')} MB" if p.get("gpu_mem_mb") else ""
+            r = Adw.ActionRow(title=str(p.get("name") or "Proceso"), subtitle=f"PID {p.get('pid')} · {p.get('user') or '—'} · Hilos {p.get('num_threads') or 1}")
+            r.add_suffix(_make_mono_label(f"{float(p.get('cpu_norm_percent') or p.get('cpu_percent') or 0):.1f}% CPU · {float(p.get('mem_mb') or 0):.0f} MB{vram_s}"))
             self.proc_list.append(r)
+
+    def _render_dockers(self):
+        q = self.entry_dock_search.get_text().strip().lower()
+        _clear_list_box(self.docker_list)
+        filtered = [c for c in self._dockers if not q or q in f"{c.get('name', '')} {c.get('image', '')}".lower()]
+        if not filtered:
+            self.docker_list.append(Adw.ActionRow(title="Sin contenedores Docker encontrados"))
+            return
+        for c in filtered[:35]:
+            cname = str(c.get("name") or c.get("id") or "Contenedor")
+            state_str = str(c.get("state") or c.get("status") or "").lower()
+            running = "running" in state_str or "up" in state_str
+            r = Adw.ActionRow(
+                title=cname,
+                subtitle=f"{c.get('image') or ''} · {c.get('status') or c.get('state') or ''} · CPU {c.get('cpu_percent', 0)}% · {c.get('mem_usage') or fmt_bytes((c.get('mem_mb') or 0) * 1024 * 1024)}".strip(" ·"),
+            )
+            btn_rst = Gtk.Button(label="Reiniciar")
+            btn_rst.set_valign(Gtk.Align.CENTER)
+            btn_rst.connect("clicked", lambda _b, n=cname: self._service_action("docker", n, "restart"))
+            btn_tog = Gtk.Button(label="Detener" if running else "Iniciar")
+            btn_tog.set_valign(Gtk.Align.CENTER)
+            if running:
+                btn_tog.add_css_class("destructive-action")
+                btn_tog.connect("clicked", lambda _b, n=cname: _confirm_action(self, f"¿Detener contenedor {n}?", "Se detendrá el servicio Docker.", "Detener", lambda: self._service_action("docker", n, "stop")))
+            else:
+                btn_tog.connect("clicked", lambda _b, n=cname: self._service_action("docker", n, "start"))
+            r.add_suffix(btn_rst)
+            r.add_suffix(btn_tog)
+            self.docker_list.append(r)
 
     def _render_services(self):
         q = self.entry_svc_search.get_text().strip().lower()
-        filtered = [
-            s for s in self._services
-            if not q or q in f"{s.get('name', '')} {s.get('unit', '')} {s.get('description', '')}".lower()
-        ]
+        filtered = [s for s in self._services if not q or q in f"{s.get('name', '')} {s.get('unit', '')} {s.get('description', '')}".lower()]
         _clear_list_box(self.svc_list)
         if not filtered:
             self.svc_list.append(Adw.ActionRow(title="Sin servicios encontrados"))
             return
-        for s in filtered[:40]:
+        for s in filtered[:45]:
             unit = s.get("unit") or s.get("name") or ""
             active = bool(s.get("active"))
-            r = Adw.ActionRow(
-                title=str(s.get("name") or unit),
-                subtitle=f"{unit} · {'Activo' if active else 'Detenido'} · {float(s.get('memory_mb') or 0):.1f} MB",
-            )
+            desc = s.get("description") or s.get("role") or ""
+            state_txt = s.get("state") or ("active" if active else "inactive")
+            r = Adw.ActionRow(title=str(s.get("name") or unit), subtitle=f"{unit} · {state_txt} · {desc}".strip(" ·"))
             btn_rst = Gtk.Button(label="Reiniciar")
             btn_rst.set_valign(Gtk.Align.CENTER)
             btn_rst.connect("clicked", lambda _b, u=unit: self._service_action("systemd", u, "restart"))
@@ -1790,7 +3108,9 @@ class ProgramsView(Gtk.Box):
             btn_tog.set_valign(Gtk.Align.CENTER)
             if active:
                 btn_tog.add_css_class("destructive-action")
-            btn_tog.connect("clicked", lambda _b, u=unit, a=("stop" if active else "start"): self._service_action("systemd", u, a))
+                btn_tog.connect("clicked", lambda _b, u=unit: _confirm_action(self, f"¿Detener servicio {u}?", "La unidad systemd pasará a estado inactivo.", "Detener", lambda: self._service_action("systemd", u, "stop")))
+            else:
+                btn_tog.connect("clicked", lambda _b, u=unit: self._service_action("systemd", u, "start"))
             r.add_suffix(btn_rst)
             r.add_suffix(btn_tog)
             self.svc_list.append(r)
@@ -1798,48 +3118,22 @@ class ProgramsView(Gtk.Box):
     def _service_action(self, svc_type, target, action):
         _run_bg(
             lambda: self.conn.api_post("/api/service/action", {"type": svc_type, "target": target, "action": action}, timeout=12.0),
-            lambda res: self.on_toast(
-                (res[0] or {}).get("message") or (res[0] or {}).get("error") or f"Acción '{action}' enviada a {target}"
-            ),
+            lambda res: self.on_toast(_resp_msg(res, f"Acción '{action}' → {target}") if _is_http_ok(res) else _resp_msg(res, f"Error en {target}")),
         )
 
     def update_metrics(self, data):
         if not isinstance(data, dict):
             return
+        ram_t = float((data.get("ram") or {}).get("total_bytes") or 0) / (1024 * 1024)
+        if ram_t > 0:
+            self._ram_total_mb = ram_t
         self._processes = data.get("system_processes") or []
         self._render_processes()
-
-        # Docker con acciones Start / Restart / Stop
-        _clear_list_box(self.docker_list)
-        dockers = data.get("docker_activities") or []
-        if not dockers:
-            self.docker_list.append(Adw.ActionRow(title="Sin contenedores Docker activos"))
-        else:
-            for c in dockers[:30]:
-                cname = str(c.get("name") or c.get("id") or "Contenedor")
-                state_str = str(c.get("state") or c.get("status") or "").lower()
-                running = "running" in state_str or "up" in state_str
-                r = Adw.ActionRow(
-                    title=cname,
-                    subtitle=f"{c.get('image') or ''} · {c.get('status') or c.get('state') or ''} · CPU {c.get('cpu_percent', 0)}% · {c.get('mem_usage') or fmt_bytes((c.get('mem_mb') or 0) * 1024 * 1024)}".strip(" ·"),
-                )
-                btn_rst = Gtk.Button(label="Reiniciar")
-                btn_rst.set_valign(Gtk.Align.CENTER)
-                btn_rst.connect("clicked", lambda _b, n=cname: self._service_action("docker", n, "restart"))
-                btn_tog = Gtk.Button(label="Detener" if running else "Iniciar")
-                btn_tog.set_valign(Gtk.Align.CENTER)
-                if running:
-                    btn_tog.add_css_class("destructive-action")
-                btn_tog.connect("clicked", lambda _b, n=cname, a=("stop" if running else "start"): self._service_action("docker", n, a))
-                r.add_suffix(btn_rst)
-                r.add_suffix(btn_tog)
-                self.docker_list.append(r)
-
-        # Servicios
+        self._dockers = data.get("docker_activities") or []
+        self._render_dockers()
         self._services = data.get("systemd_services") or data.get("services") or []
         self._render_services()
 
-        # Emby & Torrents
         _clear_list_box(self.emby_list)
         emby = data.get("emby") or {}
         if not emby.get("online") and not emby.get("available"):
@@ -1848,44 +3142,51 @@ class ProgramsView(Gtk.Box):
             self.emby_list.append(
                 Adw.ActionRow(
                     title=str(emby.get("server_name") or "Emby"),
-                    subtitle=f"Películas: {emby.get('movies_count', 0)} · Series: {emby.get('series_count', 0)} · Streams: {emby.get('active_streams', 0)}",
+                    subtitle=f"Películas: {emby.get('movies_count', 0)} · Series: {emby.get('series_count', 0)} · Episodios: {emby.get('episodes_count', 0)} · Streams: {emby.get('active_streams', 0)}",
                 )
             )
             for sess in (emby.get("sessions") or [])[:12]:
-                self.emby_list.append(
-                    Adw.ActionRow(
-                        title=str(sess.get("item_name") or "Reproducción"),
-                        subtitle=f"{sess.get('user') or ''} · {sess.get('device') or sess.get('client') or ''}",
-                    )
-                )
+                self.emby_list.append(Adw.ActionRow(title=str(sess.get("item_name") or "Reproducción"), subtitle=f"{sess.get('user') or ''} · {sess.get('device') or sess.get('client') or ''} · {sess.get('progress_percent', 0)}%"))
+            for rm in (emby.get("recent_media") or [])[:6]:
+                self.emby_list.append(Adw.ActionRow(title=str(rm.get("name") or rm.get("title") or "Añadido reciente"), subtitle=str(rm.get("type") or rm.get("series_name") or "")))
 
         _clear_list_box(self.torrents_list)
+        ts = data.get("torrent_stats") or {}
+        if ts:
+            self.tor_grp.set_description(f"↓ {fmt_speed(ts.get('total_dl_speed'))} · ↑ {fmt_speed(ts.get('total_ul_speed'))} · Activos: {ts.get('active_count', 0)}")
         torrents = data.get("torrents") or []
         if not torrents:
             self.torrents_list.append(Adw.ActionRow(title="Sin torrents activos"))
         else:
             for t in torrents[:25]:
-                r = Adw.ActionRow(
-                    title=str(t.get("name") or "Torrent"),
-                    subtitle=f"{t.get('state') or ''} · {float(t.get('progress') or 0) * 100.0:.1f}%",
-                )
+                prog = float(t.get("progress") or 0.0)
+                if prog <= 1.0 and prog > 0.0 and str(t.get("state") or "").lower() not in ("downloading", "stalleddl", "uploading"):
+                    pass
+                size_s = fmt_bytes(t.get("size")) if t.get("size") else "—"
+                ratio_s = f" · Ratio {float(t.get('ratio')):.2f}" if t.get("ratio") is not None else ""
+                r = Adw.ActionRow(title=str(t.get("name") or "Torrent"), subtitle=f"{t.get('state') or ''} · {prog:.1f}% · {size_s}{ratio_s}")
                 r.add_suffix(_make_mono_label(f"↓ {fmt_speed(t.get('dlspeed'))}  ↑ {fmt_speed(t.get('upspeed'))}"))
                 self.torrents_list.append(r)
 
 
 class SystemView(Gtk.Box):
-    """Vista Sistema: 4 versiones desacopladas + Auto-Update + Commits, Certificados + Renombrar, Consola filtrable + Fallos/IA + VTE 4, Manual y Preferencias."""
+    """Vista Sistema: Actualizaciones SHA256, Certificados (JSONArray), Consola 24h tail + IA + VTE lazy, Manual buscable, Preferencias."""
 
-    def __init__(self, conn, on_toast, on_theme_change, on_reconnect_request):
+    def __init__(self, conn, on_toast, on_theme_change, on_reconnect_request, on_locale_changed=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
         self.on_theme_change = on_theme_change
         self.on_reconnect_request = on_reconnect_request
+        self.on_locale_changed = on_locale_changed
         self._console_window = "live"
         self._console_level = "all"
+        self._console_paused = False
+        self._last_log_id = 0
+        self._console_timer_id = None
         self._sys_faults = []
         self._updating_auto_sw = False
+        self._vte_loaded = False
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -1896,28 +3197,27 @@ class SystemView(Gtk.Box):
 
         tab_bar, self._tab_btns = _make_subtab_bar(
             [
-                ("updates", "Actualizaciones"),
-                ("devices", "Certificados"),
-                ("console", "Consola y Logs"),
-                ("manual", "Manual Nativo"),
-                ("prefs", "Preferencias"),
+                ("updates", i18n_t("more.subtabs.updates", fallback="Actualizaciones")),
+                ("devices", i18n_t("more.subtabs.devices", fallback="Certificados")),
+                ("console", i18n_t("more.subtabs.console", fallback="Consola y Logs")),
+                ("manual", i18n_t("more.subtabs.manual", fallback="Manual")),
+                ("prefs", i18n_t("more.subtabs.settings", fallback="Preferencias")),
             ],
             self._on_subtab,
         )
         body.append(tab_bar)
         body.append(self.stack)
 
-        # --- 1. Actualizaciones (4 Versiones Desacopladas + Auto-Update + Commits) ---
+        # --- 1. Actualizaciones ---
         upd_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        upd_grp = Adw.PreferencesGroup(title="Versiones Desacopladas y Actualizaciones OTA")
-
+        upd_grp = Adw.PreferencesGroup(title="Versiones Desacopladas y OTA")
         self.row_web_local = Adw.ActionRow(title="Servidor Web Local", subtitle=f"v{get_server_bundled_version()}")
         upd_grp.add(self.row_web_local)
 
         self.row_web_github = Adw.ActionRow(title="GitHub Oficial (Web / Servidor)", subtitle="Comprobando...")
         btn_upd_srv = Gtk.Button(label="Actualizar servidor")
         btn_upd_srv.set_valign(Gtk.Align.CENTER)
-        btn_upd_srv.connect("clicked", lambda _b: self._update_remote_server())
+        btn_upd_srv.connect("clicked", lambda _b: _confirm_action(self, "¿Actualizar servidor?", "Se descargará e instalará la versión de GitHub y se reiniciará el servicio.", "Actualizar", self._update_remote_server, destructive=False))
         self.row_web_github.add_suffix(btn_upd_srv)
         upd_grp.add(self.row_web_github)
 
@@ -1932,10 +3232,7 @@ class SystemView(Gtk.Box):
         self.row_android_ver = Adw.ActionRow(title="App Nativa Android (.apk)", subtitle=f"v{get_android_client_version()}")
         upd_grp.add(self.row_android_ver)
 
-        self.sw_auto_update = Adw.SwitchRow(
-            title="Instalación automática del servidor",
-            subtitle="Aplica automáticamente nuevas versiones detectadas en GitHub",
-        )
+        self.sw_auto_update = Adw.SwitchRow(title="Instalación automática del servidor", subtitle="Aplica automáticamente nuevas versiones detectadas en GitHub")
         self.sw_auto_update.connect("notify::active", lambda _sw, _p: self._toggle_auto_update())
         upd_grp.add(self.sw_auto_update)
         upd_box.append(upd_grp)
@@ -1948,14 +3245,14 @@ class SystemView(Gtk.Box):
         upd_box.append(commits_grp)
         self.stack.add_named(upd_box, "updates")
 
-        # --- 2. Dispositivos Certificados ---
+        # --- 2. Certificados ---
         dev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         dev_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_dev_ref = Gtk.Button(label="Refrescar certificados")
+        btn_dev_ref = Gtk.Button(label="Refrescar")
         btn_dev_ref.connect("clicked", lambda _b: self.refresh_auth_devices())
         btn_rev_all = Gtk.Button(label="Revocar otros equipos")
         btn_rev_all.add_css_class("destructive-action")
-        btn_rev_all.connect("clicked", lambda _b: self._revoke_others())
+        btn_rev_all.connect("clicked", lambda _b: _confirm_action(self, "¿Revocar todos los demás dispositivos?", "Los demás equipos tendrán que volver a introducir la contraseña maestra.", "Revocar todos", self._revoke_others))
         dev_top.append(btn_dev_ref)
         dev_top.append(btn_rev_all)
         dev_box.append(dev_top)
@@ -1963,15 +3260,13 @@ class SystemView(Gtk.Box):
         self.auth_dev_list = Gtk.ListBox()
         self.auth_dev_list.add_css_class("boxed-list")
         self.auth_dev_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        dev_grp = Adw.PreferencesGroup(title="Dispositivos Físicos Autorizados (Certificado Único)")
+        dev_grp = Adw.PreferencesGroup(title="Dispositivos Autorizados (Certificado Único)")
         dev_grp.add(self.auth_dev_list)
         dev_box.append(dev_grp)
         self.stack.add_named(dev_box, "devices")
 
-        # --- 3. Consola Nativa VTE + Logs Filtrables + Fallos del Sistema ---
+        # --- 3. Consola 24h + Fallos + IA + VTE lazy ---
         con_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-
-        # Fallos del sistema y unidades caídas
         self.faults_list = Gtk.ListBox()
         self.faults_list.add_css_class("boxed-list")
         self.faults_list.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -1979,26 +3274,37 @@ class SystemView(Gtk.Box):
         faults_grp.add(self.faults_list)
         con_box.append(faults_grp)
 
+        self.ai_faults_list = Gtk.ListBox()
+        self.ai_faults_list.add_css_class("boxed-list")
+        self.ai_faults_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.ai_faults_grp = Adw.PreferencesGroup(title="Diagnósticos IA (recursos_history.db)")
+        self.ai_faults_grp.add(self.ai_faults_list)
+        self.ai_faults_grp.set_visible(False)
+        con_box.append(self.ai_faults_grp)
+
         con_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_log_ref = Gtk.Button(label="Actualizar")
-        btn_log_ref.connect("clicked", lambda _b: self.refresh_logs())
-        btn_log_ai = Gtk.Button(label="Diagnosticar fallos IA")
+        btn_log_ref.connect("clicked", lambda _b: self.refresh_logs(reset=True))
+        self.btn_log_pause = Gtk.Button(label="Pausar")
+        self.btn_log_pause.connect("clicked", lambda _b: self._toggle_console_pause())
+        btn_log_copy = Gtk.Button(label="Copiar")
+        btn_log_copy.connect("clicked", lambda _b: self._copy_console())
+        btn_log_ai = Gtk.Button(label="Diagnosticar IA")
         btn_log_ai.add_css_class("suggested-action")
         btn_log_ai.connect("clicked", lambda _b: self._ai_simplify_logs())
         btn_log_clr = Gtk.Button(label="Reconocer alertas")
-        btn_log_clr.connect("clicked", lambda _b: _run_bg(lambda: self.conn.api_post("/api/system/logs/ack", {}), lambda _r: (self.on_toast("Alertas reconocidas"), self.refresh_logs())))
-        for b in (btn_log_ref, btn_log_ai, btn_log_clr):
+        btn_log_clr.connect("clicked", lambda _b: _run_bg(lambda: self.conn.api_post("/api/system/logs/ack", {}), lambda res: (self.on_toast("Alertas reconocidas" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_logs(reset=True))))
+        for b in (btn_log_ref, self.btn_log_pause, btn_log_copy, btn_log_ai, btn_log_clr):
             con_bar.append(b)
         con_box.append(con_bar)
 
-        # Filtros consola: ventana + nivel + búsqueda
         con_filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         win_bar, _ = _make_subtab_bar([("live", "En vivo"), ("1h", "1h"), ("6h", "6h"), ("24h", "24h")], self._on_console_win)
-        lvl_bar, _ = _make_subtab_bar([("all", "Todos"), ("error", "Error"), ("warning", "Aviso"), ("info", "Info")], self._on_console_lvl)
+        lvl_bar, _ = _make_subtab_bar([("all", "Todos"), ("info", "INFO"), ("cmd", "CMD"), ("http", "HTTP"), ("ota", "OTA"), ("warn", "WARN"), ("error", "ERR")], self._on_console_lvl)
         self.entry_log_search = Gtk.SearchEntry()
         self.entry_log_search.set_placeholder_text("Filtrar logs...")
         self.entry_log_search.set_hexpand(True)
-        self.entry_log_search.connect("activate", lambda _e: self.refresh_logs())
+        self.entry_log_search.connect("activate", lambda _e: self.refresh_logs(reset=True))
         con_filters.append(win_bar)
         con_filters.append(lvl_bar)
         con_filters.append(self.entry_log_search)
@@ -2010,72 +3316,54 @@ class SystemView(Gtk.Box):
         self.logs_view.set_monospace(True)
         self.logs_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         logs_sc = Gtk.ScrolledWindow()
-        logs_sc.set_min_content_height(220)
+        logs_sc.set_min_content_height(240)
         logs_sc.set_child(self.logs_view)
         con_box.append(_make_card_frame(logs_sc))
 
-        if HAS_VTE and Vte is not None:
-            vte_grp = Adw.PreferencesGroup(title="Terminal Local Nativa (VTE 4)")
-            term = Vte.Terminal()
-            term.set_size_request(-1, 220)
-            try:
-                shell = os.environ.get("SHELL") or "/bin/bash"
-                term.spawn_async(
-                    Vte.PtyFlags.DEFAULT,
-                    os.path.expanduser("~"),
-                    [shell],
-                    None,
-                    GLib.SpawnFlags.DEFAULT,
-                    None,
-                    None,
-                    -1,
-                    None,
-                    None,
-                )
-            except Exception:
-                pass
-            vte_grp.add(_make_card_frame(term))
-            con_box.append(vte_grp)
+        self.vte_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        vte_hdr = Adw.PreferencesGroup(title="Terminal Local Nativa (VTE 4)")
+        btn_load_vte = Gtk.Button(label="Abrir terminal bash local" if HAS_VTE else "Instalar gir1.2-vte-3.91")
+        btn_load_vte.set_sensitive(HAS_VTE)
+        btn_load_vte.connect("clicked", lambda _b: self._spawn_vte_terminal())
+        vte_hdr.set_header_suffix(btn_load_vte)
+        vte_hdr.add(self.vte_container)
+        if not HAS_VTE:
+            self.vte_container.append(Adw.ActionRow(title="Módulo VTE 4 no disponible", subtitle="Instala el paquete gir1.2-vte-3.91 para usar la terminal embebida."))
+        con_box.append(vte_hdr)
         self.stack.add_named(con_box, "console")
 
-        # --- 4. Manual Nativo (Sin WebView) ---
+        # --- 4. Manual Nativo buscable ---
         man_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        man_grp = Adw.PreferencesGroup(title="Manual Nativo de Recursos Cockpit")
-        sections = [
-            ("Arquitectura 100 % Nativa", "La aplicación Ubuntu utiliza GTK 4, Libadwaita, Cairo y VTE 4 sin motores de navegador embebidos, comunicándose directamente con la API Zero-Trust del servidor."),
-            ("Certificación Zero-Trust y Contraseña Maestra", "Cada equipo físico recibe un único certificado persistente. En red local se certifica automáticamente; desde redes externas o tras revocación solicita la contraseña maestra."),
-            ("Monitorización de Hardware e Historial SQLite", "Explora CPU por núcleo, sensores térmicos, RAM/Swap/ZRAM, GPU, discos y series históricas (1h / 6h / 24h) persistidas en recursos_history.db."),
-            ("Red, Speedtest, Mapa GeoIP, Fail2ban, DNS y Router SSH", "Ejecuta tests de velocidad WAN y LAN, inspecciona conexiones externas con IA en el mapa vectorial Cairo, gestiona bloqueos Fail2ban, revisa Pi-hole/DuckDNS y configura el acceso SSH cifrado AES-256-GCM del router."),
-            ("Control de Programas y Bot de Telegram", "Gestiona procesos (orden CPU/RAM), contenedores Docker y servicios systemd (iniciar, reiniciar y detener), sesiones Emby/torrents y avisos o lista blanca del Bot de Telegram."),
-            ("Control USB Samsung DeX (Exclusivo Ubuntu)", "Conecta tu móvil Android por USB con depuración habilitada y usa la sección DeX para lanzar proyección de escritorio con teclado y ratón UHID."),
-        ]
-        for title, desc in sections:
-            exp = Adw.ExpanderRow(title=title)
-            lbl = Gtk.Label(label=desc, wrap=True, xalign=0.0)
-            lbl.set_margin_top(8)
-            lbl.set_margin_bottom(10)
-            lbl.set_margin_start(14)
-            lbl.set_margin_end(14)
-            exp.add_row(lbl)
-            man_grp.add(exp)
+        self.entry_man_search = Gtk.SearchEntry()
+        self.entry_man_search.set_placeholder_text("Buscar en el manual nativo...")
+        self.entry_man_search.connect("search-changed", lambda _e: self._render_manual())
+        man_box.append(self.entry_man_search)
+        self.man_list = Gtk.ListBox()
+        self.man_list.add_css_class("boxed-list")
+        self.man_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        man_grp = Adw.PreferencesGroup(title="Manual Completo de Recursos Cockpit")
+        man_grp.add(self.man_list)
         man_box.append(man_grp)
+        self._manual_sections = [
+            ("1. Arquitectura 100 % Nativa y Descubrimiento LAN/WAN", "Cliente nativo Ubuntu en GTK 4 + Libadwaita + Cairo + VTE 4 sin WebKit2 ni navegadores embebidos. Descubrimiento automático Avahi + subred /24 + failover DDNS HTTPS con cifrado TLS en WAN."),
+            ("2. Zero-Trust y Certificado Único por Equipo Físico", "Cada máquina recibe un único certificado consolidado que unifica modelo, SO, MAC, IPs y acceso root. Las acciones destructivas requieren confirmación explícita."),
+            ("3. Hardware e Historial SQLite (CPU, RAM, GPU, Discos)", "Gráficas vectoriales Cairo con doble eje (uso % + temperatura °C), sondas térmicas individuales, sub-gráficas GPU según hardware y modal ChartInspectorDialog (5m/20m/1h/6h/24h/Todo + desplazamiento atrás/adelante)."),
+            ("4. Red, Router SSH, Speedtest Local, GeoIP, Fail2ban y DNS", "Gráficas router 20m, Speedtest WAN + test cliente↔servidor sobre /api/net/speedtest/payload, mapa GeoIP con clustering y Ctrl+rueda, diagnóstico IA, bloqueos Fail2ban, DuckDNS y Pi-hole."),
+            ("5. Programas, Historial Apilado 24h y Bot Telegram", "Gráfica apilada de procesos 24h (CPU/RAM/VRAM/E/S), gestión Start/Restart/Stop de Docker y Systemd, Emby/torrents y control completo del Bot Telegram."),
+            ("6. Consola 24h, Fallos con IA y Terminal VTE 4", "Stream incremental cada 2.5s desde recursos_history.db (retención 24h), diagnóstico IA de fallos systemd persistido en SQLite y terminal VTE 4 bajo demanda."),
+            ("7. Proyección USB Samsung DeX (Exclusivo Ubuntu)", "Detección USB ADB multipantalla, selector de dispositivo/FPS, teclado y ratón físico UHID y modo escritorio scrcpy --new-display sin depender de conexión remota."),
+        ]
+        self._render_manual()
         self.stack.add_named(man_box, "manual")
 
         # --- 5. Preferencias ---
         pref_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        app_grp = Adw.PreferencesGroup(title="Apariencia del Sistema (GNOME / Libadwaita)")
-        theme_row = Adw.ActionRow(title="Esquema de color", subtitle="Sigue el tema del sistema GNOME o elige claro/oscuro")
-        theme_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        theme_btns.add_css_class("linked")
-        theme_btns.set_valign(Gtk.Align.CENTER)
-        for mode_id, mode_lbl in (("system", "Sistema"), ("light", "Claro"), ("dark", "Oscuro")):
-            b = Gtk.Button(label=mode_lbl)
-            b.connect("clicked", lambda _btn, m=mode_id: self.on_theme_change(m))
-            theme_btns.append(b)
-        theme_row.add_suffix(theme_btns)
+        app_grp = Adw.PreferencesGroup(title="Apariencia GNOME / Libadwaita")
+        theme_row = Adw.ActionRow(title="Esquema de color", subtitle="Sigue el tema GNOME o fija claro/oscuro")
+        theme_bar, _ = _make_subtab_bar([("system", "Sistema"), ("light", "Claro"), ("dark", "Oscuro")], self._on_theme_pick)
+        theme_row.add_suffix(theme_bar)
         app_grp.add(theme_row)
 
-        # Idioma OTA
         lang_row = Adw.ActionRow(title="Idioma (Diccionario CSV OTA)", subtitle="Sincronizable en segundo plano desde GitHub")
         locales = get_supported_locales()
         lang_codes = list(locales.keys())
@@ -2087,17 +3375,16 @@ class SystemView(Gtk.Box):
         dd_lang.connect("notify::selected", lambda d, _p: self._on_locale_pick(lang_codes[d.get_selected()]))
         btn_sync_i18n = Gtk.Button(label="Sincronizar OTA")
         btn_sync_i18n.set_valign(Gtk.Align.CENTER)
-        btn_sync_i18n.connect("clicked", lambda _b: _run_bg(sync_dictionary_ota, lambda _r: self.on_toast("Diccionario sincronizado")))
+        btn_sync_i18n.connect("clicked", lambda _b: _run_bg(sync_dictionary_ota, lambda _r: (self.on_toast("Diccionario sincronizado"), self.on_locale_changed() if callable(self.on_locale_changed) else None)))
         lang_row.add_suffix(dd_lang)
         lang_row.add_suffix(btn_sync_i18n)
         app_grp.add(lang_row)
         pref_box.append(app_grp)
 
-        # Conexión manual / cambio de nodo
-        conn_grp = Adw.PreferencesGroup(title="Servidor Conectado")
+        conn_grp = Adw.PreferencesGroup(title="Servidor Conectado y Nodos Descubiertos")
         self.entry_manual_host = Gtk.Entry()
         self.entry_manual_host.set_text(self.conn.saved_host or self.conn.wan_domain or "")
-        self.entry_manual_host.set_placeholder_text("IP LAN (192.168.1.x:8085) o dominio HTTPS")
+        self.entry_manual_host.set_placeholder_text("IP LAN (:8085) o dominio HTTPS")
         self.entry_manual_host.set_hexpand(True)
         host_row = Adw.ActionRow(title="Dirección del servidor")
         btn_connect = Gtk.Button(label="Conectar")
@@ -2107,27 +3394,101 @@ class SystemView(Gtk.Box):
         host_row.add_suffix(self.entry_manual_host)
         host_row.add_suffix(btn_connect)
         conn_grp.add(host_row)
+        self.nodes_list = Gtk.ListBox()
+        self.nodes_list.add_css_class("boxed-list")
+        self.nodes_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        conn_grp.add(self.nodes_list)
         pref_box.append(conn_grp)
         self.stack.add_named(pref_box, "prefs")
 
+    def cleanup(self):
+        if self._console_timer_id is not None:
+            try:
+                GLib.source_remove(self._console_timer_id)
+            except Exception:
+                pass
+            self._console_timer_id = None
+
+    def _on_theme_pick(self, mode):
+        self.on_theme_change(mode)
+
+    def _spawn_vte_terminal(self):
+        if self._vte_loaded or not (HAS_VTE and Vte is not None):
+            return
+        self._vte_loaded = True
+        term = Vte.Terminal()
+        term.set_size_request(-1, 240)
+        try:
+            shell = os.environ.get("SHELL") or "/bin/bash"
+            term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), [shell], None, GLib.SpawnFlags.DEFAULT, None, None, -1, None, None)
+        except Exception:
+            pass
+        self.vte_container.append(_make_card_frame(term))
+
+    def _render_manual(self):
+        q = self.entry_man_search.get_text().strip().lower()
+        _clear_list_box(self.man_list)
+        for title, desc in self._manual_sections:
+            if q and q not in title.lower() and q not in desc.lower():
+                continue
+            exp = Adw.ExpanderRow(title=title)
+            lbl = Gtk.Label(label=desc, wrap=True, xalign=0.0)
+            lbl.set_margin_top(8)
+            lbl.set_margin_bottom(10)
+            lbl.set_margin_start(14)
+            lbl.set_margin_end(14)
+            exp.add_row(lbl)
+            self.man_list.append(exp)
+
     def select_subtab(self, tid):
-        btn = self._tab_btns.get(tid)
-        if btn is not None:
-            btn.set_active(True)
-        self._on_subtab(tid)
+        _select_subtab_safe(self._tab_btns, self.stack, tid, self._on_subtab)
+
+    def on_shown(self):
+        self._on_subtab(self.stack.get_visible_child_name())
 
     def _on_subtab(self, tid):
         self.stack.set_visible_child_name(tid)
+        if tid != "console" and self._console_timer_id is not None:
+            try:
+                GLib.source_remove(self._console_timer_id)
+            except Exception:
+                pass
+            self._console_timer_id = None
         if tid == "updates":
             self.refresh_updates()
         elif tid == "devices":
             self.refresh_auth_devices()
         elif tid == "console":
-            self.refresh_logs()
+            self.refresh_logs(reset=True)
+            if self._console_timer_id is None:
+                self._console_timer_id = GLib.timeout_add(2500, self._on_console_tick)
+        elif tid == "prefs":
+            self._render_discovered_nodes()
+
+    def _render_discovered_nodes(self):
+        _clear_list_box(self.nodes_list)
+        for n in (self.conn.discovered_nodes or []):
+            url = str(n.get("url") or "")
+            r = Adw.ActionRow(title=url, subtitle=f"v{n.get('version') or '?'}")
+            b = Gtk.Button(label="Conectar")
+            b.set_valign(Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, u=url: self.on_reconnect_request(u))
+            r.add_suffix(b)
+            self.nodes_list.append(r)
+
+    def _on_console_tick(self):
+        if self.stack.get_visible_child_name() != "console":
+            self._console_timer_id = None
+            return False
+        if self._console_window == "live" and not self._console_paused:
+            self.refresh_logs(reset=False)
+        return True
 
     def _on_locale_pick(self, code):
         self.conn.set_locale_pref(code)
         self.on_toast(f"Idioma guardado: {code}")
+        if callable(self.on_locale_changed):
+            self.on_locale_changed()
 
     def _toggle_auto_update(self):
         if self._updating_auto_sw:
@@ -2135,7 +3496,7 @@ class SystemView(Gtk.Box):
         en = bool(self.sw_auto_update.get_active())
         _run_bg(
             lambda: self.conn.api_post("/api/system/auto-update", {"enabled": en}, timeout=6.0),
-            lambda _r: self.on_toast("Auto-actualización activada" if en else "Auto-actualización desactivada"),
+            lambda res: self.on_toast(("Auto-actualización activada" if en else "Auto-actualización desactivada") if _is_http_ok(res) else _resp_msg(res, "Error")),
         )
 
     def refresh_updates(self):
@@ -2149,20 +3510,17 @@ class SystemView(Gtk.Box):
             deb = (res or {}).get("deb") or {}
             ver = (res or {}).get("ver") or {}
             nat = (res or {}).get("nat") or {}
-
             cur_web = ver.get("local_version") or ver.get("current_version") or get_server_bundled_version()
             rem_web = ver.get("remote_version") or ver.get("github_version") or cur_web
-            web_upd = bool(ver.get("update_available"))
             self.row_web_local.set_subtitle(f"v{cur_web}")
-            self.row_web_github.set_subtitle(f"v{rem_web} · {'Actualización disponible' if web_upd else 'Al día'}")
+            self.row_web_github.set_subtitle(f"v{rem_web} · {'Actualización disponible' if ver.get('update_available') else 'Al día'}")
 
             inst_u = deb.get("installed_version") or get_app_version()
-            lat_u = deb.get("latest_version") or ver.get("ubuntu_version") or nat.get("ubuntu_latest") or inst_u
-            u_status = "Actualización disponible" if deb.get("update_available") else "Al día"
-            self.row_app_ver.set_subtitle(f"Instalada v{inst_u} · GitHub v{lat_u} · {u_status}")
+            lat_u = deb.get("latest_version") or (nat.get("deb") or {}).get("version") or ver.get("ubuntu_version") or inst_u
+            self.row_app_ver.set_subtitle(f"Instalada v{inst_u} · GitHub v{lat_u} · {'Actualización disponible' if deb.get('update_available') else 'Al día'}")
 
-            and_v = ver.get("android_version") or nat.get("android_latest") or get_android_client_version()
-            self.row_android_ver.set_subtitle(f"Versión actual: v{and_v}")
+            and_v = (nat.get("apk") or {}).get("version") or ver.get("android_version") or get_android_client_version()
+            self.row_android_ver.set_subtitle(f"GitHub: v{and_v}")
 
             if "auto_install_enabled" in ver:
                 self._updating_auto_sw = True
@@ -2172,29 +3530,23 @@ class SystemView(Gtk.Box):
             _clear_list_box(self.commits_list)
             commits = ver.get("recent_commits") or []
             if not commits:
-                self.commits_list.append(Adw.ActionRow(title="Sin commits recientes reportados"))
+                self.commits_list.append(Adw.ActionRow(title="Sin commits recientes"))
             else:
                 for cm in commits[:10]:
                     if isinstance(cm, dict):
-                        sha = str(cm.get("sha") or "")[:7]
-                        msg = str(cm.get("message") or cm.get("title") or "Commit")
-                        date_s = str(cm.get("date") or cm.get("author") or "")
-                        self.commits_list.append(Adw.ActionRow(title=msg, subtitle=f"{sha} · {date_s}".strip(" ·")))
+                        self.commits_list.append(Adw.ActionRow(title=str(cm.get("message") or cm.get("title") or "Commit"), subtitle=f"{str(cm.get('sha') or '')[:7]} · {cm.get('date') or cm.get('author') or ''}".strip(" ·")))
 
         _run_bg(_req, _done)
 
     def _update_ubuntu_deb(self):
         self.on_toast("Comprobando e instalando paquete .deb...")
-        _run_bg(
-            lambda: self.conn.install_deb_update(),
-            lambda res: self.on_toast(res[1] if isinstance(res, tuple) else "Finalizado"),
-        )
+        _run_bg(lambda: self.conn.install_deb_update(), lambda res: self.on_toast(res[1] if isinstance(res, tuple) else "Finalizado"))
 
     def _update_remote_server(self):
         self.on_toast("Solicitando actualización del servidor...")
         _run_bg(
             lambda: self.conn.api_post("/api/system/update", {"force": True}, timeout=30.0),
-            lambda _r: (self.on_toast("Actualización del servidor completada"), self.refresh_updates()),
+            lambda res: (self.on_toast(_resp_msg(res, "Actualización enviada") if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_updates()),
         )
 
     def _open_rename_device_dialog(self, dev_id, current_name):
@@ -2211,15 +3563,13 @@ class SystemView(Gtk.Box):
 
         entry = Gtk.Entry()
         entry.set_text(str(current_name or ""))
-        entry.set_placeholder_text("Nuevo nombre del dispositivo...")
         box.append(entry)
-
         btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btns.set_halign(Gtk.Align.END)
-        btn_cancel = Gtk.Button(label="Cancelar")
-        btn_cancel.connect("clicked", lambda _b: dlg.close())
-        btn_save = Gtk.Button(label="Guardar")
-        btn_save.add_css_class("suggested-action")
+        b_can = Gtk.Button(label="Cancelar")
+        b_can.connect("clicked", lambda _b: dlg.close())
+        b_sav = Gtk.Button(label="Guardar")
+        b_sav.add_css_class("suggested-action")
 
         def _do_save(*_args):
             new_name = entry.get_text().strip()
@@ -2227,14 +3577,14 @@ class SystemView(Gtk.Box):
                 return
             dlg.close()
             _run_bg(
-                lambda: self.conn.api_post("/api/auth/rename-device", {"id": dev_id, "name": new_name}),
-                lambda _r: (self.on_toast("Dispositivo renombrado"), self.refresh_auth_devices()),
+                lambda: self.conn.api_post("/api/auth/rename-device", {"id": dev_id, "alias": new_name, "name": new_name}),
+                lambda res: (self.on_toast("Dispositivo renombrado" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_auth_devices()),
             )
 
         entry.connect("activate", _do_save)
-        btn_save.connect("clicked", _do_save)
-        btns.append(btn_cancel)
-        btns.append(btn_save)
+        b_sav.connect("clicked", _do_save)
+        btns.append(b_can)
+        btns.append(b_sav)
         box.append(btns)
         tb.set_content(box)
         dlg.set_content(tb)
@@ -2247,17 +3597,24 @@ class SystemView(Gtk.Box):
 
         def _done(res):
             _clear_list_box(self.auth_dev_list)
-            devices = (res or {}).get("devices") or []
+            # server.py devuelve una lista raíz `[...]`
+            devices = res if isinstance(res, list) else ((res or {}).get("devices") if isinstance(res, dict) else [])
             if not devices:
                 self.auth_dev_list.append(Adw.ActionRow(title="Sin dispositivos certificados"))
                 return
             for dev in devices:
+                if not isinstance(dev, dict):
+                    continue
                 did = dev.get("id") or dev.get("token_hash") or ""
                 name = dev.get("name") or dev.get("hostname") or "Dispositivo"
                 clients = dev.get("clients") or []
                 c_labels = ", ".join(str(c.get("client_label") or c.get("client_type") or "") for c in clients if isinstance(c, dict))
-                sub = f"{dev.get('os_distro') or dev.get('os_info') or ''} · IP {dev.get('last_ip') or '—'} · Clientes: {c_labels or '1'}".strip(" ·")
-                r = Adw.ActionRow(title=str(name), subtitle=sub)
+                ip_txt = dev.get("local_ip") or dev.get("last_external_ip") or "—"
+                mode_s = dev.get("connection_mode") or ("LAN" if dev.get("verified_in_lan") else "WAN")
+                root_s = " · Root" if dev.get("root_access") else ""
+                serial_s = dev.get("certificate_serial") or ""
+                sub = f"{dev.get('os_info') or dev.get('os_distro') or ''} · IP {ip_txt} ({mode_s}){root_s} · {serial_s} · Clientes: {c_labels or dev.get('clients_count', 1)}".strip(" ·")
+                r = Adw.ActionRow(title=f"{name}{' (Este equipo)' if dev.get('is_current') else ''}", subtitle=sub)
                 btn_ren = Gtk.Button(label="Renombrar")
                 btn_ren.set_valign(Gtk.Align.CENTER)
                 btn_ren.connect("clicked", lambda _b, tid=did, nm=str(name): self._open_rename_device_dialog(tid, nm))
@@ -2268,9 +3625,12 @@ class SystemView(Gtk.Box):
                     btn_rev.set_valign(Gtk.Align.CENTER)
                     btn_rev.connect(
                         "clicked",
-                        lambda _b, tid=did: _run_bg(
-                            lambda: self.conn.api_post("/api/auth/revoke", {"id": tid, "token_hash": tid}),
-                            lambda _r: (self.on_toast("Dispositivo revocado"), self.refresh_auth_devices()),
+                        lambda _b, tid=did, nm=str(name): _confirm_action(
+                            self,
+                            f"¿Revocar a {nm}?",
+                            "Perderá el acceso inmediato.",
+                            "Revocar",
+                            lambda: _run_bg(lambda: self.conn.api_post("/api/auth/revoke", {"id": tid}), lambda r2: (self.on_toast("Dispositivo revocado" if _is_http_ok(r2) else _resp_msg(r2, "Error")), self.refresh_auth_devices())),
                         ),
                     )
                     r.add_suffix(btn_rev)
@@ -2281,98 +3641,128 @@ class SystemView(Gtk.Box):
     def _revoke_others(self):
         _run_bg(
             lambda: self.conn.api_post("/api/auth/revoke_all_others", {}),
-            lambda _r: (self.on_toast("Otros dispositivos revocados"), self.refresh_auth_devices()),
+            lambda res: (self.on_toast("Otros dispositivos revocados" if _is_http_ok(res) else _resp_msg(res, "Error")), self.refresh_auth_devices()),
         )
+
+    def _toggle_console_pause(self):
+        self._console_paused = not self._console_paused
+        self.btn_log_pause.set_label("Reanudar" if self._console_paused else "Pausar")
+
+    def _copy_console(self):
+        start, end = self.logs_buf.get_bounds()
+        txt = self.logs_buf.get_text(start, end, False)
+        cb = Gdk.Display.get_default().get_clipboard()
+        cb.set(txt)
+        self.on_toast("Registros copiados al portapapeles")
 
     def _on_console_win(self, win):
         self._console_window = win
-        self.refresh_logs()
+        self.refresh_logs(reset=True)
 
     def _on_console_lvl(self, lvl):
         self._console_level = lvl
-        self.refresh_logs()
+        self.refresh_logs(reset=True)
 
-    def refresh_logs(self):
+    def refresh_logs(self, reset=False):
+        if reset:
+            self._last_log_id = 0
         win = self._console_window
         lvl = self._console_level
         q = self.entry_log_search.get_text().strip()
+        after_id = self._last_log_id if (not reset and win == "live" and self._last_log_id > 0) else None
 
         def _req():
-            qs = f"window={urllib.parse.quote(win)}&level={urllib.parse.quote(lvl)}&limit=150"
+            params = {"window": win, "level": lvl, "limit": "200"}
             if q:
-                qs += f"&q={urllib.parse.quote(q)}"
-            c_logs, _ = self.conn.api_get(f"/api/system/console-logs?{qs}", timeout=6.0)
-            s_logs, _ = self.conn.api_get("/api/system/logs?limit=30&refresh=1", timeout=6.0)
-            return {"console": c_logs, "sys": s_logs}
+                params["q"] = q
+            if after_id is not None:
+                params["after_id"] = str(after_id)
+            c_logs, _ = self.conn.api_get("/api/system/console-logs?" + urllib.parse.urlencode(params), timeout=6.0)
+            s_logs = None
+            if reset:
+                s_logs, _ = self.conn.api_get("/api/system/logs?limit=30&refresh=1", timeout=6.0)
+            return {"console": c_logs, "sys": s_logs, "reset": reset}
 
         def _done(res):
             c_logs = (res or {}).get("console") or {}
-            s_logs = (res or {}).get("sys") or {}
-
-            # 1. Consola del servidor (entries)
-            lines = []
             if isinstance(c_logs, dict):
                 entries = c_logs.get("entries") or c_logs.get("lines") or c_logs.get("logs") or []
-                for item in entries[-150:]:
+                lines = []
+                max_id = self._last_log_id
+                for item in entries[-250:]:
                     if isinstance(item, dict):
+                        eid = int(item.get("id") or 0)
+                        if eid > max_id:
+                            max_id = eid
                         ts = item.get("time_str") or item.get("timestamp") or ""
                         lv = str(item.get("level") or "INFO").upper()
                         src = item.get("source") or ""
+                        dev = item.get("device") or ""
                         msg = item.get("message") or ""
-                        lines.append(f"[{ts}] [{lv}] {f'({src}) ' if src else ''}{msg}".strip())
+                        meta = f"({src}{' · ' + dev if dev else ''}) " if (src or dev) else ""
+                        lines.append(f"[{ts}] [{lv}] {meta}{msg}".strip())
                     else:
                         lines.append(str(item))
-            self.logs_buf.set_text("\n".join(lines) if lines else "Sin registros disponibles para este filtro.")
+                self._last_log_id = max_id
+                if res.get("reset"):
+                    self.logs_buf.set_text("\n".join(lines) if lines else "Sin registros disponibles para este filtro.")
+                elif lines:
+                    end_it = self.logs_buf.get_end_iter()
+                    self.logs_buf.insert(end_it, "\n" + "\n".join(lines))
 
-            # 2. Fallos y unidades con error
-            _clear_list_box(self.faults_list)
-            faults = s_logs.get("faults") or s_logs.get("errors") or []
-            failed_u = s_logs.get("failed_units") or []
-            self._sys_faults = faults if isinstance(faults, list) else []
-            if not self._sys_faults and not failed_u:
-                self.faults_list.append(Adw.ActionRow(title="Sistema sin fallos activos", subtitle="Todas las unidades systemd están saludables"))
-            else:
-                if failed_u:
-                    self.faults_list.append(
-                        Adw.ActionRow(title="Unidades systemd en fallo", subtitle=", ".join(str(u) for u in failed_u))
-                    )
-                for f in self._sys_faults[:20]:
-                    if isinstance(f, dict):
-                        title = str(f.get("unit") or f.get("source") or f.get("category") or "Fallo")
-                        sub = f"[{f.get('level') or 'ERROR'}] {f.get('message') or f.get('raw') or ''}"
-                        self.faults_list.append(Adw.ActionRow(title=title, subtitle=sub))
-                    else:
-                        self.faults_list.append(Adw.ActionRow(title=str(f)))
+            s_logs = (res or {}).get("sys")
+            if isinstance(s_logs, dict):
+                _clear_list_box(self.faults_list)
+                # Corregido: /api/system/logs devuelve logs/entries + failed_units (lista de dicts)
+                faults = s_logs.get("logs") or s_logs.get("entries") or []
+                failed_u = s_logs.get("failed_units") or []
+                self._sys_faults = faults if isinstance(faults, list) else []
+                if not self._sys_faults and not failed_u:
+                    self.faults_list.append(Adw.ActionRow(title="Sistema sin fallos activos", subtitle="Todas las unidades systemd están saludables"))
+                else:
+                    for u in failed_u[:10]:
+                        if isinstance(u, dict):
+                            self.faults_list.append(Adw.ActionRow(title=f"Unidad caída · {u.get('unit') or 'systemd'}", subtitle=f"{u.get('description') or ''} ({u.get('sub') or 'failed'})"))
+                    for f in self._sys_faults[:20]:
+                        if isinstance(f, dict):
+                            self.faults_list.append(Adw.ActionRow(title=str(f.get("unit") or f.get("source") or f.get("category") or "Fallo"), subtitle=f"[{f.get('level') or 'ERR'}] {f.get('time_str') or ''} {f.get('message') or ''}"))
+                hist_ai = s_logs.get("ai_fault_history") or []
+                if hist_ai:
+                    self._render_ai_faults(hist_ai)
 
         _run_bg(_req, _done)
+
+    def _render_ai_faults(self, items):
+        _clear_list_box(self.ai_faults_list)
+        if not items:
+            self.ai_faults_grp.set_visible(False)
+            return
+        self.ai_faults_grp.set_visible(True)
+        for it in items[:12]:
+            if not isinstance(it, dict):
+                continue
+            lvl = str(it.get("danger_level") or "medium").upper()
+            title = f"[{lvl}] {it.get('title') or it.get('unit') or 'Diagnóstico'}"
+            sub = f"{it.get('summary') or ''}  →  {it.get('solution') or ''}".strip(" →")
+            self.ai_faults_list.append(Adw.ActionRow(title=title, subtitle=sub))
 
     def _ai_simplify_logs(self):
         self.on_toast("Analizando fallos con IA...")
         faults_payload = list(self._sys_faults)
 
         def _req():
-            return self.conn.api_post(
-                "/api/system/logs/ai-simplify",
-                {"faults": faults_payload, "lang": self.conn.ui_locale or "es"},
-                timeout=18.0,
-            )
+            return self.conn.api_post("/api/system/logs/ai-simplify", {"faults": faults_payload, "lang": self.conn.ui_locale or "es"}, timeout=20.0)
 
         def _done(res):
-            body = res[0] if isinstance(res, tuple) else res
-            items = (body or {}).get("items") or (body or {}).get("results") or []
+            body = _resp_body(res) or {}
+            insights = body.get("insights") if isinstance(body.get("insights"), dict) else {}
+            hist = body.get("history") if isinstance(body.get("history"), list) else []
+            items = list(insights.values()) if insights else hist
             if items:
-                out = []
-                for it in items:
-                    if isinstance(it, dict):
-                        out.append(
-                            f"• [{str(it.get('severity') or it.get('danger') or 'INFO').upper()}] {it.get('title') or it.get('unit') or 'Evento'}\n"
-                            f"  {it.get('summary') or it.get('explanation') or ''}\n"
-                            f"  Solución: {it.get('solution') or it.get('action') or 'Revisar registro'}"
-                        )
-                self.logs_buf.set_text("\n\n".join(out) if out else "Análisis IA completado.")
+                self._render_ai_faults(items)
+                self.on_toast(f"IA: {len(items)} diagnóstico(s) listo(s)")
             else:
-                summary = (body or {}).get("summary") or (body or {}).get("analysis") or (body or {}).get("message") or "Análisis IA completado."
-                self.logs_buf.set_text(str(summary))
+                self.on_toast(str(body.get("error") or "Sin fallos pendientes para analizar"))
 
         _run_bg(_req, _done)
 
@@ -2384,12 +3774,10 @@ class SystemView(Gtk.Box):
         rem = vi.get("remote_version") or vi.get("github_version") or cur
         self.row_web_local.set_subtitle(f"v{cur}")
         self.row_web_github.set_subtitle(f"v{rem} · {'Actualización disponible' if vi.get('update_available') else 'Al día'}")
-        if vi.get("android_version"):
-            self.row_android_ver.set_subtitle(f"Versión actual: v{vi.get('android_version')}")
 
 
 class DexView(Gtk.Box):
-    """Vista Samsung DeX / Proyección USB (exclusiva de Ubuntu Nativo)."""
+    """Vista Samsung DeX / Proyección USB (exclusiva de Ubuntu Nativo, 100 % asíncrona)."""
 
     def __init__(self, dex_controller, on_toast):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -2409,14 +3797,27 @@ class DexView(Gtk.Box):
         self.status_banner.add(self.row_status)
         body.append(self.status_banner)
 
-        # Parámetros de proyección
         cfg_grp = Adw.PreferencesGroup(title="Configuración de Proyección")
+        self._dev_choices = []
+        self.dd_dev = Gtk.DropDown.new_from_strings(["Detección automática"])
+        row_dev = Adw.ActionRow(title="Dispositivo objetivo")
+        self.dd_dev.set_valign(Gtk.Align.CENTER)
+        row_dev.add_suffix(self.dd_dev)
+        cfg_grp.add(row_dev)
+
         self.res_options = ["1920x1080", "2560x1440", "1600x900", "1280x720"]
         self.dd_res = Gtk.DropDown.new_from_strings(self.res_options)
         row_res = Adw.ActionRow(title="Resolución virtual")
         self.dd_res.set_valign(Gtk.Align.CENTER)
         row_res.add_suffix(self.dd_res)
         cfg_grp.add(row_res)
+
+        self.fps_options = ["60", "30"]
+        self.dd_fps = Gtk.DropDown.new_from_strings(["60 FPS", "30 FPS"])
+        row_fps = Adw.ActionRow(title="Tasa de refresco")
+        self.dd_fps.set_valign(Gtk.Align.CENTER)
+        row_fps.add_suffix(self.dd_fps)
+        cfg_grp.add(row_fps)
 
         self.sw_fullscreen = Adw.SwitchRow(title="Pantalla completa")
         self.sw_uhid = Adw.SwitchRow(title="Teclado y ratón físico UHID")
@@ -2427,15 +3828,14 @@ class DexView(Gtk.Box):
         cfg_grp.add(self.sw_screen_off)
         body.append(cfg_grp)
 
-        # Botones iniciar / detener
         act_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        btn_start = Gtk.Button(label="Iniciar Proyección DeX USB")
-        btn_start.add_css_class("suggested-action")
-        btn_start.connect("clicked", lambda _b: self._start_dex())
+        self.btn_start = Gtk.Button(label="Iniciar Proyección DeX USB")
+        self.btn_start.add_css_class("suggested-action")
+        self.btn_start.connect("clicked", lambda _b: self._start_dex())
         btn_stop = Gtk.Button(label="Detener Proyección")
         btn_stop.add_css_class("destructive-action")
         btn_stop.connect("clicked", lambda _b: self._stop_dex())
-        act_box.append(btn_start)
+        act_box.append(self.btn_start)
         act_box.append(btn_stop)
         body.append(act_box)
 
@@ -2466,31 +3866,48 @@ class DexView(Gtk.Box):
             else:
                 self.row_status.set_subtitle("Esperando dispositivo móvil por cable USB...")
 
+            if devs:
+                self._dev_choices = [d["id"] for d in devs]
+                self.dd_dev.set_model(Gtk.StringList.new([f"{d.get('model') or d['id']} ({d['id']})" for d in devs]))
+            else:
+                self._dev_choices = []
+                self.dd_dev.set_model(Gtk.StringList.new(["Detección automática"]))
+
             _clear_list_box(self.dev_list)
             if not devs:
                 self.dev_list.append(Adw.ActionRow(title="Sin dispositivos Android conectados por USB"))
                 return
             for d in devs:
-                self.dev_list.append(
-                    Adw.ActionRow(
-                        title=str(d.get("model") or d.get("id")),
-                        subtitle=f"Serie {d.get('serial')} · Android {d.get('android_version') or '?'} · Estado: {d.get('state')}",
-                    )
-                )
+                self.dev_list.append(Adw.ActionRow(title=str(d.get("model") or d.get("id")), subtitle=f"Serie {d.get('serial')} · Android {d.get('android_version') or '?'} · {d.get('state')}"))
 
         _run_bg(_req, _done)
 
     def _start_dex(self):
         res_str = self.res_options[self.dd_res.get_selected()]
-        dev_id = self._devices[0]["id"] if self._devices else None
-        ok = self.dex.start_dex_session(
-            device_id=dev_id,
-            resolution=res_str,
-            fullscreen=self.sw_fullscreen.get_active(),
-            use_uhid=self.sw_uhid.get_active(),
-            turn_screen_off=self.sw_screen_off.get_active(),
-        )
-        self.on_toast("Iniciando proyección USB..." if ok else "Conecta y autoriza un dispositivo Android por USB")
+        fps_val = int(self.fps_options[self.dd_fps.get_selected()])
+        idx = self.dd_dev.get_selected()
+        dev_id = self._dev_choices[idx] if 0 <= idx < len(self._dev_choices) else (self._devices[0]["id"] if self._devices else None)
+        fs = self.sw_fullscreen.get_active()
+        uhid = self.sw_uhid.get_active()
+        off = self.sw_screen_off.get_active()
+        self.btn_start.set_sensitive(False)
+
+        def _req():
+            return self.dex.start_dex_session(
+                device_id=dev_id,
+                resolution=res_str,
+                fullscreen=fs,
+                max_fps=fps_val,
+                use_uhid=uhid,
+                turn_screen_off=off,
+            )
+
+        def _done(ok):
+            self.btn_start.set_sensitive(True)
+            self.on_toast("Iniciando proyección USB..." if ok is True else "Conecta y autoriza un dispositivo Android por USB")
+            self.refresh_usb()
+
+        _run_bg(_req, _done)
 
     def _stop_dex(self):
         stopped = self.dex.stop_dex_session()

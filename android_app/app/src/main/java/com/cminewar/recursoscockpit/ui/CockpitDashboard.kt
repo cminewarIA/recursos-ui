@@ -1,9 +1,6 @@
 package com.cminewar.recursoscockpit.ui
 
-import android.app.UiModeManager
-import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -46,16 +44,6 @@ import com.cminewar.recursoscockpit.data.*
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-
-private fun detectTelevisionMode(context: Context): Boolean {
-    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-    val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-    val pm = context.packageManager
-    val hasLeanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    @Suppress("DEPRECATION")
-    val hasTelevisionFeature = pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
-    return isTvMode || hasLeanback || hasTelevisionFeature
-}
 
 private data class NativeNavItem(val label: String, val icon: ImageVector)
 
@@ -102,8 +90,9 @@ fun CockpitDashboard(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val dictRev = I18nDictionary.catalogRevision
+    val activeLang = I18nDictionary.activeLocaleOverride
 
-    val isTvDevice = remember(context) { detectTelevisionMode(context) }
+    val isTvDevice = remember(apiService) { apiService.isTelevisionDevice() }
     val useRail = isTvDevice || config.screenWidthDp >= 720
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -114,6 +103,14 @@ fun CockpitDashboard(
 
     var showGlobalSearch by remember { mutableStateOf(false) }
     var globalSearchQuery by remember { mutableStateOf("") }
+    var forwardedSearchQuery by remember { mutableStateOf("") }
+
+    BackHandler(enabled = showGlobalSearch || selectedTab != 0) {
+        when {
+            showGlobalSearch -> showGlobalSearch = false
+            selectedTab != 0 -> selectedTab = 0
+        }
+    }
 
     var manualHostInput by remember { mutableStateOf(securePreferences.savedHost) }
     var masterPasswordInput by remember(masterPasswordPromptUrl) { mutableStateOf("") }
@@ -128,6 +125,8 @@ fun CockpitDashboard(
     val gpuHistory = remember { mutableStateListOf<Float>() }
     val diskReadHistory = remember { mutableStateListOf<Float>() }
     val diskWriteHistory = remember { mutableStateListOf<Float>() }
+    val cpuTempHistory = remember { mutableStateListOf<Float>() }
+    val gpuTempHistory = remember { mutableStateListOf<Float>() }
     val wanRxHistory = remember { mutableStateListOf<Float>() }
     val wanTxHistory = remember { mutableStateListOf<Float>() }
     val lanRxHistory = remember { mutableStateListOf<Float>() }
@@ -135,20 +134,27 @@ fun CockpitDashboard(
 
     LaunchedEffect(rawMetrics) {
         val m = rawMetrics ?: return@LaunchedEffect
-        val cpuPct = m.optJSONObject("cpu")?.optDouble("usage_percent", 0.0)?.toFloat() ?: 0f
+        val cpuObj = m.optJSONObject("cpu")
+        val cpuPct = cpuObj?.optDouble("usage_percent", 0.0)?.toFloat() ?: 0f
+        val cpuTemp = (cpuObj?.optDouble("temp_c", Double.NaN) ?: Double.NaN).toFloat()
         val ramPct = m.optJSONObject("ram")?.optDouble("percent", 0.0)?.toFloat() ?: 0f
         val gpuObj = m.optJSONObject("gpu")
         val gpuAvail = gpuObj?.optBoolean("available", false) == true || gpuObj?.optBoolean("active", false) == true
         val gpuPct = if (gpuAvail) {
             (gpuObj?.optDouble("gpu_util_percent", gpuObj.optDouble("usage_percent", 0.0)) ?: 0.0).toFloat()
         } else 0f
+        val gpuTemp = (gpuObj?.optDouble("temp_c", gpuObj.optDouble("temperature", Double.NaN)) ?: Double.NaN).toFloat()
 
+        // disk Read/Write desde net / disks (preferimos MB/s o bytes/s uniformes: aquí Bytes/s)
         var diskR = 0.0
         var diskW = 0.0
         val disksArr = m.optJSONArray("disks")
+        val seenPools = HashSet<String>()
         if (disksArr != null) {
             for (i in 0 until disksArr.length()) {
                 val d = disksArr.optJSONObject(i) ?: continue
+                val poolKey = d.optString("pool_id", d.optString("device", "$i"))
+                if (!seenPools.add(poolKey)) continue
                 diskR += d.optDouble("read_bytes_sec", 0.0)
                 diskW += d.optDouble("write_bytes_sec", 0.0)
             }
@@ -172,8 +178,10 @@ fun CockpitDashboard(
             if (list.size > 48) list.removeAt(0)
         }
         push(cpuHistory, cpuPct)
+        if (!cpuTemp.isNaN()) push(cpuTempHistory, cpuTemp)
         push(ramHistory, ramPct)
         push(gpuHistory, gpuPct)
+        if (!gpuTemp.isNaN()) push(gpuTempHistory, gpuTemp)
         push(diskReadHistory, diskR.toFloat())
         push(diskWriteHistory, diskW.toFloat())
         push(wanRxHistory, wanRx)
@@ -182,13 +190,13 @@ fun CockpitDashboard(
         push(lanTxHistory, lanTx)
     }
 
-    val navItems = remember(dictRev) {
+    val navItems = remember(dictRev, activeLang) {
         listOf(
-            NativeNavItem(I18nDictionary.t(context, "nav.overview", "Inicio"), Icons.Default.Dashboard),
-            NativeNavItem(I18nDictionary.t(context, "nav.equipment", "Equipo"), Icons.Default.Memory),
-            NativeNavItem(I18nDictionary.t(context, "nav.network", "Red"), Icons.Default.Hub),
-            NativeNavItem(I18nDictionary.t(context, "nav.programs", "Programas"), Icons.Default.Apps),
-            NativeNavItem(I18nDictionary.t(context, "nav.more", "Sistema"), Icons.Default.Settings)
+            NativeNavItem(I18nDictionary.t(context, "nav.inicio", "Inicio"), Icons.Default.Dashboard),
+            NativeNavItem(I18nDictionary.t(context, "nav.equipo", "Equipo"), Icons.Default.Memory),
+            NativeNavItem(I18nDictionary.t(context, "nav.red", "Red"), Icons.Default.Hub),
+            NativeNavItem(I18nDictionary.t(context, "nav.programas", "Programas"), Icons.Default.Apps),
+            NativeNavItem(I18nDictionary.t(context, "nav.mas", "Sistema"), Icons.Default.Settings)
         )
     }
 
@@ -214,7 +222,9 @@ fun CockpitDashboard(
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
-    val systemErrorCount = rawMetrics?.optJSONObject("system_errors")?.optInt("total_errors", 0) ?: 0
+    val sysErrObj = rawMetrics?.optJSONObject("system_errors_summary")
+        ?: rawMetrics?.optJSONObject("system_errors")
+    val systemErrorCount = sysErrObj?.optInt("total_errors", sysErrObj.optInt("total", 0)) ?: 0
 
     // Resultados de búsqueda global nativa
     val globalSearchResults = remember(globalSearchQuery, rawMetrics, showGlobalSearch) {
@@ -435,7 +445,12 @@ fun CockpitDashboard(
                                         Icon(Icons.Default.Download, contentDescription = null)
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                "Nueva versión v${rel.latestVersion}",
+                                                I18nDictionary.t(
+                                                    context,
+                                                    "native_android.new_version_banner",
+                                                    "Nueva versión v{ver}",
+                                                    mapOf("ver" to rel.latestVersion)
+                                                ),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -444,10 +459,10 @@ fun CockpitDashboard(
                                             }
                                         }
                                         Button(onClick = { onTriggerApkUpdate(rel) }) {
-                                            Text("Actualizar")
+                                            Text(I18nDictionary.t(context, "native_android.update_btn", "Actualizar"))
                                         }
                                         IconButton(onClick = { updateBannerDismissed = true }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Cerrar")
+                                            Icon(Icons.Default.Close, contentDescription = I18nDictionary.t(context, "network.close_btn", "Cerrar"))
                                         }
                                     }
                                 }
@@ -456,15 +471,21 @@ fun CockpitDashboard(
 
                         when (selectedTab) {
                             0 -> NativeOverviewTab(
+                                apiService = apiService,
                                 rawMetrics = rawMetrics,
                                 cpuHistory = cpuHistory,
-                                ramHistory = ramHistory,
+                                cpuTempHistory = cpuTempHistory,
+                                gpuHistory = gpuHistory,
+                                gpuTempHistory = gpuTempHistory,
                                 wanRxHistory = wanRxHistory,
                                 wanTxHistory = wanTxHistory,
+                                lanRxHistory = lanRxHistory,
+                                lanTxHistory = lanTxHistory,
                                 connectionMode = connectionMode,
                                 activeUrl = activeUrl,
                                 isDark = isDarkTheme,
-                                onNavigateSection = navigateToSection
+                                onNavigateSection = navigateToSection,
+                                onToast = showToast
                             )
                             1 -> NativeEquipmentTab(
                                 apiService = apiService,
@@ -473,8 +494,10 @@ fun CockpitDashboard(
                                 selectedSubTab = equipmentSubTab,
                                 onSelectSubTab = { equipmentSubTab = it },
                                 cpuHistory = cpuHistory,
+                                cpuTempHistory = cpuTempHistory,
                                 ramHistory = ramHistory,
                                 gpuHistory = gpuHistory,
+                                gpuTempHistory = gpuTempHistory,
                                 diskReadHistory = diskReadHistory,
                                 diskWriteHistory = diskWriteHistory,
                                 isDark = isDarkTheme
@@ -489,6 +512,7 @@ fun CockpitDashboard(
                                 wanTxHistory = wanTxHistory,
                                 lanRxHistory = lanRxHistory,
                                 lanTxHistory = lanTxHistory,
+                                initialSearchFilter = forwardedSearchQuery,
                                 isDark = isDarkTheme,
                                 onToast = showToast
                             )
@@ -498,6 +522,7 @@ fun CockpitDashboard(
                                 rawMetrics = rawMetrics,
                                 selectedSubTab = programsSubTab,
                                 onSelectSubTab = { programsSubTab = it },
+                                initialSearchFilter = forwardedSearchQuery,
                                 isDark = isDarkTheme,
                                 onToast = showToast
                             )
@@ -526,7 +551,7 @@ fun CockpitDashboard(
             if (showGlobalSearch) {
                 AlertDialog(
                     onDismissRequest = { showGlobalSearch = false },
-                    title = { Text("Búsqueda global") },
+                    title = { Text(I18nDictionary.t(context, "native_android.search_title", "Búsqueda global")) },
                     text = {
                         Column(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
@@ -535,7 +560,7 @@ fun CockpitDashboard(
                             OutlinedTextField(
                                 value = globalSearchQuery,
                                 onValueChange = { globalSearchQuery = it },
-                                placeholder = { Text("Buscar vistas, procesos, Docker, servicios, discos, LAN...") },
+                                placeholder = { Text(I18nDictionary.t(context, "native_android.search_placeholder", "Buscar vistas, procesos, Docker, servicios, discos, LAN...")) },
                                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -548,20 +573,29 @@ fun CockpitDashboard(
                             ) {
                                 if (globalSearchResults.isEmpty()) {
                                     Text(
-                                        "Sin resultados para \"$globalSearchQuery\".",
+                                        "${I18nDictionary.t(context, "apps.no_results", "Sin resultados")}: \"$globalSearchQuery\".",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(8.dp)
                                     )
                                 } else {
                                     globalSearchResults.forEach { hit ->
+                                        var rowFocused by remember { mutableStateOf(false) }
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = if (rowFocused) 2.dp else 0.dp,
+                                                    color = if (rowFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .onFocusChanged { rowFocused = it.isFocused }
+                                                .focusable()
                                                 .clickable {
+                                                    forwardedSearchQuery = if (hit.category != "Vista") hit.title else ""
                                                     showGlobalSearch = false
                                                     navigateToSection(hit.targetTab, hit.targetSubTab)
                                                 }
@@ -604,7 +638,7 @@ fun CockpitDashboard(
                     },
                     confirmButton = {
                         TextButton(onClick = { showGlobalSearch = false }) {
-                            Text("Cerrar")
+                            Text(I18nDictionary.t(context, "network.close_btn", "Cerrar"))
                         }
                     }
                 )
@@ -638,23 +672,25 @@ fun CockpitDashboard(
                             modifier = Modifier.size(76.dp)
                         )
                         Spacer(Modifier.height(12.dp))
-                        AssistChip(
-                            onClick = {},
-                            label = {
-                                Text(
-                                    text = "Nativo Material You · v${BuildConfig.VERSION_NAME}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "Material You · v${BuildConfig.VERSION_NAME}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                         Spacer(Modifier.height(12.dp))
                         Text(
                             text = when {
                                 isMasterPrompt -> I18nDictionary.t(context, "native_android.master_pwd_title", "Certificar dispositivo")
-                                connectionMode == ConnectionMode.REVOKED -> "Acceso revocado"
+                                connectionMode == ConnectionMode.REVOKED -> I18nDictionary.t(context, "native_android.revoked_title", "Acceso revocado")
                                 showServerDiscoverer -> I18nDictionary.t(context, "native_android.discoverer_title", "Servidores Recursos")
-                                else -> "Conectando al servidor"
+                                else -> I18nDictionary.t(context, "native_android.connecting", "Conectando al servidor")
                             },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
@@ -754,9 +790,9 @@ fun CockpitDashboard(
                                             color = MaterialTheme.colorScheme.onPrimary
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Verificando...")
+                                        Text(I18nDictionary.t(context, "native_android.authorizing_btn", "Verificando..."))
                                     } else {
-                                        Text("Autorizar")
+                                        Text(I18nDictionary.t(context, "native_android.authorize_btn", "Autorizar"))
                                     }
                                 }
                             }
@@ -796,7 +832,7 @@ fun CockpitDashboard(
                                                         Text("Recursos v${node.serverVersion}", style = MaterialTheme.typography.labelSmall)
                                                     }
                                                 }
-                                                Text("Conectar", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                Text(I18nDictionary.t(context, "native_android.connect_btn", "Conectar"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -808,8 +844,8 @@ fun CockpitDashboard(
                                 value = manualHostInput,
                                 onValueChange = { manualHostInput = it },
                                 singleLine = true,
-                                label = { Text("IP o dominio del servidor") },
-                                placeholder = { Text("192.168.1.50:8085") },
+                                label = { Text(I18nDictionary.t(context, "native_android.host_input_label", "IP o dominio del servidor")) },
+                                placeholder = { Text(I18nDictionary.t(context, "native_android.host_input_hint", "IP LAN (:8085) o dominio HTTPS")) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(Modifier.height(10.dp))
@@ -817,14 +853,14 @@ fun CockpitDashboard(
                                 OutlinedButton(onClick = onRescanLocalServers, modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Buscar")
+                                    Text(I18nDictionary.t(context, "native_android.search_btn", "Buscar"))
                                 }
                                 Button(
                                     onClick = { if (manualHostInput.isNotBlank()) onSelectDiscoveredServer(manualHostInput.trim()) },
                                     enabled = manualHostInput.isNotBlank(),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Conectar")
+                                    Text(I18nDictionary.t(context, "native_android.connect_btn", "Conectar"))
                                 }
                             }
                             if (connectionMode == ConnectionMode.REVOKED && activeUrl.isNotBlank()) {
@@ -832,7 +868,7 @@ fun CockpitDashboard(
                                 TextButton(onClick = onRequestMasterPasswordUnlock) {
                                     Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Introducir contraseña maestra")
+                                    Text(I18nDictionary.t(context, "native_android.enter_master_pwd_btn", "Introducir contraseña maestra"))
                                 }
                             }
                         }

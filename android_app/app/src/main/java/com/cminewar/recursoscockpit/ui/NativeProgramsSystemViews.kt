@@ -1,0 +1,931 @@
+package com.cminewar.recursoscockpit.ui
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cminewar.recursoscockpit.BuildConfig
+import com.cminewar.recursoscockpit.data.ApiService
+import com.cminewar.recursoscockpit.data.GithubAndroidReleaseInfo
+import com.cminewar.recursoscockpit.data.SecurePreferences
+import com.cminewar.recursoscockpit.i18n.I18nDictionary
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private fun parseColorHex(hex: String, fallbackIdx: Int): Color {
+    val palette = listOf(
+        Color(0xFF1E6B38),
+        Color(0xFF0E7490),
+        Color(0xFFD97706),
+        Color(0xFF7C3AED),
+        Color(0xFFDC2626),
+        Color(0xFF2563EB),
+        Color(0xFF059669),
+        Color(0xFF6B7280)
+    )
+    return try {
+        val clean = hex.trim()
+        if (clean.startsWith("#") && (clean.length == 7 || clean.length == 9)) {
+            Color(android.graphics.Color.parseColor(clean))
+        } else palette[fallbackIdx % palette.size]
+    } catch (_: Exception) {
+        palette[fallbackIdx % palette.size]
+    }
+}
+
+// =========================================================================
+// 4. PROGRAMAS (PROCESOS 24H, DOCKER, SYSTEMD, MULTIMEDIA, TELEGRAM)
+// =========================================================================
+@Composable
+fun NativeProgramsTab(
+    apiService: ApiService,
+    activeUrl: String,
+    rawMetrics: JSONObject?,
+    selectedSubTab: String,
+    onSelectSubTab: (String) -> Unit,
+    initialSearchFilter: String = "",
+    isDark: Boolean,
+    onToast: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var searchQuery by remember(initialSearchFilter) { mutableStateOf(initialSearchFilter) }
+    var procMetric by remember { mutableStateOf("cpu") }
+    var stackedRes by remember { mutableStateOf<JSONObject?>(null) }
+    var systemdFilter by remember { mutableStateOf("all") }
+    var botConfig by remember { mutableStateOf<JSONObject?>(null) }
+    var botMessage by remember { mutableStateOf("") }
+    var botNewUserId by remember { mutableStateOf("") }
+    var confirmReq by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+
+    LaunchedEffect(activeUrl, selectedSubTab, procMetric) {
+        if (activeUrl.isBlank()) return@LaunchedEffect
+        when (selectedSubTab) {
+            "processes" -> {
+                val (res, _) = apiService.fetchProcessHistory(activeUrl, metric = procMetric, hours = 24)
+                stackedRes = res
+            }
+            "telegram" -> {
+                val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
+                botConfig = cfg
+            }
+        }
+    }
+
+    val procs = rawMetrics?.optJSONArray("system_processes").toObjectList()
+    val dockers = rawMetrics?.optJSONArray("docker_activities").toObjectList()
+    val services = rawMetrics?.optJSONArray("systemd_services").toObjectList()
+    val emby = rawMetrics?.optJSONObject("emby")
+    val torrentsArr = rawMetrics?.optJSONArray("torrents")?.toObjectList()
+        ?: rawMetrics?.optJSONObject("torrents")?.optJSONArray("items").toObjectList()
+    val torrentStats = rawMetrics?.optJSONObject("torrent_stats")
+
+    confirmReq?.let { (title, msg, action) ->
+        DestructiveConfirmDialog(title = title, message = msg, confirmLabel = "Confirmar", onConfirm = action) {
+            confirmReq = null
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        NativeSubTabRow(
+            tabs = listOf(
+                "processes" to I18nDictionary.t(ctx, "apps.subtabs.processes", "Procesos"),
+                "docker" to I18nDictionary.t(ctx, "apps.subtabs.containers", "Docker"),
+                "services" to I18nDictionary.t(ctx, "apps.subtabs.services", "Servicios"),
+                "media" to I18nDictionary.t(ctx, "apps.subtabs.media", "Multimedia"),
+                "telegram" to I18nDictionary.t(ctx, "apps.subtabs.bots", "Telegram")
+            ),
+            selected = selectedSubTab,
+            onSelect = onSelectSubTab
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (selectedSubTab in listOf("processes", "docker", "services")) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(I18nDictionary.t(ctx, "apps.filter_placeholder", "Filtrar...")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            val q = searchQuery.trim().lowercase()
+
+            when (selectedSubTab) {
+                "processes" -> {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("cpu" to "CPU", "ram" to "RAM", "vram" to "VRAM", "io" to "Disco E/S").forEach { (id, lbl) ->
+                            FilterChip(selected = procMetric == id, onClick = { procMetric = id }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    val stSeries = remember(stackedRes) {
+                        stackedRes?.optJSONArray("series").toObjectList().mapIndexed { idx, s ->
+                            StackedSeriesItem(
+                                label = s.optString("label", s.optString("id", "proc")),
+                                values = s.optJSONArray("data").toFloatList(),
+                                color = parseColorHex(s.optString("color", ""), idx),
+                                avg = s.optDouble("avg", 0.0).toFloat(),
+                                peak = s.optDouble("peak", 0.0).toFloat(),
+                                last = s.optDouble("last", 0.0).toFloat()
+                            )
+                        }
+                    }
+                    NativeStackedAreaChart(
+                        title = "Procesos 24h · ${procMetric.uppercase()}",
+                        series = stSeries,
+                        unit = stackedRes?.optString("unit", "%") ?: "%",
+                        isDark = isDark
+                    )
+
+                    val sortedProcs = procs.filter {
+                        q.isEmpty() || it.optString("name", "").lowercase().contains(q) || it.optString("pid", "").contains(q)
+                    }.sortedByDescending {
+                        when (procMetric) {
+                            "ram" -> it.optDouble("mem_percent", 0.0)
+                            "vram" -> it.optDouble("gpu_vram_mb", 0.0)
+                            "io" -> it.optDouble("io_read_mb_s", 0.0) + it.optDouble("io_write_mb_s", 0.0)
+                            else -> it.optDouble("cpu_norm_percent", it.optDouble("cpu_percent", 0.0))
+                        }
+                    }.take(45)
+
+                    val maxVal = when (procMetric) {
+                        "ram" -> sortedProcs.maxOfOrNull { it.optDouble("mem_percent", 0.0).toFloat() }?.coerceAtLeast(10f) ?: 100f
+                        "vram" -> sortedProcs.maxOfOrNull { it.optDouble("gpu_vram_mb", 0.0).toFloat() }?.coerceAtLeast(128f) ?: 1024f
+                        "io" -> sortedProcs.maxOfOrNull { (it.optDouble("io_read_mb_s", 0.0) + it.optDouble("io_write_mb_s", 0.0)).toFloat() }?.coerceAtLeast(1f) ?: 100f
+                        else -> sortedProcs.maxOfOrNull { it.optDouble("cpu_norm_percent", it.optDouble("cpu_percent", 0.0)).toFloat() }?.coerceAtLeast(10f) ?: 100f
+                    }
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Procesos activos (${sortedProcs.size})", style = MaterialTheme.typography.titleSmall)
+                            sortedProcs.forEach { p ->
+                                val nm = p.optString("name", "proc")
+                                val pid = p.optString("pid", "")
+                                val v = when (procMetric) {
+                                    "ram" -> p.optDouble("mem_percent", 0.0).toFloat()
+                                    "vram" -> p.optDouble("gpu_vram_mb", 0.0).toFloat()
+                                    "io" -> (p.optDouble("io_read_mb_s", 0.0) + p.optDouble("io_write_mb_s", 0.0)).toFloat()
+                                    else -> p.optDouble("cpu_norm_percent", p.optDouble("cpu_percent", 0.0)).toFloat()
+                                }
+                                val right = when (procMetric) {
+                                    "ram" -> String.format("%.1f%% RAM", v)
+                                    "vram" -> String.format("%.0f MB", v)
+                                    "io" -> String.format("%.1f MB/s", v)
+                                    else -> String.format("%.1f%% CPU", v)
+                                }
+                                NativeHorizontalBarRow("$nm ($pid)", v, right, isDark, maxValue = maxVal)
+                            }
+                        }
+                    }
+                }
+
+                "docker" -> {
+                    val filtered = dockers.filter {
+                        q.isEmpty() || it.optString("name", "").lowercase().contains(q) || it.optString("image", "").lowercase().contains(q)
+                    }
+                    if (filtered.isEmpty()) {
+                        Text(I18nDictionary.t(ctx, "apps.containers_empty", "Sin contenedores Docker."), style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        filtered.forEach { c ->
+                            val id = c.optString("id", c.optString("name", ""))
+                            val nm = c.optString("name", id)
+                            val st = c.optString("status", c.optString("state", "unknown"))
+                            val running = c.optBoolean("running", st.lowercase().contains("running") || st.lowercase().startsWith("up"))
+                            val cpuP = c.optDouble("cpu_percent", -1.0)
+                            val memMb = c.optDouble("mem_used_mb", -1.0)
+
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(nm, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(c.optString("image", ""), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text(
+                                            if (running) I18nDictionary.t(ctx, "apps.container_running", "Activo") else I18nDictionary.t(ctx, "apps.container_stopped", "Detenido"),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = if (running) statusSemanticColor("nominal", isDark) else statusSemanticColor("warning", isDark)
+                                        )
+                                    }
+                                    if (running && cpuP >= 0 && memMb > 0) {
+                                        Text("CPU ${String.format("%.1f%%", cpuP)} · RAM ${String.format("%.1f MB", memMb)}", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (!running) {
+                                            Button(onClick = {
+                                                scope.launch {
+                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "start"))
+                                                    onToast(formatApiError(r, code, "Iniciando $nm"))
+                                                }
+                                            }) { Text(I18nDictionary.t(ctx, "apps.start", "Iniciar"), fontSize = 11.sp) }
+                                        } else {
+                                            OutlinedButton(onClick = {
+                                                confirmReq = Triple("Reiniciar $nm", "El contenedor se reiniciará brevemente.", {
+                                                    scope.launch {
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "restart"))
+                                                        onToast(formatApiError(r, code, "Reiniciando $nm"))
+                                                    }
+                                                })
+                                            }) { Text(I18nDictionary.t(ctx, "apps.restart", "Reiniciar"), fontSize = 11.sp) }
+                                            TextButton(onClick = {
+                                                confirmReq = Triple("Detener $nm", "¿Detener el contenedor Docker?", {
+                                                    scope.launch {
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/docker/action", mapOf("container_id" to id, "action" to "stop"))
+                                                        onToast(formatApiError(r, code, "Detenido $nm"))
+                                                    }
+                                                })
+                                            }) { Text(I18nDictionary.t(ctx, "apps.stop", "Detener"), color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "services" -> {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("all" to "Todos", "active" to "Activos", "failed" to "Con error").forEach { (id, lbl) ->
+                            FilterChip(selected = systemdFilter == id, onClick = { systemdFilter = id }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    val filteredSvc = services.filter { s ->
+                        val activeState = s.optString("active", s.optString("state", "")).lowercase()
+                        val okFilter = when (systemdFilter) {
+                            "active" -> activeState == "active" || activeState == "running"
+                            "failed" -> activeState == "failed" || activeState == "error"
+                            else -> true
+                        }
+                        val okQ = q.isEmpty() || s.optString("name", "").lowercase().contains(q) || s.optString("unit", "").lowercase().contains(q)
+                        okFilter && okQ
+                    }.take(60)
+
+                    if (filteredSvc.isEmpty()) {
+                        Text(I18nDictionary.t(ctx, "apps.systemd_empty", "Sin servicios coincidentes."), style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        filteredSvc.forEach { s ->
+                            val unit = s.optString("unit", s.optString("name", ""))
+                            val activeState = s.optString("active", s.optString("state", "unknown"))
+                            val isActive = activeState.lowercase() in listOf("active", "running")
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(s.optString("name", unit), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("$unit · ${s.optString("sub", activeState)}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Text(
+                                            activeState,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = if (isActive) statusSemanticColor("nominal", isDark) else statusSemanticColor("critical", isDark)
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (!isActive) {
+                                            Button(onClick = {
+                                                scope.launch {
+                                                    val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "start"))
+                                                    onToast(formatApiError(r, code, "Iniciado $unit"))
+                                                }
+                                            }) { Text(I18nDictionary.t(ctx, "apps.start", "Iniciar"), fontSize = 11.sp) }
+                                        } else {
+                                            OutlinedButton(onClick = {
+                                                confirmReq = Triple("Reiniciar $unit", "¿Reiniciar servicio systemd?", {
+                                                    scope.launch {
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "restart"))
+                                                        onToast(formatApiError(r, code, "Reiniciado $unit"))
+                                                    }
+                                                })
+                                            }) { Text(I18nDictionary.t(ctx, "apps.restart", "Reiniciar"), fontSize = 11.sp) }
+                                            TextButton(onClick = {
+                                                confirmReq = Triple("Detener $unit", "¿Detener servicio systemd?", {
+                                                    scope.launch {
+                                                        val (r, code) = apiService.apiPostJson(activeUrl, "/api/systemd/action", mapOf("unit" to unit, "action" to "stop"))
+                                                        onToast(formatApiError(r, code, "Detenido $unit"))
+                                                    }
+                                                })
+                                            }) { Text(I18nDictionary.t(ctx, "apps.stop", "Detener"), color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "media" -> {
+                    val online = emby?.optBoolean("online", emby.optBoolean("available", false)) == true
+                    val embyName = emby?.optString("server_name", "Emby Media Server")?.ifBlank { "Emby Media Server" } ?: "Emby Media Server"
+                    val sessions = emby?.optJSONArray("sessions").toObjectList()
+                    val recentMedia = emby?.optJSONArray("recent_media").toObjectList()
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(embyName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            if (online) {
+                                InfoMetricRow(
+                                    I18nDictionary.t(ctx, "apps.movies", "Catálogo"),
+                                    "Películas ${emby?.optInt("movies_count", 0)} · Series ${emby?.optInt("series_count", 0)} · Ep ${emby?.optInt("episodes_count", 0)}"
+                                )
+                                InfoMetricRow(I18nDictionary.t(ctx, "apps.emby_streams", "Streams activos"), "${emby?.optInt("active_streams", sessions.size)}")
+                                sessions.take(6).forEach { s ->
+                                    InfoMetricRow(s.optString("user", "Usuario"), "${s.optString("title", s.optString("now_playing", ""))} (${s.optString("client", "")})")
+                                }
+                                if (recentMedia.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    Text("Recientes en Emby", style = MaterialTheme.typography.labelLarge)
+                                    recentMedia.take(5).forEach { rm ->
+                                        InfoMetricRow(rm.optString("name", rm.optString("title", "Media")), rm.optString("type", ""))
+                                    }
+                                }
+                            } else {
+                                Text(I18nDictionary.t(ctx, "apps.emby_unavailable", "Servidor Emby no conectado"), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${I18nDictionary.t(ctx, "apps.downloads_title", "Torrents")} (${torrentsArr.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            torrentStats?.let { ts ->
+                                InfoMetricRow(
+                                    I18nDictionary.t(ctx, "apps.dl_speeds", "Velocidad global"),
+                                    "↓ ${formatRateNative(ts.optDouble("download_speed", 0.0))} · ↑ ${formatRateNative(ts.optDouble("upload_speed", 0.0))}"
+                                )
+                            }
+                            if (torrentsArr.isEmpty()) {
+                                Text(I18nDictionary.t(ctx, "apps.downloads_empty", "Sin torrents activos."), style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                torrentsArr.take(25).forEach { t ->
+                                    // server.py ya entrega progress en 0..100
+                                    val rawProg = t.optDouble("progress", 0.0)
+                                    val pct = if (rawProg <= 1.0 && rawProg > 0.0 && rawProg.toString().contains(".")) {
+                                        // Sólo por si un backend alternativo devolviera 0.0..1.0 si ratio<1, en server.py es 0..100
+                                        rawProg.toFloat()
+                                    } else {
+                                        rawProg.toFloat().coerceIn(0f, 100f)
+                                    }
+                                    val dl = t.optDouble("dlspeed", t.optDouble("dl_speed", 0.0))
+                                    val ul = t.optDouble("upspeed", t.optDouble("ul_speed", 0.0))
+                                    val ratio = t.optDouble("ratio", 0.0)
+                                    NativeHorizontalBarRow(
+                                        label = t.optString("name", "Torrent"),
+                                        percent = pct,
+                                        rightText = "${String.format("%.1f%%", pct)} · ↓${formatRateNative(dl)} ↑${formatRateNative(ul)} · R:${String.format("%.2f", ratio)}",
+                                        isDark = isDark
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "telegram" -> {
+                    val bot = botConfig
+                    val online = bot?.optBoolean("running", bot.optBoolean("online", false)) == true
+                    val notifyTorrents = bot?.optBoolean("notify_completed_torrents", false) == true
+                    val notifyAlerts = bot?.optBoolean("notify_system_alerts", true) == true
+                    val allowedUsers = bot?.optJSONArray("allowed_users")?.let { arr ->
+                        (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotEmpty() }
+                    } ?: emptyList()
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(I18nDictionary.t(ctx, "apps.bot_status_title", "Bot de Telegram"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            InfoMetricRow("Estado", if (online) I18nDictionary.t(ctx, "apps.bot_online", "En línea") else I18nDictionary.t(ctx, "apps.bot_offline", "Detenido"))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Avisar torrents completados", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = notifyTorrents, onCheckedChange = { chk ->
+                                    scope.launch {
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("notify_completed_torrents" to chk))
+                                        onToast(formatApiError(r, c, "Preferencia guardada"))
+                                        val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
+                                        botConfig = cfg
+                                    }
+                                })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Alertas críticas de sistema", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = notifyAlerts, onCheckedChange = { chk ->
+                                    scope.launch {
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("notify_system_alerts" to chk))
+                                        onToast(formatApiError(r, c, "Preferencia guardada"))
+                                        val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
+                                        botConfig = cfg
+                                    }
+                                })
+                            }
+
+                            OutlinedTextField(
+                                value = botMessage,
+                                onValueChange = { botMessage = it },
+                                placeholder = { Text(I18nDictionary.t(ctx, "network.telegram_placeholder", "Mensaje o alerta de prueba...")) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(onClick = {
+                                scope.launch {
+                                    val msg = botMessage.trim().ifBlank { "Test desde Recursos Android" }
+                                    val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/send", mapOf("message" to msg))
+                                    onToast(formatApiError(r, c, "Mensaje enviado"))
+                                    botMessage = ""
+                                }
+                            }) { Text(I18nDictionary.t(ctx, "network.send", "Enviar mensaje"), fontSize = 11.sp) }
+
+                            HorizontalDivider()
+                            Text("Lista blanca (IDs Telegram)", style = MaterialTheme.typography.labelLarge)
+                            allowedUsers.forEach { uid ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(uid, fontFamily = FontFamily.Monospace)
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val updated = allowedUsers.filter { it != uid }.mapNotNull { it.toLongOrNull() }
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("allowed_users" to updated))
+                                            onToast(formatApiError(r, c, "Usuario quitado"))
+                                            val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
+                                            botConfig = cfg
+                                        }
+                                    }) { Text("Quitar", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(value = botNewUserId, onValueChange = { botNewUserId = it }, placeholder = { Text("Chat ID numérico") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedButton(
+                                    enabled = botNewUserId.trim().toLongOrNull() != null,
+                                    onClick = {
+                                        scope.launch {
+                                            val newId = botNewUserId.trim().toLongOrNull() ?: return@launch
+                                            val updated = (allowedUsers.mapNotNull { it.toLongOrNull() } + newId).distinct()
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/telegram_bot/config", mapOf("allowed_users" to updated))
+                                            onToast(formatApiError(r, c, "Usuario añadido"))
+                                            botNewUserId = ""
+                                            val (cfg, _) = apiService.apiGetJson(activeUrl, "/api/telegram_bot")
+                                            botConfig = cfg
+                                        }
+                                    }
+                                ) { Text("Añadir", fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+// =========================================================================
+// 5. SISTEMA (ACTUALIZACIONES, CERTIFICADOS, CONSOLA IA, MANUAL, AJUSTES)
+// =========================================================================
+@Composable
+fun NativeSystemTab(
+    apiService: ApiService,
+    securePreferences: SecurePreferences,
+    activeUrl: String,
+    rawMetrics: JSONObject?,
+    selectedSubTab: String,
+    onSelectSubTab: (String) -> Unit,
+    serverVersion: String,
+    githubAndroidRelease: GithubAndroidReleaseInfo?,
+    apkUpdateProgress: Int?,
+    apkUpdateStatus: String,
+    onTriggerApkUpdate: (GithubAndroidReleaseInfo) -> Unit,
+    onThemeChanged: (String) -> Unit,
+    onRescanServers: () -> Unit,
+    onToast: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dictRev = I18nDictionary.catalogRevision
+    val activeLocale = I18nDictionary.activeLocaleOverride
+
+    var updatesStatus by remember { mutableStateOf<JSONObject?>(null) }
+    var nativeReleases by remember { mutableStateOf<JSONObject?>(null) }
+    var devicesList by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var renameId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var logsRes by remember { mutableStateOf<JSONObject?>(null) }
+    var manualSearch by remember { mutableStateOf("") }
+    var expandedManualIdx by remember { mutableStateOf<Int?>(0) }
+    var syncingDict by remember { mutableStateOf(false) }
+    var confirmReq by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+
+    suspend fun reloadDevices() {
+        val (arr, _) = apiService.apiGetJsonArray(activeUrl, "/api/auth/devices")
+        if (arr != null) devicesList = arr.toObjectList()
+    }
+
+    suspend fun reloadLogs() {
+        val (lg, _) = apiService.apiGetJson(activeUrl, "/api/system/logs?limit=40&refresh=1", timeoutMs = 10000L)
+        if (lg != null) logsRes = lg
+    }
+
+    LaunchedEffect(activeUrl, selectedSubTab) {
+        if (activeUrl.isBlank()) return@LaunchedEffect
+        when (selectedSubTab) {
+            "updates" -> {
+                val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/status")
+                updatesStatus = st
+                val (nr, _) = apiService.apiGetJson(activeUrl, "/api/native/github-releases")
+                nativeReleases = nr
+            }
+            "certs" -> reloadDevices()
+            "console" -> reloadLogs()
+        }
+    }
+
+    confirmReq?.let { (title, msg, action) ->
+        DestructiveConfirmDialog(title = title, message = msg, confirmLabel = "Confirmar", onConfirm = action) {
+            confirmReq = null
+        }
+    }
+
+    renameId?.let { devId ->
+        AlertDialog(
+            onDismissRequest = { renameId = null },
+            title = { Text("Renombrar dispositivo") },
+            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
+            confirmButton = {
+                Button(onClick = {
+                    val nm = renameText.trim()
+                    renameId = null
+                    if (nm.isNotEmpty()) {
+                        scope.launch {
+                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/rename", mapOf("id" to devId, "name" to nm))
+                            onToast(formatApiError(r, c, "Nombre guardado"))
+                            reloadDevices()
+                        }
+                    }
+                }) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameId = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        NativeSubTabRow(
+            tabs = listOf(
+                "updates" to I18nDictionary.t(ctx, "more.subtabs.updates", "Actualizaciones"),
+                "certs" to I18nDictionary.t(ctx, "more.subtabs.devices", "Dispositivos"),
+                "console" to I18nDictionary.t(ctx, "more.subtabs.console", "Consola"),
+                "manual" to I18nDictionary.t(ctx, "more.subtabs.manual", "Manual"),
+                "prefs" to I18nDictionary.t(ctx, "more.subtabs.settings", "Ajustes")
+            ),
+            selected = selectedSubTab,
+            onSelect = onSelectSubTab
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (selectedSubTab) {
+                "updates" -> {
+                    val curSrv = serverVersion.ifBlank { updatesStatus?.optString("current_version", rawMetrics?.optJSONObject("version_info")?.optString("version", "") ?: "") ?: "" }
+                    val remoteSrv = updatesStatus?.optString("remote_version", "") ?: ""
+                    val hasSrvUpdate = updatesStatus?.optBoolean("update_available", false) == true
+                    val autoEnabled = updatesStatus?.optBoolean("auto_update", false) == true
+                    val debVer = resolveDecoupledClientVersion(nativeReleases?.optJSONObject("deb")?.optString("version"))
+                    val apkVer = resolveDecoupledClientVersion(githubAndroidRelease?.latestVersion, nativeReleases?.optJSONObject("apk")?.optString("version"), BuildConfig.VERSION_NAME)
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(I18nDictionary.t(ctx, "more.updates_github", "Actualizaciones del Ecosistema"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            InfoMetricRow("Servidor Recursos", "v$curSrv${if (remoteSrv.isNotBlank()) " (GitHub v$remoteSrv)" else ""}")
+                            InfoMetricRow("App Nativa Android (.apk)", "Instalada v${BuildConfig.VERSION_NAME} (Última v$apkVer)")
+                            InfoMetricRow("App Nativa Ubuntu (.deb)", "v$debVer")
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Auto-actualización del servidor", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = autoEnabled, onCheckedChange = { chk ->
+                                    scope.launch {
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/updates/toggle", mapOf("enabled" to chk))
+                                        onToast(formatApiError(r, c, "Auto-actualización ${if (chk) "activada" else "pausada"}"))
+                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/status")
+                                        updatesStatus = st
+                                    }
+                                })
+                            }
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        val (st, _) = apiService.apiGetJson(activeUrl, "/api/updates/check", timeoutMs = 10000L)
+                                        if (st != null) updatesStatus = st
+                                        onToast("Comprobación completada")
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(I18nDictionary.t(ctx, "more.check_btn", "Comprobar"), fontSize = 11.sp) }
+                                Button(
+                                    enabled = hasSrvUpdate,
+                                    onClick = {
+                                        scope.launch {
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/update", timeoutMs = 20000L)
+                                            onToast(formatApiError(r, c, "Actualizando servidor..."))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(I18nDictionary.t(ctx, "more.update_now", "Actualizar servidor"), fontSize = 11.sp) }
+                            }
+
+                            githubAndroidRelease?.takeIf { it.updateAvailable }?.let { rel ->
+                                Button(onClick = { onTriggerApkUpdate(rel) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Actualizar APK a v${rel.latestVersion}")
+                                }
+                            }
+                            if (apkUpdateProgress != null) {
+                                LinearProgressIndicator(progress = { (apkUpdateProgress / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                            }
+                            if (apkUpdateStatus.isNotBlank()) {
+                                Text(apkUpdateStatus, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                "certs" -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(I18nDictionary.t(ctx, "more.devices_title", "Dispositivos Certificados (${devicesList.size})"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        OutlinedButton(onClick = {
+                            confirmReq = Triple(
+                                "Revocar otros dispositivos",
+                                "¿Cerrar y revocar todos los certificados excepto este dispositivo?",
+                                {
+                                    scope.launch {
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/revoke-others")
+                                        onToast(formatApiError(r, c, "Certificados revocados"))
+                                        reloadDevices()
+                                    }
+                                }
+                            )
+                        }) { Text("Revocar otros", fontSize = 11.sp) }
+                    }
+
+                    if (devicesList.isEmpty()) {
+                        Text(I18nDictionary.t(ctx, "more.devices_empty", "Sin dispositivos certificados."), style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        devicesList.forEach { d ->
+                            val id = d.optString("id", "")
+                            val nm = d.optString("name", d.optString("os_info", "Dispositivo"))
+                            val osInfo = d.optString("os_info", "")
+                            val ip = d.optString("local_ip", d.optString("last_external_ip", ""))
+                            val isCurr = d.optBoolean("is_current", false)
+                            val rootStr = if (d.optBoolean("root_access", false)) "Root (${d.optString("root_method", "su")})" else "Estándar"
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(if (isCurr) "$nm (Actual)" else nm, fontWeight = FontWeight.Bold)
+                                            Text("$osInfo · $ip · ${d.optString("connection_mode", "")} · $rootStr", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Row {
+                                            TextButton(onClick = { renameId = id; renameText = nm }) { Text("Renombrar", fontSize = 11.sp) }
+                                            if (!isCurr && id.isNotBlank()) {
+                                                TextButton(onClick = {
+                                                    confirmReq = Triple("Revocar $nm", "¿Revocar el acceso de este dispositivo?", {
+                                                        scope.launch {
+                                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/devices/revoke", mapOf("id" to id))
+                                                            onToast(formatApiError(r, c, "Dispositivo revocado"))
+                                                            reloadDevices()
+                                                        }
+                                                    })
+                                                }) { Text("Revocar", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "console" -> {
+                    val entries = (logsRes?.optJSONArray("logs") ?: logsRes?.optJSONArray("entries")).toObjectList()
+                    val failedUnits = logsRes?.optJSONArray("failed_units").toObjectList()
+                    val aiHistory = logsRes?.optJSONArray("ai_fault_history").toObjectList()
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { scope.launch { reloadLogs() } }, modifier = Modifier.weight(1f)) {
+                            Text("Actualizar", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val (r, c) = apiService.apiPostJson(activeUrl, "/api/system/logs/ack")
+                                onToast(formatApiError(r, c, "Avisos marcados como leídos"))
+                                reloadLogs()
+                            }
+                        }, modifier = Modifier.weight(1f)) {
+                            Text("Marcar leídos", fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val faults = failedUnits.take(6).map { u ->
+                                        mapOf("unit" to u.optString("unit", "systemd"), "message" to u.optString("description", u.optString("sub", "fault")))
+                                    }
+                                    val (r, c) = apiService.apiPostJson(activeUrl, "/api/system/logs/ai-simplify", mapOf("faults" to faults, "lang" to activeLocale.ifBlank { "es" }), timeoutMs = 20000L)
+                                    onToast(formatApiError(r, c, "Análisis IA completado"))
+                                    reloadLogs()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("IA Fallos", fontSize = 11.sp) }
+                    }
+
+                    if (failedUnits.isNotEmpty()) {
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Unidades con fallo (${failedUnits.size})", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                                failedUnits.take(10).forEach { u ->
+                                    InfoMetricRow(u.optString("unit", "unit"), u.optString("sub", u.optString("active", "failed")))
+                                }
+                            }
+                        }
+                    }
+
+                    if (aiHistory.isNotEmpty()) {
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(I18nDictionary.t(ctx, "more.ai_fault_history_title", "Diagnósticos IA"), style = MaterialTheme.typography.titleSmall)
+                                aiHistory.take(6).forEach { it ->
+                                    Text("[${it.optString("danger_level", "medium").uppercase()}] ${it.optString("title", it.optString("unit", ""))}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("${it.optString("summary", "")} → ${it.optString("solution", "")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Registros recientes (${entries.size})", style = MaterialTheme.typography.titleSmall)
+                            if (entries.isEmpty()) {
+                                Text(I18nDictionary.t(ctx, "more.no_logs_clean", "Sin errores recientes."), style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                entries.take(35).forEach { e ->
+                                    Text(
+                                        "${formatShortTs(e.opt("timestamp") ?: e.opt("ts"))} [${e.optString("unit", e.optString("source", "sys"))}] ${e.optString("message", e.optString("msg", ""))}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "manual" -> {
+                    OutlinedTextField(
+                        value = manualSearch,
+                        onValueChange = { manualSearch = it },
+                        placeholder = { Text("Buscar en el manual offline...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val dexContractMsg = I18nDictionary.t(
+                        ctx,
+                        "native_android.dex_locked_notice",
+                        "Esperando dispositivo para conectarse en su versión nativa"
+                    )
+                    val chapters = listOf(
+                        "1. Arquitectura 100% Nativa" to "Construida con Jetpack Compose y Material You sin WebView. Gráficas dual-axis, procesos apilados 24h y mapa GeoIP se dibujan nativamente en Canvas GPU.",
+                        "2. Seguridad Zero-Trust y LAN/WAN" to "Detección automática en red local + dominio WAN, cifrado en Android KeyStore y certificación por contraseña maestra.",
+                        "3. Monitorización de Hardware" to "CPU con sensores térmicos clicables, RAM/ZRAM, GPU multigráfica y almacenamiento con deduplicación por pool e historial individual en SQLite.",
+                        "4. Red, Speedtest, GeoIP y Fail2ban" to "Test WAN y Red Local directa, análisis GeoIP con IA, bloqueos Fail2ban con selector de jail, DuckDNS, Pi-hole, WoL/Apagado y SSH Router.",
+                        "5. Programas, Multimedia y Telegram" to "Control confirmado de Docker y Systemd, catálogo Emby, descargas Torrent y administración completa del Bot de Telegram.",
+                        "6. Android TV y Control D-Pad" to "Raíl lateral automático en pantallas grandes y TV, anillos de enfoque D-Pad, botón Atrás inteligente y navegación en mapa por cruceta.",
+                        "7. Modo DeX / Proyección USB" to dexContractMsg
+                    ).filter { (t, b) ->
+                        val qm = manualSearch.trim().lowercase()
+                        qm.isEmpty() || t.lowercase().contains(qm) || b.lowercase().contains(qm)
+                    }
+                    chapters.forEachIndexed { idx, (title, body) ->
+                        val open = expandedManualIdx == idx
+                        ElevatedCard(onClick = { expandedManualIdx = if (open) null else idx }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                                }
+                                if (open) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "prefs" -> {
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(I18nDictionary.t(ctx, "more.appearance_title", "Apariencia Material You"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            val curPref = securePreferences.uiTheme.ifBlank { "system" }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("system" to "Sistema", "light" to "Claro", "dark" to "Oscuro").forEach { (id, lbl) ->
+                                    FilterChip(selected = curPref == id, onClick = { onThemeChanged(id) }, label = { Text(lbl) })
+                                }
+                            }
+
+                            HorizontalDivider()
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(I18nDictionary.t(ctx, "more.language_label", "Idioma (Diccionario OTA)"), style = MaterialTheme.typography.titleSmall)
+                                TextButton(
+                                    enabled = !syncingDict,
+                                    onClick = {
+                                        scope.launch {
+                                            syncingDict = true
+                                            val updated = I18nDictionary.syncRemoteDictionary(ctx, activeUrl)
+                                            syncingDict = false
+                                            onToast(
+                                                if (updated) I18nDictionary.t(ctx, "more.language_synced", "Diccionario OTA actualizado")
+                                                else I18nDictionary.t(ctx, "more.up_to_date", "Diccionario al día")
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (syncingDict) I18nDictionary.t(ctx, "more.language_syncing", "Sincronizando...")
+                                        else I18nDictionary.t(ctx, "more.language_sync_btn", "Sincronizar OTA")
+                                    )
+                                }
+                            }
+
+                            val locales = remember(dictRev) { I18nDictionary.getSupportedLocales(ctx) }
+                            val currentLoc = activeLocale.ifBlank { securePreferences.uiLocale }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = currentLoc.isBlank(),
+                                    onClick = {
+                                        securePreferences.uiLocale = ""
+                                        I18nDictionary.setActiveLocale("")
+                                        onToast("Idioma automático")
+                                    },
+                                    label = { Text("Auto") }
+                                )
+                                locales.forEach { (code, label) ->
+                                    FilterChip(
+                                        selected = currentLoc == code,
+                                        onClick = {
+                                            securePreferences.uiLocale = code
+                                            I18nDictionary.setActiveLocale(code)
+                                            onToast("$label ($code)")
+                                        },
+                                        label = { Text("$label ($code)", fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider()
+                            // Aviso contractual DeX (no disponible en cliente móvil/TV)
+                            Text(
+                                "Samsung DeX / Desktop USB: ${I18nDictionary.t(ctx, "native_android.dex_locked_notice", "Esperando dispositivo para conectarse en su versión nativa")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Button(onClick = onRescanServers) {
+                                Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Cambiar o buscar servidor")
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

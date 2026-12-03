@@ -254,6 +254,7 @@ class MainActivity : ComponentActivity() {
                     val clean = candidate?.trim()?.removePrefix("v")?.removePrefix("V") ?: ""
                     if (clean.isNotEmpty() && clean != serverVersion) {
                         serverVersion = clean
+                        securePreferences.lastServerVersion = clean
                     }
                 }
 
@@ -309,7 +310,8 @@ class MainActivity : ComponentActivity() {
                         scanningMessage = I18nDictionary.t(
                             this@MainActivity,
                             "native_android.pairing_server",
-                            "Emparejando con $targetUrlOrHost..."
+                            "Emparejando con {host}...",
+                            params = mapOf("host" to targetUrlOrHost)
                         )
                         val endpoint = discoveryManager.selectAndPersistNode(targetUrlOrHost)
                         if (endpoint.mode == ConnectionMode.REVOKED) {

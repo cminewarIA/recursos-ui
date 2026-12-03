@@ -246,12 +246,23 @@ Las aplicaciones de escritorio y móvil son ahora **100% nativas sin WebKit2 ni 
 <details>
 <summary><b>🐧 Guía paso a paso · App 100% Nativa Ubuntu (<code>.deb</code>) con GTK 4 y Libadwaita</b></summary>
 
-1. **Interfaz GNOME nativa sin navegador embebido**: Al abrir la aplicación de Ubuntu se muestra un panel `Adw.NavigationSplitView` nativo que respeta el tema claro/oscuro de GNOME (`Adw.StyleManager`) y autodescubre el servidor en LAN (`Avahi` + `/24`) o reconecta vía HTTPS WAN.
-2. **Paridad completa con gráficas Cairo y terminal VTE**: Incluye las 6 áreas nativas (**Inicio**, **Equipo**, **Red** con mapa GeoIP vectorial + Speedtest + Fail2ban + DNS + WoL, **Programas** con procesos/Docker/systemd/Emby/Telegram, **Sistema** con terminal local VTE 4 + logs + manual offline + actualizaciones `.deb` y **DeX USB**).
-3. **Verificación CLI sin ventana**:
+1. **Interfaz GNOME nativa sin navegador embebido**: Al abrir la aplicación de Ubuntu se muestra un panel `Adw.NavigationSplitView` nativo con `Adw.HeaderBar` que respeta el tema claro/oscuro de GNOME (`Adw.StyleManager`), soporta movimiento por ventana estándar, autodescubre el servidor en LAN (`Avahi` + `/24`) o reconecta vía HTTPS WAN y guarda caché offline del diccionario `i18n/dictionary.csv`.
+2. **Paridad funcional completa con gráficas Cairo y terminal VTE 4**: Incluye las 6 áreas nativas (**Inicio** con hero interactivo de dispositivos/velocidad global, anillos radiales clicables, 4 gráficas dual-axis con temperatura `°C` e inspector SQLite `20m/1h/6h/24h/Todo` y botón *Simplificar con IA*; **Equipo** con CPU modular + sondas térmicas clicables, RAM dual, GPU multigráfica y Almacenamiento `MB/s` deduplicado por pool; **Red** con tráfico NIC/Router 20m/Ping/24h, Speedtest WAN + Red Local directa, mapa GeoIP vectorial con zoom `Ctrl`+rueda, clustering y firma IA, Fail2ban con selector de jail/historial, DuckDNS + Pi-hole y dispositivos LAN con WoL/Apagar/Router SSH; **Programas** con gráfica apilada de procesos 24h, Docker/Systemd, Emby/Torrents y Bot Telegram; **Sistema** con actualizaciones GitHub `.deb`/`.apk`, dispositivos certificados, consola 24h incremental + terminal local **VTE 4**, manual offline de 7 capítulos y ajustes; y **DeX USB**).
+3. **Opciones CLI disponibles**:
    ```bash
-   /usr/bin/recursos-cockpit --test-mode
+   /usr/bin/recursos-cockpit --help
+   /usr/bin/recursos-cockpit --dex
    ```
+
+</details>
+
+<details>
+<summary><b>🤖 Guía paso a paso · App 100% Nativa Android y Android TV (<code>.apk</code>) con Jetpack Compose y Material You</b></summary>
+
+1. **Estética Material You / Android TV nativa sin WebView**: Utiliza color dinámico del sistema en Android 12+ (`dynamicDarkColorScheme` / `dynamicLightColorScheme`), `NavigationBar` en móviles y `NavigationRail` + enfoque D-Pad + control inteligente del botón *Atrás* en tablets y **Android TV**.
+2. **Paridad funcional completa en Canvas GPU**:
+   - **Inicio y Equipo**: alertas `system_errors_summary` con diagnóstico IA, anillos clicables, gráficas dual-axis táctiles con temperatura `°C` e inspector histórico SQLite (`live` / `20m` / `1h` / `6h` / `24h` / `all`), sondas térmicas clicables en CPU, 6 submodos GPU y discos deduplicados por pool.
+   - **Red, Programas y Sistema**: Speedtest WAN + test de Red Local directo desde el dispositivo, mapa GeoIP vectorial con clustering, filtros de dirección e identificación IA, Fail2ban por jail, DuckDNS + Pi-hole, WoL/Apagar confirmado + SSH del router, gráfica apilada de procesos 24h (`cpu`/`ram`/`vram`/`io`), control Docker/Systemd, Emby + Torrents + Bot Telegram, dispositivos certificados, consola con diagnóstico IA, diccionario OTA (`./i18n/dictionary.csv`) y manual offline con aviso contractual DeX (*«Esperando dispositivo para conectarse en su versión nativa»*).
 
 </details>
 
@@ -469,12 +480,13 @@ curl -fsS -X POST -H "Content-Type: application/json" -H "X-Device-Token: $TOKEN
 # genera la APK firmada y la instala automáticamente en cualquier Android TV de la LAN vía ADB
 bash packaging/install_all.sh
 
-# O paso a paso manualmente tomando la versión canónica desde ./VERSION:
-VERSION="$(tr -d ' \r\n' < VERSION)"
-sudo apt-get install --reinstall -y "./dist/recursos-cockpit_${VERSION}_amd64.deb"
-/usr/bin/recursos-cockpit --test-mode
+# O paso a paso manualmente tomando la versión canónica de cada cliente:
+UBUNTU_VER="$(tr -d ' \r\n' < UBUNTU_VERSION)"
+ANDROID_VER="$(tr -d ' \r\n' < ANDROID_VERSION)"
+sudo apt-get install -y "./dist/recursos-cockpit_${UBUNTU_VER}_amd64.deb"
+/usr/bin/recursos-cockpit --help
 bash packaging/build_apk.sh
-bash packaging/install_tv_apk.sh "./dist/recursos-cockpit_${VERSION}.apk"
+bash packaging/install_tv_apk.sh "./dist/recursos-cockpit_${ANDROID_VER}.apk"
 ```
 
 #### Opción B · Desplegar tu propio Servidor en cualquier máquina Linux

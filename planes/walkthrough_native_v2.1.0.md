@@ -1,0 +1,34 @@
+# Walkthrough · Paridad Funcional Nativa Ubuntu (GTK 4) y Android/TV (Material You) v2.1.0
+
+## Versiones Desacopladas
+- `./UBUNTU_VERSION`: `2.1.0`
+- `./ANDROID_VERSION`: `2.1.0`
+- `./VERSION` (Servidor/Web): `14.8.1` (sin cambios)
+
+## Resumen de Cambios Implementados
+
+### 1. App Nativa Ubuntu (`desktop_app/` · GTK 4 + Libadwaita + Cairo + VTE 4)
+- [native_core.py](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/desktop_app/native_core.py): compresión HTTP `gzip`, detección selectiva de revocación `403`, sondeo paralelo de dominio WAN durante escaneo `/24`, consultas SQLite (`/api/metrics/history`, `/api/metrics/entity-history`, `/api/net/ping-history`, `/api/metrics/process-history`), test local `/api/net/speedtest/payload` y actualización `.deb` con verificación SHA-256.
+- [native_charts.py](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/desktop_app/native_charts.py): medidores radiales clicables (`RadialGaugeWidget`), gráficas dual-axis con serie térmica `°C` (`AreaChartWidget`), gráfica apilada 24h de procesos (`StackedAreaChartWidget`), barras proporcionales con elipsis dinámica (`HorizontalBarListWidget`) y mapa GeoIP vectorial con zoom `Ctrl`+rueda y clustering espacial (`NativeGeoMapWidget`).
+- [native_views.py](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/desktop_app/native_views.py): paridad de las 6 secciones (`Inicio`, `Equipo`, `Red`, `Programas`, `Sistema`, `DeX`) incluyendo `ChartInspectorDialog`, `NetworkDevicesDialog`, `system_errors_summary` + simplificación IA, CPU con sondas `temp_sensors` clicables, GPU multigráfica, discos en `MB/s` deduplicados por pool, Speedtest WAN+LAN, mapa GeoIP + identificación IA, Fail2ban por jail, DuckDNS/Pi-hole, LAN WoL/Apagado confirmado + SSH router, Emby/Torrents/Telegram, `/api/auth/devices` (array JSON raíz), consola 24h incremental + VTE 4 y manual offline de 7 capítulos.
+- [recursos_app.py](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/desktop_app/recursos_app.py) y [dex_controller.py](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/desktop_app/dex_controller.py): soporte `--dex`, limpieza en cierre, reconexión LAN↔WAN tras 3 fallos, actualización en vivo de idioma en caliente y traducción completa vía `i18n_t()`.
+
+### 2. App Nativa Android & Android TV (`android_app/` · Jetpack Compose + Material You + Canvas GPU)
+- [Models.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/data/Models.kt) y [ApiService.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/data/ApiService.kt): eliminación de DTOs muertos (`MetricsResponse`, `VersionInfo`, etc.) y `fetchMetrics`, incorporación de `apiGetJsonArray`, `fetchEntityHistory`, `fetchProcessHistory`, `runLocalSpeedtest` y comprobación selectiva de revocación `403` (`isRevocationResponse`).
+- [MainActivity.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/MainActivity.kt) y [CockpitDashboard.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/CockpitDashboard.kt): persistencia de `lastServerVersion`, `BackHandler` para móvil/TV, eliminación de placeholder fijo y foco muerto en puerta Zero-Trust, anillos de foco D-Pad y reenvío de búsqueda global.
+- [NativeCharts.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeCharts.kt): `NativeRadialGauge` clicable, `NativeAreaChart` dual-axis (`°C`) con línea de media, scrub táctil y botón expandir, `NativeStackedAreaChart` 24h y `NativeGeoMapCanvas` sin mutación de estado en `DrawScope` con clustering espacial y botonera D-Pad.
+- Vistas modulares ([NativeViews.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeViews.kt), [NativeDialogs.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeDialogs.kt), [NativeOverviewEquipmentViews.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeOverviewEquipmentViews.kt), [NativeNetworkViews.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeNetworkViews.kt), [NativeProgramsSystemViews.kt](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/android_app/app/src/main/java/com/cminewar/recursoscockpit/ui/NativeProgramsSystemViews.kt)): paridad funcional completa con `server.py`, diálogo `NativeChartInspectorDialog`, `NetworkDevicesDialog`, confirmación destructiva `AlertDialog`, `syncRemoteDictionary` corregido y leyenda contractual DeX *"Esperando dispositivo para conectarse en su versión nativa"*.
+
+### 3. Diccionario Compartido (`./i18n/dictionary.csv`) y Documentación (`./README.md`)
+- Añadidas 31 claves compartidas en las 33 columnas (`1281` filas totales, `0` filas desalineadas) y actualizado [README.md](file:///home/servidor/almacenamiento/proyectos/panel%20de%20recursos/recursos-ui/README.md).
+
+## Verificaciones Ejecutadas
+| Comprobación | Resultado |
+| :--- | :--- |
+| `python3 -m py_compile desktop_app/*.py` | Exit `0` |
+| Validación CSV (`i18n/dictionary.csv`) y claves en `desktop_app/*.py` | `1281` filas, `Ragged: []`, `Missing: []` |
+| Validación claves `I18nDictionary.t` en `android_app/` | `171` claves comprobadas, `0` faltantes tras corregir `more.up_to_date` |
+| `sudo apt-get install -y gir1.2-vte-3.91` | Instalado `gir1.2-vte-3.91` `0.84.0-2` |
+| `bash packaging/build_deb.sh` + `sudo apt-get install -y ./dist/recursos-cockpit_2.1.0_amd64.deb` | Generado `dist/recursos-cockpit_2.1.0_amd64.deb` (`8,6M`, GPG firmado), `dpkg -l recursos-cockpit` → `ii recursos-cockpit 2.1.0 amd64` |
+| Prueba en vivo de módulos `/usr/lib/recursos-cockpit` vs `http://127.0.0.1:8085` | `/api/metrics` `200` (`system_errors_summary: True`), `metrics_history` `200` (`34` series), `process_history` `200` (`7` series), `/api/auth/devices` `200` (`is_list: True`), `entity_history` `200`, `ping_history` `200` |
+| `bash packaging/build_apk.sh` | `BUILD SUCCESSFUL in 1m 8s`, 0 errores/warnings en fuentes modificadas, `dist/recursos-cockpit_2.1.0.apk` (`14M`, firma Release + `SHA256SUMS.txt` y `.asc`) |

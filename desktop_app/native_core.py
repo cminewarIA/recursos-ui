@@ -9,6 +9,7 @@ REST directas contra server.py.
 
 import base64
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
@@ -137,7 +138,7 @@ def is_allowed_github_url(url):
         return False
 
 
-def _read_version_file(filename, fallback="2.0.0"):
+def _read_version_file(filename, fallback="2.1.0"):
     for path in (
         os.path.join(SCRIPT_DIR, "..", filename),
         os.path.join(SCRIPT_DIR, filename),
@@ -158,12 +159,12 @@ def _read_version_file(filename, fallback="2.0.0"):
 
 def get_app_version():
     """Versión independiente del cliente nativo Ubuntu desde ./UBUNTU_VERSION."""
-    return _read_version_file("UBUNTU_VERSION", fallback="2.0.0")
+    return _read_version_file("UBUNTU_VERSION", fallback="2.1.0")
 
 
 def get_android_client_version():
     """Versión independiente del cliente Android desde ./ANDROID_VERSION."""
-    return _read_version_file("ANDROID_VERSION", fallback="2.0.0")
+    return _read_version_file("ANDROID_VERSION", fallback="2.1.0")
 
 
 def get_server_bundled_version():
@@ -503,6 +504,7 @@ class ServerConnectionManager:
         tel = self.device_telemetry if isinstance(self.device_telemetry, dict) else {}
         headers = {
             "User-Agent": f"RecursosCockpit-Linux/{ver} (Ubuntu; GTK4-Libadwaita; FullAccess)",
+            "Accept-Encoding": "gzip",
             "X-Recursos-Client": "ubuntu_native",
             "X-Device-Telemetry": encode_telemetry_header(tel),
         }
@@ -655,7 +657,13 @@ class ServerConnectionManager:
                 self.discovered_nodes = found_list
                 return self._accept_discovered_url(cand, "LAN", m_host, m_port, is_rev=is_rev)
 
-        # 4. Subred local /24 en paralelo
+        # 4. Subred local /24 en paralelo (y prueba WAN en paralelo si hay dominio configurado)
+        wan_dom = (self.wan_domain or "").strip().rstrip("/")
+        wan_valid = bool(wan_dom and _is_valid_wan_domain(wan_dom))
+        wan_cand = (
+            wan_dom if wan_dom.startswith(("http://", "https://")) else f"https://{wan_dom}"
+        ) if wan_valid else ""
+
         subnet = self._get_local_subnet_base()
         if subnet:
             priority_octets = (2, 1, 10, 50, 100, 150, 200)
@@ -679,28 +687,45 @@ class ServerConnectionManager:
                 cand_u = f"http://{host_ip}:{port}"
                 ok_p, rev_p, ver_p = self._probe(cand_u, timeout=0.3)
                 if ok_p:
-                    return (cand_u, host_ip, port, ver_p, rev_p)
+                    return ("LAN", cand_u, host_ip, port, ver_p, rev_p)
                 return None
 
-            executor = concurrent.futures.ThreadPoolExecutor(max_workers=32)
+            def _probe_wan_worker():
+                if not wan_cand or stop_scan.is_set():
+                    return None
+                ok_w, rev_w, ver_w = self._probe(wan_cand, timeout=2.5)
+                if ok_w:
+                    return ("WAN", wan_cand, wan_dom, 443, ver_w, rev_w)
+                return None
+
+            wan_fallback_res = None
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=33)
             try:
                 futures = [executor.submit(_probe_worker, h) for h in rest_hosts]
+                if wan_valid:
+                    futures.append(executor.submit(_probe_wan_worker))
                 for fut in concurrent.futures.as_completed(futures):
                     res = fut.result()
-                    if res:
+                    if not res:
+                        continue
+                    mode_p, cand_u, h_ip, p_num, ver_p, rev_p = res
+                    if mode_p == "LAN":
                         stop_scan.set()
-                        cand_u, h_ip, p_num, ver_p, rev_p = res
                         found_list.append({"url": cand_u, "host": h_ip, "port": p_num, "version": ver_p, "revoked": rev_p})
                         self.discovered_nodes = found_list
                         return self._accept_discovered_url(cand_u, "LAN", h_ip, p_num, is_rev=rev_p)
+                    wan_fallback_res = res
+                if wan_fallback_res is not None:
+                    _mode_p, cand_u, h_ip, p_num, ver_p, rev_p = wan_fallback_res
+                    found_list.append({"url": cand_u, "host": h_ip, "port": p_num, "version": ver_p, "revoked": rev_p})
+                    self.discovered_nodes = found_list
+                    return self._accept_discovered_url(cand_u, "WAN", is_rev=rev_p)
             finally:
                 stop_scan.set()
                 executor.shutdown(wait=False, cancel_futures=True)
 
-        # 5. Failover WAN DDNS (HTTPS)
-        wan_dom = (self.wan_domain or "").strip().rstrip("/")
-        if wan_dom and _is_valid_wan_domain(wan_dom):
-            wan_cand = wan_dom if wan_dom.startswith(("http://", "https://")) else f"https://{wan_dom}"
+        # 5. Failover WAN DDNS (HTTPS) si no había subred o falló lo anterior
+        if wan_valid and wan_cand:
             ok, is_rev, ver = self._probe(wan_cand, timeout=3.5)
             if ok:
                 found_list.append({"url": wan_cand, "host": wan_dom, "port": 443, "version": ver, "revoked": is_rev})
@@ -840,6 +865,28 @@ class ServerConnectionManager:
             pass
         return False
 
+    @staticmethod
+    def _read_http_body(resp):
+        raw = resp.read()
+        try:
+            enc = str(resp.headers.get("Content-Encoding") or "").lower()
+        except Exception:
+            enc = ""
+        if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
+        return raw.decode("utf-8", errors="ignore")
+
+    @staticmethod
+    def _is_revocation_response(path, parsed_body=None):
+        clean_path = str(path or "").split("?", 1)[0].strip()
+        if isinstance(parsed_body, dict):
+            if parsed_body.get("is_trusted") is False or parsed_body.get("revoked") is True:
+                return True
+        return clean_path in ("/api/metrics", "/api/auth/status", "/api/version", "/api/auth/register-device")
+
     def api_get(self, path, timeout=5.0):
         base = (self.active_url or "").strip().rstrip("/")
         if not base or self.is_revoked:
@@ -848,23 +895,28 @@ class ServerConnectionManager:
         req = urllib.request.Request(url, headers=self._build_auth_headers())
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
+                body = self._read_http_body(resp)
                 return json.loads(body) if body else {}, resp.status
         except urllib.error.HTTPError as he:
-            if he.code == 403:
+            try:
+                err_txt = self._read_http_body(he)
+                err_parsed = json.loads(err_txt) if err_txt else {}
+            except Exception:
+                err_parsed = {"error": f"HTTP {he.code}"}
+            if he.code == 403 and self._is_revocation_response(path, err_parsed):
                 self.is_revoked = True
                 self.pending_unlock_url = base
                 self.active_url = ""
                 self.connection_mode = "REVOKED"
                 self._save_config()
-            return None, he.code
-        except Exception:
-            return None, 0
+            return err_parsed if isinstance(err_parsed, (dict, list)) else None, he.code
+        except Exception as exc:
+            return {"_error": str(exc)}, 0
 
     def api_post(self, path, payload=None, timeout=8.0):
         base = (self.active_url or "").strip().rstrip("/")
         if not base or self.is_revoked:
-            return None, 403 if self.is_revoked else 0
+            return {"error": "No conectado"}, 403 if self.is_revoked else 0
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         raw = json.dumps(payload if payload is not None else {}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -875,14 +927,15 @@ class ServerConnectionManager:
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
+                body = self._read_http_body(resp)
                 return (json.loads(body) if body else {"ok": True}), resp.status
         except urllib.error.HTTPError as he:
             try:
-                err_body = json.loads(he.read().decode("utf-8", errors="ignore") or "{}")
+                err_txt = self._read_http_body(he)
+                err_body = json.loads(err_txt or "{}")
             except Exception:
                 err_body = {"error": f"HTTP {he.code}"}
-            if he.code == 403:
+            if he.code == 403 and self._is_revocation_response(path, err_body):
                 self.is_revoked = True
                 self.pending_unlock_url = base
                 self.active_url = ""
@@ -895,7 +948,7 @@ class ServerConnectionManager:
     def api_delete(self, path, timeout=8.0):
         base = (self.active_url or "").strip().rstrip("/")
         if not base or self.is_revoked:
-            return None, 403 if self.is_revoked else 0
+            return {"error": "No conectado"}, 403 if self.is_revoked else 0
         url = f"{base}{path if path.startswith('/') else '/' + path}"
         req = urllib.request.Request(
             url,
@@ -904,18 +957,122 @@ class ServerConnectionManager:
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
+                body = self._read_http_body(resp)
                 return (json.loads(body) if body else {"ok": True}), resp.status
         except urllib.error.HTTPError as he:
-            if he.code == 403:
+            try:
+                err_txt = self._read_http_body(he)
+                err_body = json.loads(err_txt or "{}")
+            except Exception:
+                err_body = {"error": f"HTTP {he.code}"}
+            if he.code == 403 and self._is_revocation_response(path, err_body):
                 self.is_revoked = True
                 self.pending_unlock_url = base
                 self.active_url = ""
                 self.connection_mode = "REVOKED"
                 self._save_config()
-            return {"error": f"HTTP {he.code}"}, he.code
+            return err_body, he.code
         except Exception as exc:
             return {"error": str(exc)}, 0
+
+    def api_get_metrics_history(self, window_sec=3600, before_ts=None, after_ts=None, limit=180):
+        qs = {"window_sec": str(window_sec), "limit": str(int(limit))}
+        if before_ts is not None:
+            qs["before_ts"] = str(before_ts)
+        if after_ts is not None:
+            qs["after_ts"] = str(after_ts)
+        return self.api_get("/api/metrics/history?" + urllib.parse.urlencode(qs), timeout=6.0)
+
+    def api_get_entity_history(self, kind, entity_id, window_sec=3600, before_ts=None, after_ts=None, limit=180):
+        qs = {
+            "kind": str(kind),
+            "id": str(entity_id),
+            "window_sec": str(window_sec),
+            "limit": str(int(limit)),
+        }
+        if before_ts is not None:
+            qs["before_ts"] = str(before_ts)
+        if after_ts is not None:
+            qs["after_ts"] = str(after_ts)
+        return self.api_get("/api/metrics/entity-history?" + urllib.parse.urlencode(qs), timeout=6.0)
+
+    def api_get_ping_history(self, window_sec=3600, before_ts=None, after_ts=None, limit=120):
+        qs = {"window_sec": str(window_sec), "limit": str(int(limit))}
+        if before_ts is not None:
+            qs["before_ts"] = str(before_ts)
+        if after_ts is not None:
+            qs["after_ts"] = str(after_ts)
+        return self.api_get("/api/net/ping-history?" + urllib.parse.urlencode(qs), timeout=6.0)
+
+    def api_get_process_history(self, hours=24, metric="cpu"):
+        qs = urllib.parse.urlencode({"hours": str(int(hours)), "metric": str(metric)})
+        return self.api_get(f"/api/metrics/process-history?{qs}", timeout=6.0)
+
+    def run_local_speedtest(self, on_progress=None):
+        """Mide latencia, descarga y subida reales cliente↔servidor usando /api/net/speedtest/payload."""
+        base = (self.active_url or "").strip().rstrip("/")
+        if not base or self.is_revoked:
+            return {"ok": False, "error": i18n_t("native_ubuntu.no_sync_server", fallback="Sin conexión al servidor")}
+        try:
+            # 1. Ping (3 muestras)
+            if callable(on_progress):
+                on_progress("ping", 0.12, 0.0)
+            latencies = []
+            for _ in range(3):
+                t0 = time.perf_counter()
+                req = urllib.request.Request(f"{base}/api/version", headers=self._build_auth_headers())
+                with urllib.request.urlopen(req, timeout=4.0) as r:
+                    r.read(256)
+                latencies.append((time.perf_counter() - t0) * 1000.0)
+            ping_ms = round(sum(latencies) / max(1, len(latencies)), 2)
+
+            # 2. Descarga (8 MB)
+            if callable(on_progress):
+                on_progress("download", 0.35, 0.0)
+            dl_mb = 8
+            t_dl0 = time.perf_counter()
+            req_dl = urllib.request.Request(
+                f"{base}/api/net/speedtest/payload?mb={dl_mb}",
+                headers=self._build_auth_headers(),
+            )
+            dl_bytes = 0
+            with urllib.request.urlopen(req_dl, timeout=20.0) as resp:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    dl_bytes += len(chunk)
+            dt_dl = max(0.001, time.perf_counter() - t_dl0)
+            dl_mbps = round((dl_bytes * 8.0) / (dt_dl * 1_000_000.0), 2)
+            if callable(on_progress):
+                on_progress("upload", 0.7, dl_mbps)
+
+            # 3. Subida (4 MB)
+            ul_bytes = 4 * 1024 * 1024
+            payload = os.urandom(65536) * (ul_bytes // 65536)
+            t_ul0 = time.perf_counter()
+            req_ul = urllib.request.Request(
+                f"{base}/api/net/speedtest/payload",
+                data=payload,
+                headers=self._build_auth_headers({"Content-Type": "application/octet-stream"}),
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ul, timeout=20.0) as resp:
+                resp.read(128)
+            dt_ul = max(0.001, time.perf_counter() - t_ul0)
+            ul_mbps = round((len(payload) * 8.0) / (dt_ul * 1_000_000.0), 2)
+            if callable(on_progress):
+                on_progress("done", 1.0, dl_mbps)
+            return {
+                "ok": True,
+                "scope": "local",
+                "ping_ms": ping_ms,
+                "download_mbps": dl_mbps,
+                "upload_mbps": ul_mbps,
+                "server_name": base,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def fetch_metrics(self):
         data, code = self.api_get("/api/metrics", timeout=4.0)
@@ -1031,20 +1188,48 @@ class ServerConnectionManager:
                 deb_bytes = resp.read()
             if len(deb_bytes) < 8192 or not deb_bytes.startswith(b"!<arch>\n"):
                 return False, i18n_t("native_ubuntu.deb_corrupt", fallback="El archivo .deb descargado no es válido.")
+
+            # Verificación SHA-256 si está publicada en GitHub Releases
+            sha_url = str(meta.get("sha256_url") or "").strip()
+            asset_name = str(meta.get("deb_asset_name") or "").strip()
+            if sha_url and is_allowed_github_url(sha_url):
+                try:
+                    s_req = urllib.request.Request(sha_url, headers={"User-Agent": f"RecursosCockpit-Updater/{get_app_version()}"})
+                    with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
+                        sha_txt = s_resp.read().decode("utf-8", errors="ignore")
+                    expected_hash = ""
+                    for line in sha_txt.splitlines():
+                        parts = line.strip().split()
+                        if len(parts) >= 2 and (not asset_name or asset_name in parts[1]):
+                            expected_hash = parts[0].strip().lower()
+                            break
+                    if expected_hash and len(expected_hash) == 64:
+                        actual_hash = hashlib.sha256(deb_bytes).hexdigest().lower()
+                        if actual_hash != expected_hash:
+                            return False, i18n_t("native_ubuntu.deb_corrupt", fallback="Error de integridad SHA-256 en el paquete .deb.")
+                except Exception:
+                    pass
+
             with open(tmp_deb, "wb") as f:
                 f.write(deb_bytes)
 
             root_info = detect_ubuntu_root_status()
-            dpkg_cmd = ["dpkg", "-i", "--force-overwrite", tmp_deb]
+            apt_cmd = ["apt-get", "install", "-y", "--allow-downgrades", tmp_deb]
             if root_info.get("root_method") == "uid0":
-                cmd = dpkg_cmd
+                cmd = apt_cmd
             elif root_info.get("root_method") == "sudo":
-                cmd = ["sudo", "-n"] + dpkg_cmd
+                cmd = ["sudo", "-n"] + apt_cmd
             else:
                 has_pkexec = subprocess.run(["which", "pkexec"], capture_output=True).returncode == 0
-                cmd = (["pkexec"] if has_pkexec else ["sudo"]) + dpkg_cmd
+                cmd = (["pkexec"] if has_pkexec else ["sudo"]) + apt_cmd
 
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if res.returncode != 0:
+                dpkg_cmd = ["dpkg", "-i", "--force-overwrite", tmp_deb]
+                prefix = [] if root_info.get("root_method") == "uid0" else (["sudo", "-n"] if root_info.get("root_method") == "sudo" else (["pkexec"] if subprocess.run(["which", "pkexec"], capture_output=True).returncode == 0 else ["sudo"]))
+                res = subprocess.run(prefix + dpkg_cmd, capture_output=True, text=True, timeout=120)
+                if res.returncode == 0:
+                    subprocess.run(prefix + ["apt-get", "install", "-f", "-y"], capture_output=True, text=True, timeout=120)
             if os.path.exists(tmp_deb):
                 os.remove(tmp_deb)
             if res.returncode == 0:

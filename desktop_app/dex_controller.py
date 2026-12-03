@@ -11,6 +11,19 @@ import subprocess
 import threading
 import time
 
+try:
+    from native_core import i18n_t
+except Exception:
+    try:
+        from desktop_app.native_core import i18n_t
+    except Exception:
+        def i18n_t(_key, params=None, fallback=""):
+            text = str(fallback or _key)
+            if isinstance(params, dict):
+                for k, v in params.items():
+                    text = text.replace(f"{{{k}}}", str(v))
+            return text
+
 
 class DexController:
     def __init__(self, on_status_change=None):
@@ -38,7 +51,11 @@ class DexController:
         if not scrcpy_path:
             missing.append("scrcpy")
         self._emit_status(
-            f"Instalando dependencias detectadas automáticamente ({', '.join(missing)})...",
+            i18n_t(
+                "dex.deps_installing",
+                {"deps": ", ".join(missing)},
+                fallback=f"Instalando dependencias detectadas automáticamente ({', '.join(missing)})...",
+            ),
             "info",
         )
         try:
@@ -86,8 +103,8 @@ class DexController:
         return {
             "adb_installed": bool(adb_path),
             "scrcpy_installed": bool(scrcpy_path),
-            "adb_path": adb_path or "No instalado (sudo apt install adb)",
-            "scrcpy_path": scrcpy_path or "No instalado (sudo apt install scrcpy)",
+            "adb_path": adb_path or i18n_t("dex.pkg_missing", {"pkg": "adb"}, fallback="No instalado (sudo apt install adb)"),
+            "scrcpy_path": scrcpy_path or i18n_t("dex.pkg_missing", {"pkg": "scrcpy"}, fallback="No instalado (sudo apt install scrcpy)"),
             "scrcpy_version": scrcpy_ver,
             "supports_new_display": supports_new_display,
             "ready": bool(adb_path and scrcpy_path),
@@ -150,9 +167,9 @@ class DexController:
                     dex_capable = is_samsung or sdk_int >= 29 or "dex" in dex_feature.lower()
 
                 mode_label = (
-                    "Samsung DeX / Modo Escritorio"
+                    i18n_t("dex.mode_samsung", fallback="Samsung DeX / Modo Escritorio")
                     if "samsung" in f"{manufacturer} {model}".lower()
-                    else "Modo Escritorio de Android"
+                    else i18n_t("dex.mode_android", fallback="Modo Escritorio de Android")
                 )
 
                 devices.append(
@@ -218,7 +235,10 @@ class DexController:
         deps = self.check_dependencies(auto_install=True)
         if not deps["ready"]:
             self._emit_status(
-                "Faltan dependencias en el sistema: instala 'adb' y 'scrcpy' para proyectar por USB.",
+                i18n_t(
+                    "dex.deps_missing",
+                    fallback="Faltan dependencias en el sistema: instala 'adb' y 'scrcpy' para proyectar por USB.",
+                ),
                 "error",
             )
             return False
@@ -228,12 +248,18 @@ class DexController:
         if not authorized:
             if any(d["state"] == "unauthorized" for d in devices):
                 self._emit_status(
-                    "Dispositivo USB detectado pero pendiente de autorización. Acepta la huella RSA en la pantalla del móvil.",
+                    i18n_t(
+                        "dex.usb_unauthorized",
+                        fallback="Dispositivo USB detectado pero pendiente de autorización. Acepta la huella RSA en la pantalla del móvil.",
+                    ),
                     "warning",
                 )
             else:
                 self._emit_status(
-                    "Esperando conexión de un dispositivo móvil por cable USB...",
+                    i18n_t(
+                        "dex.usb_waiting",
+                        fallback="Esperando conexión de un dispositivo móvil por cable USB...",
+                    ),
                     "warning",
                 )
             return False
@@ -250,12 +276,19 @@ class DexController:
 
         with self._lock:
             if self.scrcpy_proc is not None and self.scrcpy_proc.poll() is None:
-                self._emit_status(f"Proyección USB ya activa con {target_dev['model']}", "info")
+                self._emit_status(
+                    i18n_t("dex.already_active", {"model": target_dev["model"]}, fallback=f"Proyección USB ya activa con {target_dev['model']}"),
+                    "info",
+                )
                 return True
 
         def _worker():
             self._emit_status(
-                f"Configurando {mode_label} por USB en {target_dev['model']} ({target_id})...",
+                i18n_t(
+                    "dex.configuring",
+                    {"mode": mode_label, "model": target_dev["model"], "id": target_id},
+                    fallback=f"Configurando {mode_label} por USB en {target_dev['model']} ({target_id})...",
+                ),
                 "info",
             )
 
@@ -336,21 +369,31 @@ class DexController:
                     time.sleep(0.9)
                     if proc.poll() is None:
                         self._emit_status(
-                            f"Proyectando vídeo por USB: {target_dev['model']} ({mode_label})",
+                            i18n_t(
+                                "dex.projecting",
+                                {"model": target_dev["model"], "mode": mode_label},
+                                fallback=f"Proyectando vídeo por USB: {target_dev['model']} ({mode_label})",
+                            ),
                             "success",
                         )
                         proc.wait()
                         break
                     if attempt_idx == len(cmd_candidates) - 1 and err_tail:
-                        self._emit_status(f"scrcpy finalizó: {err_tail[-1]}", "error")
+                        self._emit_status(
+                            i18n_t("dex.scrcpy_ended", {"err": err_tail[-1]}, fallback=f"scrcpy finalizó: {err_tail[-1]}"),
+                            "error",
+                        )
                 except Exception as exc:
                     if attempt_idx == len(cmd_candidates) - 1:
-                        self._emit_status(f"Error al iniciar proyección USB: {exc}", "error")
+                        self._emit_status(
+                            i18n_t("dex.start_error", {"err": exc}, fallback=f"Error al iniciar proyección USB: {exc}"),
+                            "error",
+                        )
 
             with self._lock:
                 self.scrcpy_proc = None
                 self.active_device = None
-            self._emit_status("Esperando conexión de dispositivo por USB...", "info")
+            self._emit_status(i18n_t("dex.waiting_device", fallback="Esperando conexión de dispositivo por USB..."), "info")
 
         threading.Thread(target=_worker, daemon=True).start()
         return True
@@ -388,7 +431,7 @@ class DexController:
                     proc.kill()
                 except Exception:
                     pass
-            self._emit_status("Proyección USB finalizada. Esperando dispositivo...", "info")
+            self._emit_status(i18n_t("dex.finished", fallback="Proyección USB finalizada. Esperando dispositivo..."), "info")
             return True
         return False
 
