@@ -10,14 +10,31 @@ import os
 import sys
 import threading
 
+# Evitar que GStreamer seleccione decodificadores CUDA nvcodec sin soporte en esta sesión
+_NVDEC_DEMOTE_RANKS = (
+    "nvh264dec:NONE,nvh265dec:NONE,nvmpegvideodec:NONE,nvmpeg2videodec:NONE,"
+    "nvmpeg4videodec:NONE,nvvp8dec:NONE,nvvp9dec:NONE,nvav1dec:NONE,nvjpegdec:NONE,"
+    "nvh264sldec:NONE,nvh265sldec:NONE,nvav1sldec:NONE,nvvp8sldec:NONE,nvvp9sldec:NONE"
+)
+_existing_gst_ranks = os.environ.get("GST_PLUGIN_FEATURE_RANK", "").strip()
+if _existing_gst_ranks:
+    _cur_keys = {part.split(":", 1)[0].strip() for part in _existing_gst_ranks.split(",") if ":" in part}
+    _missing = [p for p in _NVDEC_DEMOTE_RANKS.split(",") if p.split(":", 1)[0] not in _cur_keys]
+    if _missing:
+        os.environ["GST_PLUGIN_FEATURE_RANK"] = f"{_existing_gst_ranks},{','.join(_missing)}"
+else:
+    os.environ["GST_PLUGIN_FEATURE_RANK"] = _NVDEC_DEMOTE_RANKS
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-for _cand_dir in (
+for _cand_dir in reversed((
     SCRIPT_DIR,
     os.path.abspath(os.path.join(SCRIPT_DIR, "..")),
     "/usr/lib/recursos-cockpit",
     "/usr/share/recursos-cockpit",
-):
-    if os.path.isdir(_cand_dir) and _cand_dir not in sys.path:
+)):
+    if os.path.isdir(_cand_dir):
+        if _cand_dir in sys.path:
+            sys.path.remove(_cand_dir)
         sys.path.insert(0, _cand_dir)
 
 import gi

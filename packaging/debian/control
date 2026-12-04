@@ -6,6 +6,7 @@ Architecture: amd64
 Maintainer: cminewarIA <cminewarIA@users.noreply.github.com>
 Homepage: https://github.com/cminewarIA/recursos-ui
 Depends: python3, python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-4.0, gir1.2-adw-1, gir1.2-vte-3.91, python3-psutil, scrcpy, adb
+Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
 Replaces: recursos-cockpit (<< 0.0.0)
 Provides: recursos-cockpit
 Description: Recursos Cockpit (v0.0.0) - App 100% Nativa GTK 4 + Libadwaita y DeX

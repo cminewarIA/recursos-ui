@@ -17,7 +17,27 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+_GST_DECODERS_FIXED = False
+
+def _ensure_gstreamer_safe_decoders():
+    """Desprioriza decodificadores CUDA nvcodec sin soporte en GStreamer para que Gtk.MediaFile use CPU/VA-API."""
+    global _GST_DECODERS_FIXED
+    if _GST_DECODERS_FIXED:
+        return
+    try:
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+        Gst.init(None)
+        reg = Gst.Registry.get()
+        if reg is not None:
+            for feat in reg.get_feature_list_by_plugin("nvcodec"):
+                if feat.get_name().endswith("dec"):
+                    feat.set_rank(Gst.Rank.NONE)
+        _GST_DECODERS_FIXED = True
+    except Exception:
+        pass
 
 HAS_VTE = False
 Vte = None
@@ -1139,31 +1159,96 @@ class VideoFaceGroupDialog(Adw.Dialog):
             if not tmp_path or not os.path.isfile(tmp_path):
                 self.on_toast(f"No se pudo reproducir el vídeo (HTTP {code})")
                 return
+            _ensure_gstreamer_safe_decoders()
             self._vf_video_tmps.add(tmp_path)
-            dlg = Adw.Dialog(title=str(filename or asset_id), content_width=760, content_height=480)
+            keep_tmp_for_external = {"value": False}
+            dlg = Adw.Dialog(title=str(filename or asset_id), content_width=760, content_height=520)
             tb = Adw.ToolbarView()
-            tb.add_top_bar(Adw.HeaderBar())
-            vid = Gtk.Video.new_for_filename(tmp_path)
-            vid.set_autoplay(True)
-            vid.set_vexpand(True)
-            vid.set_hexpand(True)
-            tb.set_content(vid)
+            hb = Adw.HeaderBar()
+            btn_ext = Gtk.Button(label="Abrir externo")
+            btn_ext.set_tooltip_text("Abrir vídeo en el reproductor externo del sistema")
+
+            def _open_ext(_b):
+                keep_tmp_for_external["value"] = True
+                try:
+                    Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(tmp_path).get_uri(), None)
+                except Exception as exc:
+                    self.on_toast(f"No se pudo abrir reproductor externo: {exc}")
+
+            btn_ext.connect("clicked", _open_ext)
+            hb.pack_end(btn_ext)
+            tb.add_top_bar(hb)
+
+            mf = Gtk.MediaFile.new_for_filename(tmp_path)
+            mf.set_loop(True)
+
+            def _on_err(stream_obj, _pspec):
+                err = stream_obj.get_error()
+                if err is not None:
+                    self.on_toast(f"Error reproduciendo vídeo: {err.message}")
+
+            mf.connect("notify::error", _on_err)
+
+            pic = Gtk.Picture.new_for_paintable(mf)
+            pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+            pic.set_can_shrink(True)
+            pic.set_hexpand(True)
+            pic.set_vexpand(True)
+
+            click_toggle = Gtk.GestureClick()
+
+            def _toggle_play(_gesture, _n_press, _x, _y):
+                try:
+                    if mf.get_playing():
+                        mf.pause()
+                    else:
+                        mf.play()
+                except Exception:
+                    pass
+
+            click_toggle.connect("released", _toggle_play)
+            pic.add_controller(click_toggle)
+
+            controls = Gtk.MediaControls.new(mf)
+            controls.set_hexpand(True)
+
+            player_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            player_box.append(pic)
+            player_box.append(controls)
+
+            dlg._media_file = mf
+            try:
+                mf.play()
+            except Exception:
+                pass
+
+            tb.set_content(player_box)
             dlg.set_child(tb)
 
             def _cleanup(_d):
+                for _fn in (mf.pause, mf.clear):
+                    try:
+                        _fn()
+                    except Exception:
+                        pass
                 try:
-                    vid.set_file(None)
+                    pic.set_paintable(None)
                 except Exception:
                     pass
+                try:
+                    controls.set_media_stream(None)
+                except Exception:
+                    pass
+                dlg._media_file = None
                 self._vf_video_tmps.discard(tmp_path)
-                if os.path.exists(tmp_path):
+                if not keep_tmp_for_external["value"] and os.path.exists(tmp_path):
                     try:
                         os.unlink(tmp_path)
                     except OSError:
                         pass
 
             dlg.connect("closed", _cleanup)
-            dlg.present(self)
+            dlg.present(self.get_root() or self.parent_widget or self)
 
         _run_bg(_req, _done)
 

@@ -8,8 +8,10 @@ import {
   Clock,
   Cpu,
   Database,
+  ExternalLink,
   Eye,
   Film,
+  Loader2,
   MapPin,
   Play,
   RefreshCw,
@@ -121,6 +123,10 @@ const AuthThumb: React.FC<{
 const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
   const directUrl = `/api/videoface/asset-video?asset_id=${encodeURIComponent(assetId)}`;
   const [src, setSrc] = useState<string>(directUrl);
+  const [loadingFallback, setLoadingFallback] = useState<boolean>(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const triedBlobRef = useRef(false);
   const blobUrlRef = useRef<string>('');
   const mountedRef = useRef(true);
@@ -134,6 +140,8 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
 
   useEffect(() => {
     triedBlobRef.current = false;
+    setPlaybackError(null);
+    setLoadingFallback(false);
     if (blobUrlRef.current) {
       URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = '';
@@ -145,11 +153,30 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
         blobUrlRef.current = '';
       }
     };
-  }, [assetId]);
+  }, [assetId, retryNonce]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || playbackError) return;
+    try {
+      el.load();
+      void el.play().catch(() => {
+        // El usuario puede pulsar Play si el navegador bloquea la reproducción automática
+      });
+    } catch {
+      // Ignorar errores de ciclo de montaje
+    }
+  }, [src, playbackError]);
 
   const handleVideoError = () => {
-    if (triedBlobRef.current) return;
+    if (triedBlobRef.current) {
+      setLoadingFallback(false);
+      setPlaybackError('No se pudo reproducir el vídeo en este navegador.');
+      return;
+    }
     triedBlobRef.current = true;
+    setLoadingFallback(true);
+    setPlaybackError(null);
     const requestedId = assetId;
     void (async () => {
       try {
@@ -157,7 +184,12 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
           `/api/videoface/asset-video?asset_id=${encodeURIComponent(requestedId)}`,
           { headers: buildApiHeaders(), credentials: 'same-origin' }
         );
-        if (!res.ok || !mountedRef.current) return;
+        if (!mountedRef.current) return;
+        if (!res.ok) {
+          setLoadingFallback(false);
+          setPlaybackError(`No se pudo cargar el vídeo (HTTP ${res.status}).`);
+          return;
+        }
         const blob = await res.blob();
         if (!mountedRef.current) return;
         const objUrl = URL.createObjectURL(blob);
@@ -165,23 +197,64 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
           URL.revokeObjectURL(blobUrlRef.current);
         }
         blobUrlRef.current = objUrl;
+        setLoadingFallback(false);
         setSrc(objUrl);
       } catch {
-        // fallback exhausto
+        if (!mountedRef.current) return;
+        setLoadingFallback(false);
+        setPlaybackError('Error de red al descargar el vídeo.');
       }
     })();
   };
 
   return (
-    <video
-      controls
-      autoPlay
-      playsInline
-      preload="metadata"
-      onError={handleVideoError}
-      className="aspect-video w-full bg-black object-contain"
-      src={src}
-    />
+    <div className="relative aspect-video w-full bg-black">
+      <video
+        ref={videoRef}
+        key={src}
+        controls
+        autoPlay
+        playsInline
+        preload="metadata"
+        onLoadedData={() => {
+          setPlaybackError(null);
+          setLoadingFallback(false);
+        }}
+        onError={handleVideoError}
+        className="h-full w-full bg-black object-contain"
+        src={src}
+      />
+      {loadingFallback && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/75 px-3 text-center text-xs text-slate-200">
+          <Loader2 className="h-5 w-5 animate-spin text-white" />
+          <span>Cargando vídeo...</span>
+        </div>
+      )}
+      {playbackError && !loadingFallback && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-slate-950/90 px-4 text-center">
+          <p className="text-xs font-medium text-rose-300">{playbackError}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>Reintentar</span>
+            </button>
+            <a
+              href={directUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
+            >
+              <ExternalLink className="h-3 w-3" />
+              <span>Abrir vídeo</span>
+            </a>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 

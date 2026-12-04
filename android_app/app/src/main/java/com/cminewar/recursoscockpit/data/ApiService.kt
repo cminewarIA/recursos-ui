@@ -713,6 +713,80 @@ class ApiService(
         }
     }
 
+    suspend fun downloadAssetVideoToCache(
+        baseUrl: String,
+        assetId: String,
+        timeoutMs: Long = 45000L
+    ): Pair<File?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty() || assetId.isBlank()) return@withContext Pair(null, 0)
+        val safeId = assetId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cacheDir = File(context.cacheDir, "videoface_cache").apply { mkdirs() }
+        val outFile = File(cacheDir, "$safeId.mp4")
+        if (outFile.isFile && outFile.length() > 1024L) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return@withContext Pair(outFile, 200)
+        }
+        val tmpFile = File(cacheDir, "$safeId.mp4.part")
+        val url = "$cleanBase/api/videoface/asset-video?asset_id=${android.net.Uri.encode(assetId)}"
+        try {
+            val reqBuilder = Request.Builder().url(url)
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val dlClient = client.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+            dlClient.newCall(reqBuilder.build()).execute().use { response ->
+                val code = response.code
+                if (!response.isSuccessful) {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                val body = response.body ?: run {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                var bytesWritten = 0L
+                val buf = ByteArray(16384)
+                FileOutputStream(tmpFile).use { fos ->
+                    body.byteStream().use { ins ->
+                        while (true) {
+                            val read = ins.read(buf)
+                            if (read <= 0) break
+                            fos.write(buf, 0, read)
+                            bytesWritten += read
+                        }
+                    }
+                }
+                if (bytesWritten <= 1024L) {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                outFile.setLastModified(System.currentTimeMillis())
+                val cached = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
+                if (cached.size > 12) {
+                    cached.drop(12).forEach { old ->
+                        try {
+                            old.delete()
+                        } catch (_: Exception) {}
+                    }
+                }
+                Pair(outFile, code)
+            }
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "Descarga vídeo $assetId falló: ${e.message}")
+            tmpFile.delete()
+            Pair(null, 0)
+        }
+    }
+
     suspend fun apiGetJsonArray(
         baseUrl: String,
         path: String,

@@ -1,10 +1,15 @@
 package com.cminewar.recursoscockpit.ui
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.util.LruCache
-import android.widget.MediaController
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -54,9 +59,11 @@ import androidx.compose.ui.window.DialogProperties
 import com.cminewar.recursoscockpit.data.ApiService
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.text.Normalizer
 
 internal object VideoFaceBitmapCache {
@@ -793,38 +800,13 @@ internal fun VideoFaceGroupInspectorDialog(
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (isPlaying && aid.isNotBlank()) {
-                                        val cleanBase = activeUrl.trim().trimEnd('/')
-                                        val videoUrl = "$cleanBase/api/videoface/asset-video?asset_id=${Uri.encode(aid)}"
-                                        val authHeaders = remember(activeUrl) { apiService.buildAuthHeadersMap() }
-                                        AndroidView(
-                                            factory = { vCtx ->
-                                                VideoView(vCtx).apply {
-                                                    val mc = MediaController(vCtx)
-                                                    mc.setAnchorView(this)
-                                                    setMediaController(mc)
-                                                    setVideoURI(Uri.parse(videoUrl), authHeaders)
-                                                    setOnPreparedListener { mp ->
-                                                        mp.isLooping = true
-                                                        start()
-                                                    }
-                                                }
-                                            },
-                                            onRelease = { vv ->
-                                                try {
-                                                    vv.stopPlayback()
-                                                } catch (_: Exception) {}
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(210.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                        NativeVideoFacePlayer(
+                                            apiService = apiService,
+                                            activeUrl = activeUrl,
+                                            assetId = aid,
+                                            onToast = onToast,
+                                            onHide = { playingVideos = playingVideos + (aid to false) }
                                         )
-                                        OutlinedButton(
-                                            onClick = { playingVideos = playingVideos + (aid to false) },
-                                            modifier = Modifier.align(Alignment.End)
-                                        ) {
-                                            Text(I18nDictionary.t(ctx, "apps.videoface.video_hide_player", "Ocultar reproductor"), fontSize = 12.sp)
-                                        }
                                     } else {
                                         Box(
                                             modifier = Modifier
@@ -1453,6 +1435,330 @@ internal fun NativeVideoFaceSection(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeVideoFacePlayer(
+    apiService: ApiService,
+    activeUrl: String,
+    assetId: String,
+    onToast: (String) -> Unit,
+    onHide: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var retryNonce by remember { mutableStateOf(0) }
+    var loading by remember(assetId, activeUrl, retryNonce) { mutableStateOf(true) }
+    var errorMsg by remember(assetId, activeUrl, retryNonce) { mutableStateOf<String?>(null) }
+    var localFile by remember(assetId, activeUrl, retryNonce) { mutableStateOf<File?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableStateOf(0) }
+    var positionMs by remember { mutableStateOf(0) }
+    var videoWidth by remember { mutableStateOf(0) }
+    var videoHeight by remember { mutableStateOf(0) }
+    val mediaPlayerRef = remember { arrayOfNulls<MediaPlayer>(1) }
+
+    fun releasePlayer() {
+        val mp = mediaPlayerRef[0]
+        mediaPlayerRef[0] = null
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {}
+            try {
+                mp.reset()
+            } catch (_: Exception) {}
+            try {
+                mp.release()
+            } catch (_: Exception) {}
+        }
+        isPlaying = false
+    }
+
+    fun applyContainTransform(tv: TextureView, vw: Int, vh: Int) {
+        val viewW = tv.width
+        val viewH = tv.height
+        if (viewW <= 0 || viewH <= 0 || vw <= 0 || vh <= 0) return
+        val scale = minOf(viewW.toFloat() / vw.toFloat(), viewH.toFloat() / vh.toFloat())
+        val sx = (vw * scale) / viewW.toFloat()
+        val sy = (vh * scale) / viewH.toFloat()
+        val matrix = Matrix()
+        matrix.setScale(sx, sy, viewW / 2f, viewH / 2f)
+        tv.setTransform(matrix)
+    }
+
+    fun formatMs(ms: Int): String {
+        val totalSec = (ms.coerceAtLeast(0)) / 1000
+        val min = totalSec / 60
+        val sec = totalSec % 60
+        return String.format("%d:%02d", min, sec)
+    }
+
+    LaunchedEffect(assetId, activeUrl, retryNonce) {
+        releasePlayer()
+        loading = true
+        errorMsg = null
+        localFile = null
+        positionMs = 0
+        durationMs = 0
+        val (f, code) = apiService.downloadAssetVideoToCache(activeUrl, assetId)
+        if (f != null && f.isFile) {
+            localFile = f
+        } else {
+            errorMsg = if (code > 0) {
+                "No se pudo descargar el vídeo (HTTP $code)"
+            } else {
+                "No se pudo descargar el vídeo"
+            }
+        }
+        loading = false
+    }
+
+    LaunchedEffect(isPlaying, localFile) {
+        while (isPlaying && localFile != null) {
+            try {
+                val mp = mediaPlayerRef[0]
+                if (mp != null && mp.isPlaying) {
+                    positionMs = mp.currentPosition
+                }
+            } catch (_: Exception) {}
+            delay(250L)
+        }
+    }
+
+    DisposableEffect(localFile) {
+        onDispose {
+            releasePlayer()
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(260.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black)
+                .clickable(enabled = localFile != null && errorMsg == null) {
+                    val mp = mediaPlayerRef[0] ?: return@clickable
+                    try {
+                        if (mp.isPlaying) {
+                            mp.pause()
+                            isPlaying = false
+                        } else {
+                            mp.start()
+                            isPlaying = true
+                        }
+                    } catch (_: Exception) {}
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            val file = localFile
+            if (loading) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = I18nDictionary.t(ctx, "apps.videoface.modal_loading", "Cargando vídeo..."),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp
+                    )
+                }
+            } else if (errorMsg != null) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = errorMsg ?: "Error de reproducción",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.sp
+                    )
+                    OutlinedButton(onClick = { retryNonce++ }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(I18nDictionary.t(ctx, "common.retry", "Reintentar"), fontSize = 12.sp)
+                    }
+                }
+            } else if (file != null) {
+                key(file.absolutePath) {
+                    AndroidView(
+                        factory = { vCtx ->
+                            TextureView(vCtx).apply {
+                                isOpaque = false
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                        releasePlayer()
+                                        val surface = Surface(st)
+                                        val mp = MediaPlayer()
+                                        mediaPlayerRef[0] = mp
+                                        try {
+                                            mp.setDataSource(file.absolutePath)
+                                            mp.setSurface(surface)
+                                            mp.isLooping = true
+                                            mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                                                videoWidth = vw
+                                                videoHeight = vh
+                                                applyContainTransform(this@apply, vw, vh)
+                                            }
+                                            mp.setOnPreparedListener { readyMp ->
+                                                durationMs = readyMp.duration.coerceAtLeast(0)
+                                                val vol = if (isMuted) 0f else 1f
+                                                readyMp.setVolume(vol, vol)
+                                                readyMp.start()
+                                                isPlaying = true
+                                            }
+                                            mp.setOnErrorListener { _, what, extra ->
+                                                errorMsg = "Error reproduciendo vídeo ($what/$extra)"
+                                                isPlaying = false
+                                                true
+                                            }
+                                            mp.prepareAsync()
+                                        } catch (e: Exception) {
+                                            errorMsg = "Error inicializando vídeo: ${e.message ?: "desconocido"}"
+                                            isPlaying = false
+                                            try {
+                                                surface.release()
+                                            } catch (_: Exception) {}
+                                            releasePlayer()
+                                        }
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                        if (videoWidth > 0 && videoHeight > 0) {
+                                            applyContainTransform(this@apply, videoWidth, videoHeight)
+                                        }
+                                    }
+
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        releasePlayer()
+                                        return true
+                                    }
+
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+
+        if (localFile != null && errorMsg == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        val mp = mediaPlayerRef[0] ?: return@IconButton
+                        try {
+                            if (mp.isPlaying) {
+                                mp.pause()
+                                isPlaying = false
+                            } else {
+                                mp.start()
+                                isPlaying = true
+                            }
+                        } catch (_: Exception) {}
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pausar" else "Reproducir"
+                    )
+                }
+
+                if (durationMs > 0) {
+                    Slider(
+                        value = positionMs.coerceIn(0, durationMs).toFloat(),
+                        onValueChange = { target ->
+                            val pos = target.toInt().coerceIn(0, durationMs)
+                            positionMs = pos
+                            try {
+                                mediaPlayerRef[0]?.seekTo(pos)
+                            } catch (_: Exception) {}
+                        },
+                        valueRange = 0f..durationMs.toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${formatMs(positionMs)} / ${formatMs(durationMs)}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+
+                IconButton(
+                    onClick = {
+                        val nextMuted = !isMuted
+                        isMuted = nextMuted
+                        val vol = if (nextMuted) 0f else 1f
+                        try {
+                            mediaPlayerRef[0]?.setVolume(vol, vol)
+                        } catch (_: Exception) {}
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Activar sonido" else "Silenciar"
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val file = localFile
+            if (file != null && file.isFile) {
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                ctx,
+                                "${ctx.packageName}.fileprovider",
+                                file
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "video/mp4")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(intent)
+                        } catch (e: Exception) {
+                            onToast("No se pudo abrir reproductor externo: ${e.message ?: "sin aplicación"}")
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Abrir externo", fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            OutlinedButton(
+                onClick = onHide,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(I18nDictionary.t(ctx, "apps.videoface.video_hide_player", "Ocultar reproductor"), fontSize = 12.sp)
             }
         }
     }
