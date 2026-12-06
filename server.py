@@ -3270,6 +3270,24 @@ def init_geoip_history_db():
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_service_console_logs_ts ON service_console_logs(ts DESC);")
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS native_client_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    time_str TEXT NOT NULL,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    device_name TEXT NOT NULL DEFAULT '',
+                    platform TEXT NOT NULL DEFAULT 'ubuntu',
+                    app_version TEXT NOT NULL DEFAULT '',
+                    client_ip TEXT NOT NULL DEFAULT '',
+                    level TEXT NOT NULL DEFAULT 'INFO',
+                    tag TEXT NOT NULL DEFAULT 'app',
+                    message TEXT NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_native_client_logs_ts ON native_client_logs(ts DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_native_client_logs_platform_ts ON native_client_logs(platform, ts DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_native_client_logs_device_ts ON native_client_logs(device_id, ts DESC);")
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS ui_appearance_prefs (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     theme_id TEXT NOT NULL DEFAULT 'alethia-matrix',
@@ -3584,6 +3602,343 @@ def query_service_console_logs(after_id=0, window="24h", level="", q="", limit=3
                 "entries": [],
                 "error": str(exc),
             }
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+_NATIVE_CLIENT_LOGS_LOCK = threading.Lock()
+NATIVE_CLIENT_LOGS_RETENTION_SECONDS = 7 * 86400
+MAX_NATIVE_CLIENT_LOG_ROWS = 25000
+
+
+def _normalize_native_log_level(raw):
+    up = str(raw or "INFO").strip().upper()
+    if up in ("WARNING", "WARN"):
+        return "WARN"
+    if up in ("ERR", "ERROR", "FATAL", "CRITICAL", "EXCEPTION", "ASSERT"):
+        return "ERROR"
+    if up in ("DEBUG", "TRACE", "VERBOSE", "V", "D"):
+        return "DEBUG"
+    if up in ("I", "INFO"):
+        return "INFO"
+    if up == "W":
+        return "WARN"
+    if up in ("E", "F"):
+        return "ERROR"
+    return "INFO"
+
+
+def _normalize_native_log_platform(raw, headers=None):
+    cand = str(raw or "").strip().lower()
+    hdr_client = str(headers.get("X-Recursos-Client", "") if headers else "").strip().lower()
+    ua = str(headers.get("User-Agent", "") if headers else "").strip().lower()
+    if cand in ("android_tv", "androidtv", "tv") or "androidtv" in ua:
+        return "android_tv"
+    if cand == "android" or "android" in hdr_client or "recursoscockpit-android" in ua:
+        return "android"
+    if cand in ("ubuntu", "linux", "desktop") or "ubuntu" in hdr_client:
+        return "ubuntu"
+    return "ubuntu"
+
+
+def ingest_native_client_logs(auth, headers, payload):
+    """Ingiere un lote o entrada individual de logs desde apps nativas Ubuntu / Android / TV en recursos_history.db."""
+    if not isinstance(payload, dict):
+        return False, {"ok": False, "error": "Payload inválido"}
+
+    raw_entries = payload.get("entries")
+    if isinstance(raw_entries, list):
+        items = raw_entries[:200]
+    elif payload.get("message") is not None:
+        items = [{
+            "ts": payload.get("ts"),
+            "level": payload.get("level"),
+            "tag": payload.get("tag"),
+            "message": payload.get("message"),
+        }]
+    else:
+        return False, {"ok": False, "error": "Falta el campo entries o message"}
+
+    now_ts = time.time()
+    min_ts = now_ts - NATIVE_CLIENT_LOGS_RETENTION_SECONDS
+    max_ts = now_ts + 300.0
+
+    dev_info = (auth or {}).get("device_info") or {}
+    dev_id = re.sub(r"[^a-zA-Z0-9._:-]", "", str((auth or {}).get("device_id") or payload.get("device_id") or ""))[:64]
+    auth_dev_name = str(dev_info.get("name") or "").strip()
+    if auth_dev_name == "Herramienta Local (CLI)":
+        auth_dev_name = ""
+    payload_dev_name = str(payload.get("device_name") or "").strip()
+    dev_name = redact_service_console_secrets((auth_dev_name or payload_dev_name or "Cliente Nativo")[:80])
+    platform_norm = _normalize_native_log_platform(payload.get("platform"), headers=headers)
+    app_ver = re.sub(r"[^a-zA-Z0-9._+-]", "", str(payload.get("app_version") or "").lstrip("vV"))[:32]
+    client_ip = str((auth or {}).get("client_ip") or "")[:64]
+
+    rows_to_insert = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        raw_msg = str(entry.get("message") or "").replace("\r", "").strip()
+        if not raw_msg:
+            continue
+        clean_msg = redact_service_console_secrets(raw_msg)[:2400]
+        clean_tag = re.sub(r"[^a-zA-Z0-9._:/-]", "", str(entry.get("tag") or "app").strip())[:48] or "app"
+        clean_lvl = _normalize_native_log_level(entry.get("level"))
+        try:
+            ets = float(entry.get("ts"))
+            if not (min_ts <= ets <= max_ts):
+                ets = now_ts
+        except (TypeError, ValueError):
+            ets = now_ts
+        t_str = datetime.fromtimestamp(ets).strftime("%Y-%m-%d %H:%M:%S")
+        rows_to_insert.append((ets, t_str, dev_id, dev_name, platform_norm, app_ver, client_ip, clean_lvl, clean_tag, clean_msg))
+
+    if not rows_to_insert:
+        return True, {"ok": True, "inserted": 0, "last_id": 0}
+
+    init_geoip_history_db()
+    with _NATIVE_CLIENT_LOGS_LOCK:
+        conn = None
+        try:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            conn.executemany(
+                """
+                INSERT INTO native_client_logs
+                    (ts, time_str, device_id, device_name, platform, app_version, client_ip, level, tag, message)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+            conn.execute("DELETE FROM native_client_logs WHERE ts < ?", (now_ts - NATIVE_CLIENT_LOGS_RETENTION_SECONDS,))
+            conn.execute(
+                """
+                DELETE FROM native_client_logs
+                WHERE id NOT IN (
+                    SELECT id FROM native_client_logs ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (MAX_NATIVE_CLIENT_LOG_ROWS,),
+            )
+            row_max = conn.execute("SELECT COALESCE(MAX(id), 0) FROM native_client_logs").fetchone()
+            last_id = int(row_max[0] or 0) if row_max else 0
+            conn.commit()
+            return True, {"ok": True, "inserted": len(rows_to_insert), "last_id": last_id}
+        except Exception as exc:
+            return False, {"ok": False, "error": str(exc)}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def query_native_client_logs(after_id=0, window="24h", platform="all", device_id="all", level="", q="", limit=350):
+    """Consulta los logs enviados por las apps nativas en recursos_history.db."""
+    init_geoip_history_db()
+    now_ts = time.time()
+    max_cutoff_ts = now_ts - NATIVE_CLIENT_LOGS_RETENTION_SECONDS
+    win_map = {
+        "1h": 3600,
+        "6h": 21600,
+        "24h": 86400,
+        "7d": NATIVE_CLIENT_LOGS_RETENTION_SECONDS,
+        "all": NATIVE_CLIENT_LOGS_RETENTION_SECONDS,
+    }
+    win_key = str(window or "24h").strip().lower()
+    win_sec = min(NATIVE_CLIENT_LOGS_RETENTION_SECONDS, win_map.get(win_key, 86400))
+    cutoff_ts = max(max_cutoff_ts, now_ts - win_sec)
+
+    try:
+        after_int = max(0, int(after_id or 0))
+    except (TypeError, ValueError):
+        after_int = 0
+    try:
+        limit_int = max(20, min(600, int(limit or 350)))
+    except (TypeError, ValueError):
+        limit_int = 350
+
+    plat_norm = str(platform or "all").strip().lower()
+    dev_norm = str(device_id or "all").strip()
+    level_up = str(level or "").strip().upper()
+    search_q = str(q or "").strip()
+
+    with _NATIVE_CLIENT_LOGS_LOCK:
+        conn = None
+        try:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("DELETE FROM native_client_logs WHERE ts < ?", (max_cutoff_ts,))
+            conn.commit()
+
+            where_clauses = ["ts >= ?"]
+            params = [cutoff_ts]
+            if after_int > 0:
+                where_clauses.append("id > ?")
+                params.append(after_int)
+            if plat_norm and plat_norm != "all":
+                where_clauses.append("platform = ?")
+                params.append(plat_norm)
+            if dev_norm and dev_norm != "all":
+                where_clauses.append("device_id = ?")
+                params.append(dev_norm)
+            if level_up and level_up != "ALL":
+                where_clauses.append("level = ?")
+                params.append(_normalize_native_log_level(level_up))
+            if search_q:
+                where_clauses.append("(message LIKE ? OR tag LIKE ? OR device_name LIKE ? OR app_version LIKE ? OR client_ip LIKE ?)")
+                like_val = f"%{search_q}%"
+                params.extend([like_val, like_val, like_val, like_val, like_val])
+
+            where_sql = " AND ".join(where_clauses)
+            if after_int > 0:
+                rows = conn.execute(
+                    f"""
+                    SELECT id, ts, time_str, device_id, device_name, platform, app_version, client_ip, level, tag, message
+                    FROM native_client_logs WHERE {where_sql} ORDER BY id ASC LIMIT ?
+                    """,
+                    params + [limit_int],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT id, ts, time_str, device_id, device_name, platform, app_version, client_ip, level, tag, message
+                    FROM native_client_logs WHERE {where_sql} ORDER BY id DESC LIMIT ?
+                    """,
+                    params + [limit_int],
+                ).fetchall()
+                rows = list(reversed(rows))
+
+            stats_where = ["ts >= ?"]
+            stats_params = [cutoff_ts]
+            if plat_norm and plat_norm != "all":
+                stats_where.append("platform = ?")
+                stats_params.append(plat_norm)
+            if dev_norm and dev_norm != "all":
+                stats_where.append("device_id = ?")
+                stats_params.append(dev_norm)
+            stats_sql = " AND ".join(stats_where)
+
+            counts_by_level = {"DEBUG": 0, "INFO": 0, "WARN": 0, "ERROR": 0}
+            for r in conn.execute(f"SELECT level, COUNT(*) AS cnt FROM native_client_logs WHERE {stats_sql} GROUP BY level", stats_params).fetchall():
+                lv = str(r["level"] or "INFO").upper()
+                if lv in counts_by_level:
+                    counts_by_level[lv] = int(r["cnt"] or 0)
+
+            counts_by_platform = {"ubuntu": 0, "android": 0, "android_tv": 0}
+            for r in conn.execute("SELECT platform, COUNT(*) AS cnt FROM native_client_logs WHERE ts >= ? GROUP BY platform", (cutoff_ts,)).fetchall():
+                pl = str(r["platform"] or "").lower()
+                if pl in counts_by_platform:
+                    counts_by_platform[pl] = int(r["cnt"] or 0)
+
+            dev_rows = conn.execute(
+                """
+                SELECT device_id, platform, MAX(device_name) AS device_name, MAX(app_version) AS app_version,
+                       MAX(client_ip) AS client_ip, COUNT(*) AS cnt, MAX(ts) AS last_ts
+                FROM native_client_logs
+                WHERE ts >= ?
+                GROUP BY device_id, platform
+                ORDER BY last_ts DESC
+                """,
+                (max_cutoff_ts,),
+            ).fetchall()
+            devices_summary = [
+                {
+                    "device_id": str(r["device_id"] or ""),
+                    "platform": str(r["platform"] or "ubuntu"),
+                    "device_name": str(r["device_name"] or r["device_id"] or "Cliente"),
+                    "app_version": str(r["app_version"] or ""),
+                    "client_ip": str(r["client_ip"] or ""),
+                    "count": int(r["cnt"] or 0),
+                    "last_ts": float(r["last_ts"] or 0.0),
+                }
+                for r in dev_rows
+            ]
+
+            total_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(id), 0) AS max_id FROM native_client_logs WHERE ts >= ?",
+                (max_cutoff_ts,),
+            ).fetchone()
+            total_retained = int(total_row["cnt"] or 0) if total_row else 0
+            max_id = int(total_row["max_id"] or 0) if total_row else 0
+
+            entries = [
+                {
+                    "id": int(r["id"]),
+                    "ts": float(r["ts"]),
+                    "time_str": str(r["time_str"] or ""),
+                    "device_id": str(r["device_id"] or ""),
+                    "device_name": str(r["device_name"] or ""),
+                    "platform": str(r["platform"] or "ubuntu"),
+                    "app_version": str(r["app_version"] or ""),
+                    "client_ip": str(r["client_ip"] or ""),
+                    "level": str(r["level"] or "INFO"),
+                    "tag": str(r["tag"] or "app"),
+                    "message": str(r["message"] or ""),
+                }
+                for r in rows
+            ]
+            return {
+                "ok": True,
+                "retention_days": 7,
+                "window": win_key if win_key in win_map else "24h",
+                "last_id": max(max_id, entries[-1]["id"] if entries else after_int),
+                "total_retained": total_retained,
+                "counts_by_platform": counts_by_platform,
+                "counts_by_level": counts_by_level,
+                "devices": devices_summary,
+                "entries": entries,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "retention_days": 7,
+                "window": win_key,
+                "last_id": after_int,
+                "total_retained": 0,
+                "counts_by_platform": {"ubuntu": 0, "android": 0, "android_tv": 0},
+                "counts_by_level": {"DEBUG": 0, "INFO": 0, "WARN": 0, "ERROR": 0},
+                "devices": [],
+                "entries": [],
+                "error": str(exc),
+            }
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def clear_native_client_logs(platform="", device_id=""):
+    """Elimina logs almacenados de aplicaciones nativas aplicando los filtros indicados."""
+    init_geoip_history_db()
+    plat_norm = str(platform or "").strip().lower()
+    dev_norm = str(device_id or "").strip()
+    clauses = []
+    params = []
+    if plat_norm and plat_norm != "all":
+        clauses.append("platform = ?")
+        params.append(plat_norm)
+    if dev_norm and dev_norm != "all":
+        clauses.append("device_id = ?")
+        params.append(dev_norm)
+    where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with _NATIVE_CLIENT_LOGS_LOCK:
+        conn = None
+        try:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            cur = conn.execute(f"DELETE FROM native_client_logs{where_sql}", params)
+            deleted = int(cur.rowcount or 0)
+            conn.commit()
+            return True, deleted
+        except Exception:
+            return False, 0
         finally:
             if conn is not None:
                 try:
@@ -18888,6 +19243,10 @@ VALID_WEB_PREFIXES = (
     "/health",
     "/salud",
     "/logs",
+    "/logs-nativos",
+    "/native-logs",
+    "/client-logs",
+    "/app-logs",
 )
 
 def is_valid_web_route(path_str):
@@ -19354,6 +19713,24 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             resp = json.dumps({"ok": ok, "success": ok, "deleted": deleted}).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+        if clean_path in ("/api/native-logs", "/api/system/native-logs"):
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            plat = (qs.get("platform") or [""])[0]
+            dev_id = (qs.get("device_id") or [""])[0]
+            ok, deleted = clear_native_client_logs(platform=plat, device_id=dev_id)
+            resp = json.dumps({"ok": ok, "success": ok, "deleted": deleted}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200 if ok else 500)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_security_headers()
             self.send_header('Content-Length', str(len(resp)))
             self.end_headers()
@@ -20054,6 +20431,33 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 limit=limit,
             )
             resp = json.dumps(console_data, ensure_ascii=False).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        # 1b-native-logs. LOGS SUBIDOS POR APPS NATIVAS (UBUNTU / ANDROID / ANDROID TV)
+        elif clean_path in ("/api/native-logs", "/api/system/native-logs"):
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            data_nl = query_native_client_logs(
+                after_id=(qs.get("after_id") or ["0"])[0],
+                window=(qs.get("window") or ["24h"])[0],
+                platform=(qs.get("platform") or ["all"])[0],
+                device_id=(qs.get("device_id") or ["all"])[0],
+                level=(qs.get("level") or [""])[0],
+                q=(qs.get("q") or [""])[0],
+                limit=(qs.get("limit") or ["350"])[0],
+            )
+            resp = json.dumps(data_nl, ensure_ascii=False).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -21077,6 +21481,30 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             )
             resp_obj = {"ok": ok, "message": msg, **pref}
             resp = json.dumps(resp_obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(200 if ok else 400)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        if clean_path in ("/api/native-logs/ingest", "/api/system/native-logs"):
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body, err_code = self._read_json_body(max_bytes=262144)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            ok, res_obj = ingest_native_client_logs(auth, self.headers, body)
+            resp = json.dumps(res_obj, ensure_ascii=False).encode("utf-8")
             self.send_response(200 if ok else 400)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
@@ -23051,7 +23479,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         try:
             msg = (format % args) if args else str(format)
-            if "/api/system/console-logs" in msg or "/api/metrics" in msg:
+            if "/api/system/console-logs" in msg or "/api/native-logs" in msg or "/api/system/native-logs" in msg or "/api/metrics" in msg:
                 return
             client_origin = resolve_log_client_identity(self)
             lvl = "ERROR" if (" 500 " in msg or " 502 " in msg) else ("WARN" if (" 403 " in msg or " 404 " in msg) else "HTTP")

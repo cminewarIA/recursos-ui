@@ -4956,6 +4956,13 @@ class SystemView(Gtk.Box):
         self._last_log_id = 0
         self._console_timer_id = None
         self._logs_seq = 0
+        self._nlog_platform = "all"
+        self._nlog_window = "24h"
+        self._nlog_level = "all"
+        self._nlog_paused = False
+        self._nlog_last_id = 0
+        self._nlog_timer_id = None
+        self._nlog_seq = 0
         self._syncing_color_mode = False
         self._sys_faults = []
         self._updating_auto_sw = False
@@ -4973,6 +4980,7 @@ class SystemView(Gtk.Box):
                 ("updates", i18n_t("more.subtabs.updates", fallback="Actualizaciones")),
                 ("devices", i18n_t("more.subtabs.devices", fallback="Certificados")),
                 ("console", i18n_t("more.subtabs.console", fallback="Consola y Logs")),
+                ("native-logs", i18n_t("more.subtabs.native_logs", fallback="Logs de Apps")),
                 ("manual", i18n_t("more.subtabs.manual", fallback="Manual")),
                 ("prefs", i18n_t("more.subtabs.settings", fallback="Preferencias")),
             ],
@@ -5104,6 +5112,81 @@ class SystemView(Gtk.Box):
             self.vte_container.append(Adw.ActionRow(title="Módulo VTE 4 no disponible", subtitle="Instala el paquete gir1.2-vte-3.91 para usar la terminal embebida."))
         con_box.append(vte_hdr)
         self.stack.add_named(con_box, "console")
+
+        # --- 3b. Logs de Apps Nativas (Ubuntu / Android / Android TV) ---
+        nlog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        nlog_hdr_grp = Adw.PreferencesGroup(
+            title=i18n_t("native_logs.title", fallback="Logs de Aplicaciones Nativas"),
+            description=i18n_t(
+                "native_logs.subtitle",
+                fallback="Registros enviados en vivo y bajo demanda desde Ubuntu, Android y Android TV, persistidos en recursos_history.db.",
+            ),
+        )
+        self.nlog_summary_lbl = Gtk.Label(label="—", xalign=0.0, wrap=True)
+        self.nlog_summary_lbl.add_css_class("monospace")
+        self.nlog_summary_lbl.add_css_class("dim-label")
+        nlog_hdr_grp.add(self.nlog_summary_lbl)
+        nlog_box.append(nlog_hdr_grp)
+
+        nlog_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.btn_nlog_upload = Gtk.Button(label=i18n_t("native_logs.upload_now_btn", fallback="Subir logs ahora"))
+        self.btn_nlog_upload.add_css_class("suggested-action")
+        self.btn_nlog_upload.connect("clicked", lambda _b: self._upload_native_logs_now())
+        btn_nlog_ref = Gtk.Button(label=i18n_t("console.refresh_btn", fallback="Actualizar"))
+        btn_nlog_ref.connect("clicked", lambda _b: self.refresh_native_logs(reset=True))
+        self.btn_nlog_pause = Gtk.Button(label=i18n_t("console.pause_btn", fallback="Pausar"))
+        self.btn_nlog_pause.connect("clicked", lambda _b: self._toggle_nlog_pause())
+        btn_nlog_copy = Gtk.Button(label=i18n_t("console.copy_btn", fallback="Copiar"))
+        btn_nlog_copy.connect("clicked", lambda _b: self._copy_native_logs())
+        btn_nlog_clear = Gtk.Button(label=i18n_t("native_logs.clear_btn", fallback="Limpiar logs"))
+        btn_nlog_clear.add_css_class("destructive-action")
+        btn_nlog_clear.connect(
+            "clicked",
+            lambda _b: _confirm_action(
+                self,
+                i18n_t("native_logs.clear_confirm_title", fallback="¿Eliminar los logs de apps nativas?"),
+                i18n_t("native_logs.clear_confirm_desc", fallback="Se borrarán permanentemente los registros almacenados para el filtro actual en recursos_history.db."),
+                i18n_t("native_logs.clear_btn", fallback="Limpiar logs"),
+                self._clear_native_logs,
+            ),
+        )
+        for b in (self.btn_nlog_upload, btn_nlog_ref, self.btn_nlog_pause, btn_nlog_copy, btn_nlog_clear):
+            nlog_bar.append(b)
+        nlog_box.append(nlog_bar)
+
+        nlog_plat_bar, _ = _make_subtab_bar(
+            [
+                ("all", i18n_t("native_logs.platform_all", fallback="Todas")),
+                ("ubuntu", i18n_t("native_logs.platform_ubuntu", fallback="Ubuntu")),
+                ("android", i18n_t("native_logs.platform_android", fallback="Android")),
+                ("android_tv", i18n_t("native_logs.platform_android_tv", fallback="Android TV")),
+            ],
+            self._on_nlog_platform,
+        )
+        nlog_win_bar, _ = _make_subtab_bar([("1h", "1h"), ("6h", "6h"), ("24h", "24h"), ("7d", "7d")], self._on_nlog_win)
+        nlog_lvl_bar, _ = _make_subtab_bar([("all", "Todos"), ("debug", "DBG"), ("info", "INFO"), ("warn", "WARN"), ("error", "ERR")], self._on_nlog_lvl)
+        nlog_box.append(nlog_plat_bar)
+
+        nlog_filters2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.entry_nlog_search = Gtk.SearchEntry()
+        self.entry_nlog_search.set_placeholder_text(i18n_t("native_logs.search_placeholder", fallback="Filtrar logs de apps..."))
+        self.entry_nlog_search.set_hexpand(True)
+        self.entry_nlog_search.connect("activate", lambda _e: self.refresh_native_logs(reset=True))
+        nlog_filters2.append(nlog_win_bar)
+        nlog_filters2.append(nlog_lvl_bar)
+        nlog_filters2.append(self.entry_nlog_search)
+        nlog_box.append(nlog_filters2)
+
+        self.nlog_buf = Gtk.TextBuffer()
+        self.nlog_view = Gtk.TextView(buffer=self.nlog_buf)
+        self.nlog_view.set_editable(False)
+        self.nlog_view.set_monospace(True)
+        self.nlog_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        nlog_sc = Gtk.ScrolledWindow()
+        nlog_sc.set_min_content_height(300)
+        nlog_sc.set_child(self.nlog_view)
+        nlog_box.append(_make_card_frame(nlog_sc))
+        self.stack.add_named(nlog_box, "native-logs")
 
         # --- 4. Manual Nativo buscable ---
         man_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -5347,6 +5430,12 @@ class SystemView(Gtk.Box):
             except Exception:
                 pass
             self._console_timer_id = None
+        if self._nlog_timer_id is not None:
+            try:
+                GLib.source_remove(self._nlog_timer_id)
+            except Exception:
+                pass
+            self._nlog_timer_id = None
 
     def _on_theme_pick(self, mode):
         if self._syncing_color_mode:
@@ -5402,12 +5491,19 @@ class SystemView(Gtk.Box):
     def set_page_active(self, active):
         if active:
             self.on_shown()
-        elif self._console_timer_id is not None:
-            try:
-                GLib.source_remove(self._console_timer_id)
-            except Exception:
-                pass
-            self._console_timer_id = None
+        else:
+            if self._console_timer_id is not None:
+                try:
+                    GLib.source_remove(self._console_timer_id)
+                except Exception:
+                    pass
+                self._console_timer_id = None
+            if self._nlog_timer_id is not None:
+                try:
+                    GLib.source_remove(self._nlog_timer_id)
+                except Exception:
+                    pass
+                self._nlog_timer_id = None
 
     def on_shown(self):
         self._on_subtab(self.stack.get_visible_child_name())
@@ -5420,6 +5516,12 @@ class SystemView(Gtk.Box):
             except Exception:
                 pass
             self._console_timer_id = None
+        if tid != "native-logs" and self._nlog_timer_id is not None:
+            try:
+                GLib.source_remove(self._nlog_timer_id)
+            except Exception:
+                pass
+            self._nlog_timer_id = None
         if tid == "updates":
             self.refresh_updates()
         elif tid == "devices":
@@ -5428,6 +5530,10 @@ class SystemView(Gtk.Box):
             self.refresh_logs(reset=True)
             if self._console_timer_id is None:
                 self._console_timer_id = GLib.timeout_add(2500, self._on_console_tick)
+        elif tid == "native-logs":
+            self.refresh_native_logs(reset=True)
+            if self._nlog_timer_id is None:
+                self._nlog_timer_id = GLib.timeout_add(3000, self._on_nlog_tick)
         elif tid == "prefs":
             self._render_discovered_nodes()
 
@@ -5733,6 +5839,135 @@ class SystemView(Gtk.Box):
                 self.on_toast(f"IA: {len(items)} diagnóstico(s) listo(s)")
             else:
                 self.on_toast(str(body.get("error") or "Sin fallos pendientes para analizar"))
+
+        _run_bg(_req, _done)
+
+    def _on_nlog_tick(self):
+        if self.stack.get_visible_child_name() != "native-logs":
+            self._nlog_timer_id = None
+            return False
+        if not self._nlog_paused:
+            self.refresh_native_logs(reset=False)
+        return True
+
+    def _toggle_nlog_pause(self):
+        self._nlog_paused = not self._nlog_paused
+        self.btn_nlog_pause.set_label(
+            i18n_t("console.resume_btn", fallback="Reanudar")
+            if self._nlog_paused
+            else i18n_t("console.pause_btn", fallback="Pausar")
+        )
+
+    def _copy_native_logs(self):
+        start, end = self.nlog_buf.get_bounds()
+        txt = self.nlog_buf.get_text(start, end, False)
+        cb = Gdk.Display.get_default().get_clipboard()
+        cb.set(txt)
+        self.on_toast(i18n_t("native_logs.copied", fallback="Logs copiados al portapapeles"))
+
+    def _on_nlog_platform(self, plat):
+        self._nlog_platform = plat
+        self.refresh_native_logs(reset=True)
+
+    def _on_nlog_win(self, win):
+        self._nlog_window = win
+        self.refresh_native_logs(reset=True)
+
+    def _on_nlog_lvl(self, lvl):
+        self._nlog_level = lvl
+        self.refresh_native_logs(reset=True)
+
+    def _upload_native_logs_now(self):
+        self.btn_nlog_upload.set_sensitive(False)
+        self.on_toast(i18n_t("native_logs.uploading", fallback="Subiendo logs..."))
+
+        def _req():
+            return self.conn.flush_native_logs_now(include_recent_on_empty=True)
+
+        def _done(res):
+            self.btn_nlog_upload.set_sensitive(True)
+            ok, _cnt, msg = res
+            self.on_toast(msg or (i18n_t("native_logs.uploaded_ok", {"count": _cnt}, fallback=f"{_cnt} registros subidos") if ok else i18n_t("native_logs.load_error", fallback="Error subiendo logs")))
+            if ok:
+                self.refresh_native_logs(reset=True)
+
+        _run_bg(_req, _done)
+
+    def _clear_native_logs(self):
+        plat = self._nlog_platform
+
+        def _req():
+            qs = urllib.parse.urlencode({"platform": plat}) if plat != "all" else ""
+            return self.conn.api_delete("/api/native-logs" + (f"?{qs}" if qs else ""), timeout=8.0)
+
+        def _done(res):
+            body = _resp_body(res) or {}
+            deleted = int(body.get("deleted") or 0) if isinstance(body, dict) else 0
+            if _is_http_ok(res):
+                self.on_toast(i18n_t("native_logs.cleared_ok", {"count": deleted}, fallback=f"{deleted} registros eliminados"))
+                self.refresh_native_logs(reset=True)
+            else:
+                self.on_toast(_resp_msg(res, i18n_t("native_logs.load_error", fallback="Error eliminando logs")))
+
+        _run_bg(_req, _done)
+
+    def refresh_native_logs(self, reset=False):
+        self._nlog_seq += 1
+        seq = self._nlog_seq
+        if reset:
+            self._nlog_last_id = 0
+        plat = self._nlog_platform
+        win = self._nlog_window
+        lvl = self._nlog_level
+        q = self.entry_nlog_search.get_text().strip()
+        after_id = self._nlog_last_id if (not reset and self._nlog_last_id > 0) else None
+
+        def _req():
+            params = {"window": win, "platform": plat, "level": lvl, "limit": "250"}
+            if q:
+                params["q"] = q
+            if after_id is not None:
+                params["after_id"] = str(after_id)
+            data, code = self.conn.api_get("/api/native-logs?" + urllib.parse.urlencode(params), timeout=6.0)
+            return data if code == 200 and isinstance(data, dict) else None
+
+        def _done(payload):
+            if seq != self._nlog_seq or not isinstance(payload, dict):
+                return
+            cp = payload.get("counts_by_platform") or {}
+            cl = payload.get("counts_by_level") or {}
+            devs = payload.get("devices") or []
+            ret_d = int(payload.get("retention_days") or 7)
+            tot_r = int(payload.get("total_retained") or 0)
+            self.nlog_summary_lbl.set_text(
+                f"Retención {ret_d}d · {tot_r} entradas · {len(devs)} dispositivos · "
+                f"Ubuntu {cp.get('ubuntu', 0)} · Android {cp.get('android', 0)} · TV {cp.get('android_tv', 0)} · Err {cl.get('ERROR', 0)}"
+            )
+            entries = payload.get("entries") or []
+            lines = []
+            max_id = self._nlog_last_id
+            for item in entries[-300:]:
+                if not isinstance(item, dict):
+                    continue
+                eid = int(item.get("id") or 0)
+                if eid > max_id:
+                    max_id = eid
+                p_code = {"ubuntu": "UBU", "android": "AND", "android_tv": "TV"}.get(str(item.get("platform") or "").lower(), "APP")
+                ver = f" v{item.get('app_version')}" if item.get("app_version") else ""
+                dev_n = item.get("device_name") or item.get("device_id") or "app"
+                lines.append(
+                    f"[{item.get('time_str') or ''}] [{p_code}] [{item.get('level') or 'INFO'}] [{dev_n}{ver}] [{item.get('tag') or 'app'}] {item.get('message') or ''}"
+                )
+            self._nlog_last_id = max_id
+            if reset:
+                self.nlog_buf.set_text("\n".join(lines) if lines else i18n_t("native_logs.empty", fallback="Todavía no se han recibido logs de aplicaciones nativas."))
+            elif lines:
+                end_it = self.nlog_buf.get_end_iter()
+                cur_txt = self.nlog_buf.get_text(self.nlog_buf.get_start_iter(), end_it, False)
+                if cur_txt == i18n_t("native_logs.empty", fallback="Todavía no se han recibido logs de aplicaciones nativas."):
+                    self.nlog_buf.set_text("\n".join(lines))
+                else:
+                    self.nlog_buf.insert(end_it, "\n" + "\n".join(lines))
 
         _run_bg(_req, _done)
 

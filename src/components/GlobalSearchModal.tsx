@@ -260,6 +260,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         hint: '24h · Live · Read-only',
       },
       {
+        id: 'nav-native-logs',
+        title: t('more.subtabs.native_logs'),
+        category: t('nav.mas'),
+        tab: 'mas',
+        subTab: 'native-logs',
+        icon: <Terminal className="h-4 w-4 text-sky-500" />,
+        hint: 'Ubuntu · Android · TV',
+      },
+      {
         id: 'nav-more-devices',
         title: t('more.subtabs.devices'),
         category: t('nav.mas'),

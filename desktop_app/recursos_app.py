@@ -44,7 +44,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from dex_controller import DexController
-from native_core import ServerConnectionManager, get_app_version, i18n_t
+from native_core import ServerConnectionManager, get_app_version, i18n_t, install_native_log_capture, log_native_event
 from native_theme import NativeThemeEngine, normalize_interface_id
 from native_views import (
     DexView,
@@ -144,6 +144,11 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             pass
         try:
             self.view_system.cleanup()
+        except Exception:
+            pass
+        try:
+            log_native_event("INFO", "lifecycle", "Ventana nativa Ubuntu cerrada")
+            threading.Thread(target=lambda: self.conn.flush_native_logs_now(False), daemon=True).start()
         except Exception:
             pass
         return False
@@ -246,6 +251,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
     def _on_dex_status(self, message, _level="info"):
         if message:
+            log_native_event("ERROR" if str(_level).lower() == "error" else "INFO", "dex", message)
             self.show_toast(message)
 
     def _build_auth_gate(self):
@@ -723,6 +729,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates", None),
             ("Sistema · Certificados", "Dispositivos autorizados, detalles, renombrar y revocar", "sistema", "devices", None),
             ("Sistema · Consola y Fallos", "Consola 24h filtrable, fallos, IA y terminal VTE 4", "sistema", "console", None),
+            ("Sistema · Logs de Apps Nativas", "Registros enviados desde Ubuntu, Android y TV", "sistema", "native-logs", None),
             ("Sistema · Manual Nativo", "Guía completa con buscador", "sistema", "manual", None),
             ("Sistema · Preferencias", "Tema GNOME, idioma OTA y nodos", "sistema", "prefs", None),
             ("Samsung DeX USB", "Proyección de escritorio USB nativa (scrcpy + UHID)", "dex", None, None),
@@ -938,6 +945,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.navigate_to(self._active_page)
         self._sync_themes_catalog_async(force_ota=False)
         self._poll_metrics_once(force=True)
+        threading.Thread(target=lambda: self.conn.flush_native_logs_now(False), daemon=True).start()
         if self._poll_timer_id is None:
             self._poll_timer_id = GLib.timeout_add(3000, self._on_poll_tick)
 
@@ -1045,6 +1053,7 @@ class RecursosNativeApp(Adw.Application):
 
 
 def main():
+    install_native_log_capture()
     parser = argparse.ArgumentParser(description="Recursos Cockpit — Cliente Nativo Ubuntu (GTK 4 + Libadwaita)")
     parser.add_argument("--dex", action="store_true", help="Abrir directamente en la vista Samsung DeX USB")
     parser.add_argument("--host", default=None, help="IP o dominio del servidor remoto")

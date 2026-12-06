@@ -21,6 +21,7 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Search,
   Server,
   ShieldCheck,
@@ -36,6 +37,7 @@ import {
 } from 'lucide-react';
 import { COCKPIT_SPRING, MorphPill, ViewStage } from './MotionPrimitives';
 import { ServiceConsoleView } from './ServiceConsoleView';
+import { NativeClientLogsView } from './NativeClientLogsView';
 import {
   AiSimplifyFaultsResponse,
   AiSystemFaultInsight,
@@ -76,13 +78,14 @@ function getThemeLayoutLabelKey(pos?: ThemeNavPosition): string {
   }
 }
 
-type MoreSubTab = 'updates' | 'themes' | 'console' | 'devices' | 'manual' | 'dex' | 'ubuntu';
+type MoreSubTab = 'updates' | 'themes' | 'console' | 'native-logs' | 'devices' | 'manual' | 'dex' | 'ubuntu';
 
 function resolveMoreSubTab(hint?: string): MoreSubTab | undefined {
   if (!hint) return undefined;
   const h = hint.toLowerCase();
   if (['themes', 'temas', 'apariencia', 'appearance', 'matrix'].includes(h)) return 'themes';
   if (['console', 'consola', 'terminal', 'shell', 'stdout'].includes(h)) return 'console';
+  if (['native-logs', 'logs-nativos', 'client-logs', 'app-logs', 'logs-apps'].includes(h)) return 'native-logs';
   if (['updates', 'actualizaciones', 'logs', 'sistema', 'version', 'settings', 'ajustes', 'health', 'salud'].includes(h)) return 'updates';
   if (['devices', 'dispositivos', 'nodos', 'security', 'seguridad'].includes(h)) return 'devices';
   if (['manual', 'manual.html', 'readme', 'ayuda', 'docs'].includes(h)) return 'manual';
@@ -827,6 +830,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
             { id: 'updates' as const, label: t('more.subtabs.updates'), icon: <GitCommit className="h-4 w-4" /> },
             { id: 'themes' as const, label: t('more.subtabs.themes'), icon: <Palette className="h-4 w-4" /> },
             { id: 'console' as const, label: t('more.subtabs.console'), icon: <Terminal className="h-4 w-4" /> },
+            { id: 'native-logs' as const, label: t('more.subtabs.native_logs'), icon: <ScrollText className="h-4 w-4" /> },
             { id: 'devices' as const, label: t('more.subtabs.devices'), icon: <ShieldCheck className="h-4 w-4" /> },
             { id: 'manual' as const, label: t('more.subtabs.manual'), icon: <BookOpen className="h-4 w-4" /> },
             ...(isUbuntuNative
@@ -2362,6 +2366,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
       {/* 1c. Consola del servicio en tiempo real (Solo lectura · Retención máx. 24h) */}
       {subTab === 'console' && <ServiceConsoleView onNotify={onNotify} />}
+
+      {/* 1d. Logs subidos por aplicaciones nativas (Ubuntu / Android / Android TV) */}
+      {subTab === 'native-logs' && <NativeClientLogsView onNotify={onNotify} />}
 
       {/* 2. Dispositivos conectados (Zero-Trust pairing) */}
       {subTab === 'devices' && (

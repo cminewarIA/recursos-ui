@@ -8,10 +8,12 @@ REST directas contra server.py.
 """
 
 import base64
+import collections
 import concurrent.futures
 import gzip
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
@@ -21,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -129,6 +132,211 @@ def sync_dictionary_ota():
         return _catalog_sync_github(force=True, timeout=8.0)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+class NativeClientLogBuffer:
+    """Buffer circular thread-safe de logs del cliente Ubuntu con respaldo rotado y captura de crashes."""
+
+    def __init__(self, max_entries=600):
+        self._lock = threading.Lock()
+        self._entries = collections.deque(maxlen=max_entries)
+        self._next_seq = 1
+        self._last_uploaded_seq = 0
+        self._urgent_event = threading.Event()
+        self._cache_dir = os.path.expanduser("~/.cache/recursos-cockpit")
+        self._log_file = os.path.join(self._cache_dir, "ubuntu_client.log")
+        self._crash_file = os.path.join(self._cache_dir, "last_crash.log")
+        self._installed = False
+        self._tls = threading.local()
+
+    def _load_previous_crash_unlocked(self):
+        if not os.path.isfile(self._crash_file):
+            return
+        try:
+            with open(self._crash_file, "r", encoding="utf-8", errors="replace") as f:
+                crash_txt = f.read().strip()
+            os.remove(self._crash_file)
+            if crash_txt:
+                self._append_unlocked("ERROR", "crash", f"Cierre inesperado previo:\n{crash_txt[:2000]}")
+        except Exception:
+            pass
+
+    def _append_unlocked(self, level, tag, message, ts_val=None):
+        clean_msg = str(message or "").replace("\r", "").strip()
+        if not clean_msg:
+            return None
+        clean_msg = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1***", clean_msg, flags=re.IGNORECASE)[:2200]
+        clean_lvl = str(level or "INFO").strip().upper()
+        if clean_lvl not in ("DEBUG", "INFO", "WARN", "ERROR"):
+            clean_lvl = "INFO"
+        clean_tag = re.sub(r"[^a-zA-Z0-9._:/-]", "", str(tag or "ubuntu").strip())[:48] or "ubuntu"
+        now_ts = float(ts_val) if ts_val is not None else time.time()
+        seq = self._next_seq
+        self._next_seq += 1
+        entry = {
+            "seq": seq,
+            "ts": now_ts,
+            "level": clean_lvl,
+            "tag": clean_tag,
+            "message": clean_msg,
+        }
+        self._entries.append(entry)
+        try:
+            os.makedirs(self._cache_dir, exist_ok=True)
+            if os.path.isfile(self._log_file) and os.path.getsize(self._log_file) > 262144:
+                prev = self._log_file + ".1"
+                if os.path.exists(prev):
+                    os.remove(prev)
+                os.replace(self._log_file, prev)
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_ts))
+            with open(self._log_file, "a", encoding="utf-8") as lf:
+                lf.write(f"[{stamp}] [{clean_lvl}] [{clean_tag}] {clean_msg}\n")
+        except Exception:
+            pass
+        if clean_lvl == "ERROR" or (seq - self._last_uploaded_seq) >= 25:
+            self._urgent_event.set()
+        return entry
+
+    def log(self, level, tag, message, ts_val=None):
+        with self._lock:
+            self._append_unlocked(level, tag, message, ts_val=ts_val)
+
+    def write_crash_file(self, crash_text):
+        try:
+            os.makedirs(self._cache_dir, exist_ok=True)
+            with open(self._crash_file, "w", encoding="utf-8") as f:
+                f.write(str(crash_text or "")[:4000])
+        except Exception:
+            pass
+
+    def take_pending_batch(self, max_count=100, include_recent_on_empty=False):
+        with self._lock:
+            pending = [e for e in self._entries if e["seq"] > self._last_uploaded_seq]
+            if not pending and include_recent_on_empty and self._entries:
+                pending = list(self._entries)[-max_count:]
+            return pending[:max_count]
+
+    def mark_uploaded_up_to(self, max_seq):
+        with self._lock:
+            if max_seq > self._last_uploaded_seq:
+                self._last_uploaded_seq = max_seq
+
+    def install_hooks(self):
+        with self._lock:
+            if self._installed:
+                return
+            self._installed = True
+            self._load_previous_crash_unlocked()
+
+        buf = self
+
+        class _NativeStreamTee:
+            def __init__(self, orig, default_level, tag_name):
+                self._orig = orig
+                self._default_level = default_level
+                self._tag = tag_name
+                self._line_buf = ""
+
+            def write(self, s):
+                try:
+                    if self._orig is not None:
+                        self._orig.write(s)
+                except Exception:
+                    pass
+                if getattr(buf._tls, "in_log", False):
+                    return len(s) if s else 0
+                buf._tls.in_log = True
+                try:
+                    self._line_buf += str(s or "")
+                    while "\n" in self._line_buf:
+                        line, self._line_buf = self._line_buf.split("\n", 1)
+                        clean = line.strip()
+                        if clean:
+                            low = clean.lower()
+                            lvl = "ERROR" if any(k in low for k in ("traceback", "error", "exception", "critical", "fatal")) else self._default_level
+                            buf.log(lvl, self._tag, clean)
+                finally:
+                    buf._tls.in_log = False
+                return len(s) if s else 0
+
+            def flush(self):
+                try:
+                    if self._orig is not None:
+                        self._orig.flush()
+                except Exception:
+                    pass
+
+            def isatty(self):
+                return bool(self._orig and hasattr(self._orig, "isatty") and self._orig.isatty())
+
+            def __getattr__(self, name):
+                return getattr(self._orig, name)
+
+        class _NativeLoggingHandler(logging.Handler):
+            def emit(self, record):
+                if getattr(buf._tls, "in_log", False):
+                    return
+                buf._tls.in_log = True
+                try:
+                    lvl = "ERROR" if record.levelno >= logging.ERROR else ("WARN" if record.levelno >= logging.WARNING else ("DEBUG" if record.levelno <= logging.DEBUG else "INFO"))
+                    buf.log(lvl, f"py:{record.name}", self.format(record))
+                except Exception:
+                    pass
+                finally:
+                    buf._tls.in_log = False
+
+        try:
+            if not isinstance(sys.stdout, _NativeStreamTee):
+                sys.stdout = _NativeStreamTee(sys.stdout, "INFO", "stdout")
+            if not isinstance(sys.stderr, _NativeStreamTee):
+                sys.stderr = _NativeStreamTee(sys.stderr, "WARN", "stderr")
+        except Exception:
+            pass
+
+        try:
+            root_logger = logging.getLogger()
+            if not any(isinstance(h, _NativeLoggingHandler) for h in root_logger.handlers):
+                h = _NativeLoggingHandler()
+                h.setFormatter(logging.Formatter("%(message)s"))
+                root_logger.addHandler(h)
+        except Exception:
+            pass
+
+        orig_excepthook = sys.excepthook
+
+        def _excepthook(exc_type, exc_value, exc_tb):
+            txt = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            buf.log("ERROR", "crash", txt)
+            buf.write_crash_file(txt)
+            if callable(orig_excepthook):
+                orig_excepthook(exc_type, exc_value, exc_tb)
+
+        sys.excepthook = _excepthook
+
+        if hasattr(threading, "excepthook"):
+            orig_thook = threading.excepthook
+
+            def _thook(args):
+                txt = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+                buf.log("ERROR", "thread-crash", txt)
+                buf.write_crash_file(txt)
+                if callable(orig_thook):
+                    orig_thook(args)
+
+            threading.excepthook = _thook
+
+        buf.log("INFO", "lifecycle", f"Cliente nativo Ubuntu iniciado (v{get_app_version()})")
+
+
+_NATIVE_LOG_BUFFER = NativeClientLogBuffer()
+
+
+def log_native_event(level="INFO", tag="ubuntu", message=""):
+    _NATIVE_LOG_BUFFER.log(level, tag, message)
+
+
+def install_native_log_capture():
+    _NATIVE_LOG_BUFFER.install_hooks()
 
 
 def is_allowed_github_url(url):
@@ -429,9 +637,12 @@ class ServerConnectionManager:
         self.discovered_nodes = []
         self.github_release_info = None
         self._deb_install_lock = threading.Lock()
+        self._log_flush_lock = threading.Lock()
+        self._stop_log_uploader = threading.Event()
         self.device_telemetry = collect_native_device_telemetry()
         self._load_config()
         set_active_locale(self.ui_locale)
+        self._start_native_log_uploader()
         try:
             _catalog_schedule_sync(
                 _catalog_base_dir(os.path.abspath(os.path.join(SCRIPT_DIR, ".."))),
@@ -694,6 +905,9 @@ class ServerConnectionManager:
             self._save_config()
         if not is_rev:
             self.register_device_with_server(cand)
+            log_native_event("INFO", "connection", f"Conectado al servidor ({mode}): {cand}")
+        else:
+            log_native_event("WARN", "auth", f"Dispositivo pendiente o revocado en {cand}")
         return cand
 
     def discover_server(self):
@@ -894,15 +1108,18 @@ class ServerConnectionManager:
                         self.connection_mode = "WAN" if target.startswith("https://") else "LAN"
                         self._save_config()
                     self.register_device_with_server(target)
+                    log_native_event("INFO", "auth", f"Dispositivo certificado correctamente mediante clave maestra en {target}")
                     return True, 200, data
                 return False, resp.status, data
         except urllib.error.HTTPError as he:
+            log_native_event("WARN", "auth", f"Error HTTP {he.code} al certificar clave maestra en {target}")
             try:
                 err_data = json.loads(he.read().decode("utf-8", errors="ignore") or "{}")
             except Exception:
                 err_data = {}
             return False, he.code, err_data
         except Exception as exc:
+            log_native_event("ERROR", "auth", f"Excepción al certificar clave maestra en {target}: {exc}")
             return False, 0, {"error": str(exc)}
 
     def register_device_with_server(self, base_url=None):
@@ -1094,6 +1311,81 @@ class ServerConnectionManager:
             return err_body, he.code
         except Exception as exc:
             return {"error": str(exc)}, 0
+
+    def _start_native_log_uploader(self):
+        def _loop():
+            while not self._stop_log_uploader.is_set():
+                _NATIVE_LOG_BUFFER._urgent_event.wait(timeout=12.0)
+                _NATIVE_LOG_BUFFER._urgent_event.clear()
+                if self._stop_log_uploader.is_set():
+                    break
+                with self.lock:
+                    ready = bool((self.active_url or "").strip() and not self.is_revoked)
+                if ready:
+                    try:
+                        self.flush_native_logs_now(include_recent_on_empty=False)
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_loop, daemon=True, name="UbuntuLogUploader").start()
+
+    def flush_native_logs_now(self, include_recent_on_empty=False):
+        with self.lock:
+            base = (self.active_url or "").strip().rstrip("/")
+            revoked = self.is_revoked
+            dev_id = str((self.device_telemetry or {}).get("hardware_id") or "").strip()
+            dev_name = str((self.device_telemetry or {}).get("hostname") or socket.gethostname() or "ubuntu-desktop").strip()
+        if not base or revoked:
+            return False, 0, i18n_t("native_logs.load_error", fallback="Servidor no conectado")
+
+        if not self._log_flush_lock.acquire(blocking=False):
+            return True, 0, ""
+        try:
+            batch = _NATIVE_LOG_BUFFER.take_pending_batch(max_count=100, include_recent_on_empty=include_recent_on_empty)
+            if not batch:
+                return True, 0, i18n_t("native_logs.uploaded_empty", fallback="Sin registros nuevos pendientes de subir")
+            payload = {
+                "platform": "ubuntu",
+                "app_version": get_app_version(),
+                "device_id": dev_id,
+                "device_name": dev_name,
+                "entries": [
+                    {
+                        "ts": item["ts"],
+                        "level": item["level"],
+                        "tag": item["tag"],
+                        "message": item["message"],
+                    }
+                    for item in batch
+                ],
+            }
+            url = f"{base}/api/native-logs/ingest"
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=raw,
+                headers=self._build_auth_headers({"Content-Type": "application/json"}),
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                if 200 <= resp.status < 300:
+                    body = json.loads(self._read_http_body(resp) or "{}")
+                    if not include_recent_on_empty:
+                        _NATIVE_LOG_BUFFER.mark_uploaded_up_to(batch[-1]["seq"])
+                    else:
+                        pending_max = max((e["seq"] for e in batch), default=0)
+                        _NATIVE_LOG_BUFFER.mark_uploaded_up_to(pending_max)
+                    inserted = int(body.get("inserted") or len(batch))
+                    return True, inserted, i18n_t("native_logs.uploaded_ok", {"count": inserted}, fallback=f"{inserted} registros subidos al servidor")
+            return False, 0, "HTTP error"
+        except urllib.error.HTTPError as he:
+            if he.code == 403:
+                self._mark_revoked(base)
+            return False, 0, f"HTTP {he.code}"
+        except Exception as exc:
+            return False, 0, str(exc)
+        finally:
+            self._log_flush_lock.release()
 
     def api_get_metrics_history(self, window_sec=3600, before_ts=None, after_ts=None, limit=180):
         qs = {"window_sec": str(window_sec), "limit": str(int(limit))}

@@ -27,12 +27,18 @@ import com.cminewar.recursoscockpit.data.ApiService
 import com.cminewar.recursoscockpit.data.CANONICAL_ANDROID_INTERFACES
 import com.cminewar.recursoscockpit.data.DEFAULT_ANDROID_THEMES
 import com.cminewar.recursoscockpit.data.GithubAndroidReleaseInfo
+import com.cminewar.recursoscockpit.data.NativeLogUploader
 import com.cminewar.recursoscockpit.data.RemoteThemeItem
 import com.cminewar.recursoscockpit.data.SecurePreferences
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.cminewar.recursoscockpit.theme.parseThemeHexColor
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.Locale
 
 private fun parseColorHex(hex: String, fallbackIdx: Int): Color {
@@ -557,6 +563,12 @@ fun NativeSystemTab(
     var renameId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var logsRes by remember { mutableStateOf<JSONObject?>(null) }
+    var nativeLogsRes by remember { mutableStateOf<JSONObject?>(null) }
+    var nlogPlatform by remember { mutableStateOf("all") }
+    var nlogWindow by remember { mutableStateOf("24h") }
+    var nlogLevel by remember { mutableStateOf("ALL") }
+    var nlogQuery by remember { mutableStateOf("") }
+    var uploadingNativeLogs by remember { mutableStateOf(false) }
     var manualSearch by remember { mutableStateOf("") }
     var expandedManualIdx by remember { mutableStateOf<Int?>(0) }
     var syncingDict by remember { mutableStateOf(false) }
@@ -572,7 +584,17 @@ fun NativeSystemTab(
         if (lg != null) logsRes = lg
     }
 
-    LaunchedEffect(activeUrl, selectedSubTab) {
+    suspend fun reloadNativeLogs() {
+        if (activeUrl.isBlank()) return
+        val qEnc = URLEncoder.encode(nlogQuery.trim(), "UTF-8")
+        val path = "/api/native-logs?window=$nlogWindow&platform=$nlogPlatform&level=$nlogLevel&limit=120" +
+            if (nlogQuery.isNotBlank()) "&q=$qEnc" else ""
+        val (nl, code) = apiService.apiGetJson(activeUrl, path, timeoutMs = 8000L)
+        if (code == 200 && nl != null) nativeLogsRes = nl
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(activeUrl, selectedSubTab, nlogPlatform, nlogWindow, nlogLevel, nlogQuery) {
         if (activeUrl.isBlank()) return@LaunchedEffect
         when (selectedSubTab) {
             "updates" -> {
@@ -583,6 +605,15 @@ fun NativeSystemTab(
             }
             "certs" -> reloadDevices()
             "console" -> reloadLogs()
+            "native-logs" -> {
+                reloadNativeLogs()
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        delay(4000L)
+                        reloadNativeLogs()
+                    }
+                }
+            }
         }
     }
 
@@ -622,6 +653,7 @@ fun NativeSystemTab(
                 "updates" to I18nDictionary.t(ctx, "more.subtabs.updates", "Actualizaciones"),
                 "certs" to I18nDictionary.t(ctx, "more.subtabs.devices", "Dispositivos"),
                 "console" to I18nDictionary.t(ctx, "more.subtabs.console", "Consola"),
+                "native-logs" to I18nDictionary.t(ctx, "more.subtabs.native_logs", "Logs de Apps"),
                 "manual" to I18nDictionary.t(ctx, "more.subtabs.manual", "Manual"),
                 "prefs" to I18nDictionary.t(ctx, "more.subtabs.settings", "Ajustes")
             ),
@@ -822,6 +854,161 @@ fun NativeSystemTab(
                                         "${formatShortTs(e.opt("timestamp") ?: e.opt("ts"))} [${e.optString("unit", e.optString("source", "sys"))}] ${e.optString("message", e.optString("msg", ""))}",
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "native-logs" -> {
+                    val nlEntries = nativeLogsRes?.optJSONArray("entries").toObjectList()
+                    val nlCountsPlat = nativeLogsRes?.optJSONObject("counts_by_platform")
+                    val nlCountsLvl = nativeLogsRes?.optJSONObject("counts_by_level")
+                    val nlDevices = nativeLogsRes?.optJSONArray("devices").toObjectList()
+                    val retDays = nativeLogsRes?.optInt("retention_days", 7) ?: 7
+                    val totalRet = nativeLogsRes?.optInt("total_retained", 0) ?: 0
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                I18nDictionary.t(ctx, "native_logs.title", "Logs de Aplicaciones Nativas"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "${I18nDictionary.t(ctx, "native_logs.retention_badge", "Retención {days}d · SQLite", mapOf("days" to retDays))} · " +
+                                    "${I18nDictionary.t(ctx, "native_logs.entries_count", "{count} entradas", mapOf("count" to totalRet))} · " +
+                                    "${I18nDictionary.t(ctx, "native_logs.devices_count", "{count} dispositivos", mapOf("count" to nlDevices.size))}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Ubuntu ${nlCountsPlat?.optInt("ubuntu", 0) ?: 0} · Android ${nlCountsPlat?.optInt("android", 0) ?: 0} · TV ${nlCountsPlat?.optInt("android_tv", 0) ?: 0} · Errors ${nlCountsLvl?.optInt("ERROR", 0) ?: 0}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    enabled = !uploadingNativeLogs && activeUrl.isNotBlank(),
+                                    onClick = {
+                                        scope.launch {
+                                            uploadingNativeLogs = true
+                                            val (okUp, cnt) = NativeLogUploader.flushNow(ctx, apiService, activeUrl, includeRecent = true)
+                                            uploadingNativeLogs = false
+                                            onToast(
+                                                if (okUp) {
+                                                    if (cnt > 0) I18nDictionary.t(ctx, "native_logs.uploaded_ok", "{count} registros subidos al servidor", mapOf("count" to cnt))
+                                                    else I18nDictionary.t(ctx, "native_logs.uploaded_empty", "Sin registros nuevos pendientes de subir")
+                                                } else I18nDictionary.t(ctx, "native_logs.load_error", "Error subiendo logs")
+                                            )
+                                            reloadNativeLogs()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1.3f)
+                                ) {
+                                    Text(
+                                        if (uploadingNativeLogs) I18nDictionary.t(ctx, "native_logs.uploading", "Subiendo...")
+                                        else I18nDictionary.t(ctx, "native_logs.upload_now_btn", "Subir logs"),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { scope.launch { reloadNativeLogs() } },
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Text(I18nDictionary.t(ctx, "console.refresh_btn", "Actualizar"), fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    enabled = totalRet > 0,
+                                    onClick = {
+                                        confirmReq = Triple(
+                                            I18nDictionary.t(ctx, "native_logs.clear_confirm_title", "¿Eliminar los logs de apps nativas?"),
+                                            I18nDictionary.t(ctx, "native_logs.clear_confirm_desc", "Se borrarán permanentemente los registros del filtro actual."),
+                                            {
+                                                scope.launch {
+                                                    val qPart = if (nlogPlatform != "all") "?platform=$nlogPlatform" else ""
+                                                    val (r, c) = apiService.apiDeleteJson(activeUrl, "/api/native-logs$qPart")
+                                                    val delCnt = r?.optInt("deleted", 0) ?: 0
+                                                    onToast(
+                                                        if (c in 200..299 && r?.optBoolean("ok", true) != false) {
+                                                            I18nDictionary.t(ctx, "native_logs.cleared_ok", "{count} registros eliminados", mapOf("count" to delCnt))
+                                                        } else {
+                                                            formatApiError(r, c, "Error")
+                                                        }
+                                                    )
+                                                    reloadNativeLogs()
+                                                }
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Text(I18nDictionary.t(ctx, "native_logs.clear_btn", "Limpiar"), color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "all" to I18nDictionary.t(ctx, "native_logs.platform_all", "Todas"),
+                            "ubuntu" to I18nDictionary.t(ctx, "native_logs.platform_ubuntu", "Ubuntu"),
+                            "android" to I18nDictionary.t(ctx, "native_logs.platform_android", "Android"),
+                            "android_tv" to I18nDictionary.t(ctx, "native_logs.platform_android_tv", "Android TV")
+                        ).forEach { (pid, lbl) ->
+                            FilterChip(selected = nlogPlatform == pid, onClick = { nlogPlatform = pid }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("1h", "6h", "24h", "7d").forEach { w ->
+                            FilterChip(selected = nlogWindow == w, onClick = { nlogWindow = w }, label = { Text(w, fontSize = 11.sp) })
+                        }
+                        listOf("ALL", "DEBUG", "INFO", "WARN", "ERROR").forEach { lv ->
+                            FilterChip(selected = nlogLevel == lv, onClick = { nlogLevel = lv }, label = { Text(lv, fontSize = 11.sp) })
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = nlogQuery,
+                        onValueChange = { nlogQuery = it },
+                        placeholder = { Text(I18nDictionary.t(ctx, "native_logs.search_placeholder", "Filtrar logs de apps...")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (nlEntries.isEmpty()) {
+                                Text(
+                                    I18nDictionary.t(ctx, "native_logs.empty", "Todavía no se han recibido logs de aplicaciones nativas."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                nlEntries.takeLast(80).reversed().forEach { e ->
+                                    val pTag = when (e.optString("platform", "").lowercase(Locale.ROOT)) {
+                                        "android_tv" -> "TV"
+                                        "android" -> "AND"
+                                        else -> "UBU"
+                                    }
+                                    val lvlStr = e.optString("level", "INFO")
+                                    val devStr = e.optString("device_name", "").ifBlank { e.optString("device_id", "app") }
+                                    val verStr = e.optString("app_version", "").let { if (it.isNotBlank()) " v$it" else "" }
+                                    Text(
+                                        "${e.optString("time_str", "")} [$pTag][$lvlStr] $devStr$verStr [${e.optString("tag", "app")}] ${e.optString("message", "")}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = if (lvlStr == "ERROR") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }

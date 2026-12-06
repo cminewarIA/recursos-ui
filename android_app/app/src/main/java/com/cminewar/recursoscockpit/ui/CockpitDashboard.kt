@@ -276,6 +276,7 @@ fun CockpitDashboard(
             GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
             GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),
             GlobalSearchHit("Consola en Vivo y Fallos IA", "Sistema · Logs 24h y diagnóstico IA", "Vista", 4, "console"),
+            GlobalSearchHit("Logs de Apps Nativas", "Sistema · Registros Ubuntu, Android y TV", "Vista", 4, "native-logs"),
             GlobalSearchHit("Manual y Ajustes", "Sistema · Tema, idioma OTA y servidor", "Vista", 4, "prefs")
         )
         quickViews.filter {

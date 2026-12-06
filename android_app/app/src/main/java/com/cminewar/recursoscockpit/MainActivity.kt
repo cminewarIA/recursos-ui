@@ -218,6 +218,7 @@ class MainActivity : ComponentActivity() {
         }
         apiService = ApiService(applicationContext, securePreferences)
         discoveryManager = DiscoveryManager(apiService, securePreferences)
+        NativeLogUploader.installCrashHandler(applicationContext)
 
         setContent {
             val dictRevision = I18nDictionary.catalogRevision
@@ -357,6 +358,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val remoteApp = apiService.fetchUiAppearance(endpoint.url)
                                 applyRemoteAppearance(remoteApp)
+                            }
+                            lifecycleScope.launch {
+                                NativeLogUploader.log("INFO", "connection", "Conectado a ${endpoint.url} (${endpoint.mode})")
+                                NativeLogUploader.flushNow(applicationContext, apiService, endpoint.url, includeRecent = false)
                             }
                         }
                     } else if (endpoint.mode == ConnectionMode.REVOKED) {
@@ -684,12 +689,21 @@ class MainActivity : ComponentActivity() {
                     }
 
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        var lastLogFlushAtMs = 0L
                         while (isActive) {
                             delay(3000)
                             if (showServerDiscoverer || connectionMode == ConnectionMode.REVOKED) {
                                 continue
                             }
                             if (activeUrl.isNotEmpty()) {
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastLogFlushAtMs >= 15000L) {
+                                    lastLogFlushAtMs = nowMs
+                                    val targetLogUrl = activeUrl
+                                    launch {
+                                        NativeLogUploader.flushNow(applicationContext, apiService, targetLogUrl, includeRecent = false)
+                                    }
+                                }
                                 val (dataObj, isRevoked) = apiService.fetchRawMetrics(activeUrl)
                                 if (isRevoked) {
                                     rawMetrics = null

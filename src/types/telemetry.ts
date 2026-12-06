@@ -1128,6 +1128,54 @@ export interface ServiceConsoleLogsResponse {
   error?: string;
 }
 
+export type NativeLogPlatform = 'ubuntu' | 'android' | 'android_tv' | string;
+
+export interface NativeClientLogEntry {
+  id: number;
+  ts: number;
+  time_str: string;
+  device_id: string;
+  device_name: string;
+  platform: NativeLogPlatform;
+  app_version: string;
+  client_ip: string;
+  level: 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | string;
+  tag: string;
+  message: string;
+}
+
+export interface NativeClientLogDeviceSummary {
+  device_id: string;
+  platform: NativeLogPlatform;
+  device_name: string;
+  app_version: string;
+  client_ip: string;
+  count: number;
+  last_ts: number;
+}
+
+export interface NativeClientLogsResponse {
+  ok: boolean;
+  retention_days: number;
+  window: string;
+  last_id: number;
+  total_retained: number;
+  counts_by_platform?: {
+    ubuntu?: number;
+    android?: number;
+    android_tv?: number;
+  };
+  counts_by_level?: {
+    DEBUG?: number;
+    INFO?: number;
+    WARN?: number;
+    ERROR?: number;
+  };
+  devices: NativeClientLogDeviceSummary[];
+  entries: NativeClientLogEntry[];
+  error?: string;
+}
+
 export interface GithubNativeAssetInfo {
   version: string;
   local_version: string;
