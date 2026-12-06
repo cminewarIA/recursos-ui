@@ -14708,6 +14708,18 @@ def get_videoface_full_status():
                     "mode": str(r["mode"] or ""),
                     "notes": str(r["notes"] or ""),
                 })
+            best_crop_by_group = {}
+            for cr in conn.execute("""
+                SELECT group_no, id
+                FROM unmatched_clusters
+                WHERE promoted_to IS NULL AND group_no IS NOT NULL
+                  AND crop_jpeg IS NOT NULL AND length(crop_jpeg) > 0
+                ORDER BY group_no ASC, observations DESC, id ASC
+            """).fetchall():
+                gno_c = int(cr["group_no"])
+                if gno_c not in best_crop_by_group:
+                    best_crop_by_group[gno_c] = int(cr["id"])
+
             group_rows = conn.execute("""
                 SELECT
                     group_no,
@@ -14722,16 +14734,13 @@ def get_videoface_full_status():
                 WHERE promoted_to IS NULL AND group_no IS NOT NULL
                 GROUP BY group_no
                 ORDER BY videos_count DESC, total_observations DESC, group_no ASC
-                LIMIT 24
             """).fetchall()
             for gr in group_rows:
-                crop_row = conn.execute(
-                    "SELECT id FROM unmatched_clusters WHERE group_no = ? AND promoted_to IS NULL AND crop_jpeg IS NOT NULL AND length(crop_jpeg) > 0 ORDER BY observations DESC LIMIT 1",
-                    (gr["group_no"],),
-                ).fetchone()
+                gno = int(gr["group_no"])
+                crop_id = best_crop_by_group.get(gno)
                 groups_list.append({
-                    "group_no": int(gr["group_no"]),
-                    "cluster_id": int(crop_row["id"]) if crop_row else int(gr["rep_id"]),
+                    "group_no": gno,
+                    "cluster_id": crop_id if crop_id is not None else int(gr["rep_id"]),
                     "clusters_count": int(gr["clips_count"] or 0),
                     "videos_count": int(gr["videos_count"] or 0),
                     "observations": int(gr["total_observations"] or 0),
@@ -15476,6 +15485,176 @@ def execute_videoface_action(action, params):
             _sync_videoface_to_history_db(get_videoface_summary(), assigned_group=(group_no, person_name or "nuevo"))
         record_videoface_event("promote", f"group={group_no} person={person_name or 'nuevo'}", ok, msg)
         return ok, msg or ("Grupo promovido" if ok else "Error al promover grupo")
+
+    if action == "promote_batch":
+        raw_items = (params or {}).get("assignments")
+        if not isinstance(raw_items, list):
+            return False, "Formato de lote inválido.", {
+                "applied_groups": [],
+                "failed_groups": [],
+                "applied_count": 0,
+                "failed_count": 0,
+                "results": [],
+            }
+
+        dedup_map = {}
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                gno = int(item.get("group_no"))
+                if gno <= 0:
+                    continue
+            except Exception:
+                continue
+            pname = re.sub(r"[\x00-\x1f\x7f]", "", str(item.get("person_name") or "")).strip()[:120]
+            cnew = bool(item.get("create_new", False))
+            if not pname and not cnew:
+                continue
+            dedup_map[gno] = {"group_no": gno, "person_name": pname, "create_new": cnew}
+
+        if not dedup_map:
+            return False, "No hay caras con nombre o marcadas para crear.", {
+                "applied_groups": [],
+                "failed_groups": [],
+                "applied_count": 0,
+                "failed_count": 0,
+                "results": [],
+            }
+
+        _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
+        people = list(_get_immich_people_cached(cfg) or [])
+        people_by_lower = {
+            str(p.get("name") or "").strip().lower(): p
+            for p in people
+            if str(p.get("name") or "").strip() and p.get("id")
+        }
+
+        named_buckets = {}
+        anonymous_groups = []
+        for entry in dedup_map.values():
+            pname = entry["person_name"]
+            if pname:
+                key = pname.lower()
+                bucket = named_buckets.get(key)
+                if bucket is None:
+                    bucket = {"display_name": pname, "group_nos": [], "create_new": False}
+                    named_buckets[key] = bucket
+                bucket["group_nos"].append(entry["group_no"])
+                if entry["create_new"]:
+                    bucket["create_new"] = True
+            else:
+                anonymous_groups.append(entry["group_no"])
+
+        applied_groups = []
+        failed_groups = []
+        results = []
+
+        for key, bucket in named_buckets.items():
+            display_name = bucket["display_name"]
+            g_list = bucket["group_nos"]
+            cnew = bucket["create_new"]
+            matched = people_by_lower.get(key)
+            target_into = matched["id"] if matched else None
+
+            if not target_into and cnew:
+                try:
+                    new_id = _create_immich_person(cfg, display_name)
+                except Exception as exc:
+                    err_txt = f"Error creando persona '{display_name}': {str(exc)[:180]}"
+                    for gno in g_list:
+                        failed_groups.append(gno)
+                        results.append({"group_no": gno, "person_name": display_name, "ok": False, "message": err_txt})
+                    continue
+                if not new_id:
+                    err_txt = f"No se pudo crear la persona '{display_name}' en Immich."
+                    for gno in g_list:
+                        failed_groups.append(gno)
+                        results.append({"group_no": gno, "person_name": display_name, "ok": False, "message": err_txt})
+                    continue
+                target_into = new_id
+                new_person_obj = {"id": new_id, "name": display_name}
+                people.append(new_person_obj)
+                people_by_lower[key] = new_person_obj
+                _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
+            elif not target_into:
+                target_into = display_name
+
+            cmd = [ivf_bin, "promote", *[str(g) for g in g_list], f"--into={target_into}"]
+            timeout_s = min(600, max(120, 25 * len(g_list)))
+            try:
+                res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=timeout_s)
+                ok_step = (res.returncode == 0)
+                msg_step = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+            except Exception as exc:
+                ok_step, msg_step = False, str(exc)[:250]
+
+            for gno in g_list:
+                if ok_step:
+                    applied_groups.append(gno)
+                else:
+                    failed_groups.append(gno)
+                results.append({
+                    "group_no": gno,
+                    "person_name": display_name,
+                    "ok": ok_step,
+                    "message": msg_step,
+                })
+
+        if anonymous_groups:
+            cmd = [ivf_bin, "promote", *[str(g) for g in anonymous_groups]]
+            timeout_s = min(600, max(120, 25 * len(anonymous_groups)))
+            try:
+                res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=timeout_s)
+                ok_anon = (res.returncode == 0)
+                msg_anon = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+            except Exception as exc:
+                ok_anon, msg_anon = False, str(exc)[:250]
+            for gno in anonymous_groups:
+                if ok_anon:
+                    applied_groups.append(gno)
+                else:
+                    failed_groups.append(gno)
+                results.append({
+                    "group_no": gno,
+                    "person_name": "nuevo",
+                    "ok": ok_anon,
+                    "message": msg_anon,
+                })
+
+        if applied_groups:
+            latest_summary = get_videoface_summary()
+            for r_item in results:
+                if r_item.get("ok"):
+                    _sync_videoface_to_history_db(
+                        latest_summary,
+                        assigned_group=(r_item["group_no"], r_item["person_name"] or "nuevo"),
+                    )
+
+        applied_cnt = len(applied_groups)
+        failed_cnt = len(failed_groups)
+        ok_overall = applied_cnt > 0
+        if applied_cnt > 0 and failed_cnt == 0:
+            summary_msg = f"Se aplicaron {applied_cnt} grupo(s) faciales en Immich."
+        elif applied_cnt > 0 and failed_cnt > 0:
+            summary_msg = f"Se aplicaron {applied_cnt} grupo(s) y fallaron {failed_cnt}."
+        else:
+            first_err = next((r["message"] for r in results if not r["ok"] and r.get("message")), "")
+            summary_msg = first_err or "No se pudo aplicar ningún grupo del lote."
+
+        record_videoface_event(
+            "promote_batch",
+            f"applied={applied_cnt} failed={failed_cnt}",
+            ok_overall,
+            summary_msg,
+        )
+        return ok_overall, summary_msg, {
+            "applied_groups": applied_groups,
+            "failed_groups": failed_groups,
+            "applied_count": applied_cnt,
+            "failed_count": failed_cnt,
+            "results": results,
+        }
 
     if action == "delete_clusters":
         return delete_videoface_clusters(
@@ -21533,7 +21712,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.wfile.write(err_resp)
                 return
 
-            body, err_code = self._read_json_body(max_bytes=16384)
+            body, err_code = self._read_json_body(max_bytes=262144)
             if err_code:
                 self.send_response(err_code)
                 self.send_security_headers()
@@ -22405,7 +22584,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
 
-            body, err_code = self._read_json_body(max_bytes=16384)
+            body, err_code = self._read_json_body(max_bytes=262144)
             if err_code:
                 self.send_response(err_code)
                 self.send_security_headers()
@@ -22608,7 +22787,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.send_security_headers()
                 self.end_headers()
                 return
-            body, err_code = self._read_json_body(max_bytes=16384)
+            body, err_code = self._read_json_body(max_bytes=262144)
             if err_code:
                 self.send_response(err_code)
                 self.send_security_headers()

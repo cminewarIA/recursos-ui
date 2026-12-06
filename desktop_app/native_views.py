@@ -8,6 +8,7 @@ Paridad funcional completa con la interfaz web:
 - Inicio, Equipo, Red, Programas, Sistema y DeX USB alineados con server.py.
 """
 
+import concurrent.futures
 import math
 import os
 import threading
@@ -791,6 +792,9 @@ def _vf_texture_from_bytes(raw_bytes):
         return None
 
 
+_VF_IMG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+
+
 def _vf_make_async_picture(conn, path, width, height, cache_dict=None):
     pic = Gtk.Picture()
     pic.set_size_request(width, height)
@@ -802,20 +806,27 @@ def _vf_make_async_picture(conn, path, width, height, cache_dict=None):
         pic.set_paintable(cache_dict[path])
         return pic
 
-    def _req():
-        raw, code, _ct = conn.api_get_bytes(path, timeout=10.0)
-        return raw if code == 200 and raw else None
+    def _job():
+        try:
+            raw, code, _ct = conn.api_get_bytes(path, timeout=10.0)
+            data = raw if code == 200 and raw else None
+        except Exception:
+            data = None
 
-    def _done(raw):
-        tex = _vf_texture_from_bytes(raw)
-        if tex is not None:
-            if isinstance(cache_dict, dict):
-                if len(cache_dict) > 180:
-                    cache_dict.clear()
-                cache_dict[path] = tex
-            pic.set_paintable(tex)
+        def _apply():
+            tex = _vf_texture_from_bytes(data)
+            if tex is not None:
+                if isinstance(cache_dict, dict):
+                    if len(cache_dict) > 1000:
+                        for old_k in list(cache_dict.keys())[:200]:
+                            cache_dict.pop(old_k, None)
+                    cache_dict[path] = tex
+                pic.set_paintable(tex)
+            return False
 
-    _run_bg(_req, _done)
+        GLib.idle_add(_apply)
+
+    _VF_IMG_POOL.submit(_job)
     return pic
 
 
@@ -1622,8 +1633,13 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 vclusters = v.get("clusters") or []
                 vcids = [int(vc.get("cluster_id")) for vc in vclusters if vc.get("cluster_id")]
                 if vclusters:
-                    strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                    for vc in vclusters[:10]:
+                    strip = Gtk.FlowBox()
+                    strip.set_selection_mode(Gtk.SelectionMode.NONE)
+                    strip.set_min_children_per_line(2)
+                    strip.set_max_children_per_line(8)
+                    strip.set_row_spacing(6)
+                    strip.set_column_spacing(6)
+                    for vc in vclusters:
                         vcid = int(vc.get("cluster_id") or 0)
                         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                         vpic = _vf_make_async_picture(
@@ -3772,6 +3788,11 @@ class ProgramsView(Gtk.Box):
         self._vf_tex_cache = {}
         self._vf_assign_inputs = {}
         self._vf_create_new = {}
+        self._vf_bulk_mode = False
+        self._vf_bulk_selected = set()
+        self._vf_bulk_fill_name = ""
+        self._vf_bulk_fill_create_new = False
+        self._vf_group_ready_badges = {}
         self._vf_loading = False
         self._vf_busy = False
         self._vf_groups_rendered = False
@@ -4065,6 +4086,26 @@ class ProgramsView(Gtk.Box):
         self.videoface_groups_grp = Adw.PreferencesGroup(
             title=i18n_t("apps.videoface.groups_title", fallback="Grupos faciales pendientes de asignar")
         )
+        hdr_bulk_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._vf_btn_bulk_mode = Gtk.ToggleButton(
+            label=i18n_t("apps.videoface.bulk_mode_btn", fallback="Nombrar varias")
+        )
+        self._vf_btn_bulk_mode.connect("toggled", self._on_vf_bulk_mode_toggled)
+        self._vf_btn_bulk_apply = Gtk.Button(
+            label=i18n_t("apps.videoface.bulk_apply_btn", params={"count": 0}, fallback="Aplicar nombres (0)")
+        )
+        self._vf_btn_bulk_apply.add_css_class("suggested-action")
+        self._vf_btn_bulk_apply.set_visible(False)
+        self._vf_btn_bulk_apply.connect("clicked", lambda _b: self._apply_vf_bulk_assignments())
+        self._vf_btn_bulk_clear = Gtk.Button(
+            label=i18n_t("apps.videoface.bulk_clear_btn", fallback="Limpiar")
+        )
+        self._vf_btn_bulk_clear.set_visible(False)
+        self._vf_btn_bulk_clear.connect("clicked", lambda _b: self._clear_vf_bulk_drafts())
+        hdr_bulk_box.append(self._vf_btn_bulk_mode)
+        hdr_bulk_box.append(self._vf_btn_bulk_apply)
+        hdr_bulk_box.append(self._vf_btn_bulk_clear)
+        self.videoface_groups_grp.set_header_suffix(hdr_bulk_box)
         self.videoface_groups_grp.add(self.videoface_groups_list)
         media_box.append(self.videoface_groups_grp)
 
@@ -4425,6 +4466,102 @@ class ProgramsView(Gtk.Box):
         else:
             self._videoface_action("start")
 
+    def _get_vf_pending_assignments(self):
+        groups = (self._vf_status.get("groups") or []) if isinstance(self._vf_status, dict) else []
+        out = []
+        for grp in groups:
+            gno = int(grp.get("group_no") or 0)
+            if gno <= 0:
+                continue
+            pname = str(self._vf_assign_inputs.get(gno, "") or "").strip()
+            cnew = bool(self._vf_create_new.get(gno, False))
+            if pname or cnew:
+                out.append({"group_no": gno, "person_name": pname, "create_new": cnew})
+        return out
+
+    def _update_vf_bulk_controls(self):
+        pending = self._get_vf_pending_assignments()
+        cnt = len(pending)
+        busy = self._vf_busy
+        self._vf_btn_bulk_mode.set_sensitive(not busy)
+        if self._vf_btn_bulk_mode.get_active():
+            self._vf_btn_bulk_mode.set_label(i18n_t("apps.videoface.bulk_mode_exit", fallback="Salir de lote"))
+        else:
+            self._vf_btn_bulk_mode.set_label(i18n_t("apps.videoface.bulk_mode_btn", fallback="Nombrar varias"))
+        apply_lbl = (
+            i18n_t("apps.videoface.bulk_applying", params={"count": cnt}, fallback=f"Aplicando {cnt} caras…")
+            if busy and cnt > 0
+            else i18n_t("apps.videoface.bulk_apply_btn", params={"count": cnt}, fallback=f"Aplicar nombres ({cnt})")
+        )
+        self._vf_btn_bulk_apply.set_label(apply_lbl)
+        self._vf_btn_bulk_apply.set_visible(cnt > 0)
+        self._vf_btn_bulk_apply.set_sensitive((not busy) and cnt > 0)
+        self._vf_btn_bulk_clear.set_visible(cnt > 0)
+        self._vf_btn_bulk_clear.set_sensitive((not busy) and cnt > 0)
+        for gno, badge in list(self._vf_group_ready_badges.items()):
+            ready = bool(str(self._vf_assign_inputs.get(gno, "") or "").strip() or self._vf_create_new.get(gno, False))
+            badge.set_visible(ready)
+        if hasattr(self, "_vf_bulk_fill_btn") and self._vf_bulk_fill_btn is not None:
+            scnt = len(self._vf_bulk_selected)
+            self._vf_bulk_fill_btn.set_label(
+                i18n_t("apps.videoface.bulk_fill_btn", params={"count": scnt}, fallback=f"Rellenar ({scnt})")
+            )
+            has_fill = bool(str(self._vf_bulk_fill_name or "").strip() or self._vf_bulk_fill_create_new)
+            self._vf_bulk_fill_btn.set_sensitive((not busy) and scnt > 0 and has_fill)
+        if hasattr(self, "_vf_bulk_sel_lbl") and self._vf_bulk_sel_lbl is not None:
+            scnt = len(self._vf_bulk_selected)
+            self._vf_bulk_sel_lbl.set_visible(scnt > 0)
+            self._vf_bulk_sel_lbl.set_label(
+                i18n_t("apps.videoface.bulk_selected_count", params={"count": scnt}, fallback=f"{scnt} seleccionadas")
+            )
+        if hasattr(self, "_vf_bulk_ready_lbl") and self._vf_bulk_ready_lbl is not None:
+            self._vf_bulk_ready_lbl.set_label(
+                i18n_t("apps.videoface.bulk_ready_count", params={"count": cnt}, fallback=f"{cnt} listas para aplicar")
+            )
+        if hasattr(self, "_vf_bulk_bottom_apply") and self._vf_bulk_bottom_apply is not None:
+            self._vf_bulk_bottom_apply.set_label(apply_lbl)
+            self._vf_bulk_bottom_apply.set_sensitive((not busy) and cnt > 0)
+        if hasattr(self, "_vf_bulk_bottom_row") and self._vf_bulk_bottom_row is not None:
+            groups_len = len((self._vf_status.get("groups") or []) if isinstance(self._vf_status, dict) else [])
+            self._vf_bulk_bottom_row.set_visible(groups_len > 6 and cnt > 0)
+        if hasattr(self, "_vf_bulk_bottom_lbl") and self._vf_bulk_bottom_lbl is not None:
+            self._vf_bulk_bottom_lbl.set_label(
+                i18n_t("apps.videoface.bulk_ready_count", params={"count": cnt}, fallback=f"{cnt} listas para aplicar")
+            )
+
+    def _on_vf_bulk_mode_toggled(self, btn):
+        new_mode = bool(btn.get_active())
+        if new_mode == self._vf_bulk_mode:
+            return
+        self._vf_bulk_mode = new_mode
+        self._render_videoface(force_groups=True)
+
+    def _clear_vf_bulk_drafts(self):
+        self._vf_assign_inputs = {}
+        self._vf_create_new = {}
+        self._vf_bulk_selected = set()
+        self._render_videoface(force_groups=True)
+
+    def _apply_vf_bulk_fill(self, forced_name=None):
+        resolved = str(forced_name if forced_name is not None else self._vf_bulk_fill_name or "").strip()
+        if not self._vf_bulk_selected or (not resolved and not self._vf_bulk_fill_create_new):
+            return
+        for gno in list(self._vf_bulk_selected):
+            if resolved:
+                self._vf_assign_inputs[gno] = resolved
+            if self._vf_bulk_fill_create_new:
+                self._vf_create_new[gno] = True
+        self._vf_bulk_selected = set()
+        self._vf_bulk_fill_name = ""
+        self._vf_bulk_fill_create_new = False
+        self._render_videoface(force_groups=True)
+
+    def _apply_vf_bulk_assignments(self):
+        assignments = self._get_vf_pending_assignments()
+        if not assignments or self._vf_busy:
+            return
+        self._videoface_action("promote_batch", {"assignments": assignments})
+
     def _set_vf_buttons_sensitive(self, scanning=False, has_pending=False):
         busy = self._vf_busy
         self._vf_btn_toggle.set_sensitive(not busy)
@@ -4434,6 +4571,7 @@ class ProgramsView(Gtk.Box):
         self._vf_btn_commit.set_visible(has_pending)
         self._vf_btn_chk.set_sensitive(not busy)
         self._vf_btn_ref.set_sensitive(not self._vf_loading)
+        self._update_vf_bulk_controls()
 
     def _videoface_action(self, action, extra=None):
         if self._vf_busy:
@@ -4443,18 +4581,49 @@ class ProgramsView(Gtk.Box):
         payload = {"action": action}
         if isinstance(extra, dict):
             payload.update(extra)
+        req_timeout = 300.0 if action == "promote_batch" else 20.0
 
         def _done(res):
             self._vf_busy = False
-            self.on_toast(
-                _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
-                if _is_http_ok(res)
-                else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
-            )
+            body = _resp_body(res)
+            if action == "promote_batch" and isinstance(body, dict):
+                applied = body.get("applied_groups")
+                if not isinstance(applied, list) and _is_http_ok(res):
+                    applied = [a.get("group_no") for a in (payload.get("assignments") or []) if a.get("group_no")]
+                for gno in (applied or []):
+                    try:
+                        gi = int(gno)
+                    except Exception:
+                        continue
+                    self._vf_assign_inputs.pop(gi, None)
+                    self._vf_create_new.pop(gi, None)
+                    self._vf_bulk_selected.discard(gi)
+                app_cnt = int(body.get("applied_count") or len(applied or []))
+                fail_cnt = int(body.get("failed_count") or 0)
+                if app_cnt > 0 and fail_cnt > 0:
+                    self.on_toast(
+                        i18n_t(
+                            "apps.videoface.bulk_partial_warn",
+                            params={"applied": app_cnt, "failed": fail_cnt},
+                            fallback=f"Se aplicaron {app_cnt} grupo(s) y fallaron {fail_cnt}.",
+                        )
+                    )
+                else:
+                    self.on_toast(
+                        _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
+                        if _is_http_ok(res)
+                        else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
+                    )
+            else:
+                self.on_toast(
+                    _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
+                    if _is_http_ok(res)
+                    else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
+                )
             self.refresh_videoface_status()
 
         _run_bg(
-            lambda: self.conn.api_post("/api/videoface/action", payload, timeout=20.0),
+            lambda: self.conn.api_post("/api/videoface/action", payload, timeout=req_timeout),
             _done,
         )
 
@@ -4729,7 +4898,15 @@ class ProgramsView(Gtk.Box):
         _clear_list_box(self.videoface_groups_list)
         _clear_list_box(self.videoface_tech_list)
 
-        # Grupos faciales pendientes con autocompletado e inspector visual
+        # Grupos faciales pendientes completos con nombrado masivo por lote
+        self._vf_group_ready_badges = {}
+        self._vf_bulk_fill_btn = None
+        self._vf_bulk_sel_lbl = None
+        self._vf_bulk_ready_lbl = None
+        self._vf_bulk_bottom_apply = None
+        self._vf_bulk_bottom_row = None
+        self._vf_bulk_bottom_lbl = None
+
         groups = st.get("groups") or []
         people = st.get("people") or []
         self.videoface_groups_grp.set_title(
@@ -4740,7 +4917,75 @@ class ProgramsView(Gtk.Box):
                 Adw.ActionRow(title=i18n_t("apps.videoface.groups_empty", fallback="No hay grupos desconocidos pendientes de revisión."))
             )
         else:
-            for grp in groups[:24]:
+            if self._vf_bulk_mode:
+                bulk_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                bulk_card.set_margin_top(10)
+                bulk_card.set_margin_bottom(10)
+                bulk_card.set_margin_start(12)
+                bulk_card.set_margin_end(12)
+
+                hint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                lbl_hint = Gtk.Label(
+                    label=i18n_t("apps.videoface.bulk_hint", fallback="Escribe nombres en varias caras o marca varias iguales para rellenarlas juntas y aplícalas de una vez."),
+                    xalign=0,
+                )
+                lbl_hint.add_css_class("caption")
+                lbl_hint.set_wrap(True)
+                lbl_hint.set_hexpand(True)
+                hint_row.append(lbl_hint)
+
+                self._vf_bulk_sel_lbl = Gtk.Label(xalign=1)
+                self._vf_bulk_sel_lbl.add_css_class("caption")
+                hint_row.append(self._vf_bulk_sel_lbl)
+
+                self._vf_bulk_ready_lbl = Gtk.Label(xalign=1)
+                self._vf_bulk_ready_lbl.add_css_class("caption")
+                self._vf_bulk_ready_lbl.add_css_class("accent")
+                hint_row.append(self._vf_bulk_ready_lbl)
+                bulk_card.append(hint_row)
+
+                fill_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                ac_fill = ImmichPersonAutocompleteBox(
+                    conn=self.conn,
+                    people=people,
+                    tex_cache=self._vf_tex_cache,
+                    initial_value=str(self._vf_bulk_fill_name or ""),
+                    on_change=lambda v: (
+                        setattr(self, "_vf_bulk_fill_name", v),
+                        self._update_vf_bulk_controls(),
+                    ),
+                    on_submit=lambda nm: self._apply_vf_bulk_fill(nm),
+                )
+                ac_fill.entry.set_placeholder_text(
+                    i18n_t("apps.videoface.bulk_fill_placeholder", fallback="Nombre para las caras seleccionadas...")
+                )
+                chk_fill_new = Gtk.CheckButton(
+                    label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe")
+                )
+                chk_fill_new.set_active(bool(self._vf_bulk_fill_create_new))
+                chk_fill_new.set_valign(Gtk.Align.START)
+                chk_fill_new.connect(
+                    "toggled",
+                    lambda cb: (
+                        setattr(self, "_vf_bulk_fill_create_new", cb.get_active()),
+                        self._update_vf_bulk_controls(),
+                    ),
+                )
+                self._vf_bulk_fill_btn = Gtk.Button(
+                    label=i18n_t("apps.videoface.bulk_fill_btn", params={"count": len(self._vf_bulk_selected)}, fallback=f"Rellenar ({len(self._vf_bulk_selected)})")
+                )
+                self._vf_bulk_fill_btn.set_valign(Gtk.Align.START)
+                self._vf_bulk_fill_btn.connect("clicked", lambda _b, a=ac_fill: self._apply_vf_bulk_fill(a.get_resolved_text()))
+                fill_row.append(ac_fill)
+                fill_row.append(chk_fill_new)
+                fill_row.append(self._vf_bulk_fill_btn)
+                bulk_card.append(fill_row)
+
+                row_bulk = Gtk.ListBoxRow()
+                row_bulk.set_child(bulk_card)
+                self.videoface_groups_list.append(row_bulk)
+
+            for grp in groups:
                 gno = int(grp.get("group_no") or 0)
                 cid = int(grp.get("cluster_id") or 0)
                 dist_txt = f" · dist {float(grp['best_distance']):.3f}" if grp.get("best_distance") is not None else ""
@@ -4767,12 +5012,36 @@ class ProgramsView(Gtk.Box):
 
                 info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 info_col.set_hexpand(True)
+
+                title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
                 lbl_g = Gtk.Label(
                     label=f"{i18n_t('apps.videoface.group_label', params={'n': gno}, fallback=f'Grupo #{gno}')}{dist_txt}",
                     xalign=0,
                 )
                 lbl_g.add_css_class("heading")
-                info_col.append(lbl_g)
+                lbl_g.set_hexpand(True)
+                title_row.append(lbl_g)
+
+                lbl_ready = Gtk.Label(label=i18n_t("apps.videoface.bulk_ready_badge", fallback="Lista"))
+                lbl_ready.add_css_class("caption")
+                lbl_ready.add_css_class("accent")
+                title_row.append(lbl_ready)
+                self._vf_group_ready_badges[gno] = lbl_ready
+
+                if self._vf_bulk_mode:
+                    chk_sel = Gtk.CheckButton()
+                    chk_sel.set_active(gno in self._vf_bulk_selected)
+                    chk_sel.set_tooltip_text(i18n_t("apps.videoface.bulk_select_card", fallback="Seleccionar cara"))
+                    chk_sel.connect(
+                        "toggled",
+                        lambda cb, n=gno: (
+                            self._vf_bulk_selected.add(n) if cb.get_active() else self._vf_bulk_selected.discard(n),
+                            self._update_vf_bulk_controls(),
+                        ),
+                    )
+                    title_row.append(chk_sel)
+
+                info_col.append(title_row)
 
                 btn_inspect = Gtk.Button(
                     label=i18n_t(
@@ -4792,41 +5061,87 @@ class ProgramsView(Gtk.Box):
                 chk = Gtk.CheckButton(label=i18n_t("apps.videoface.create_new_person", fallback="Crear nueva si no existe"))
                 chk.set_active(bool(self._vf_create_new.get(gno, False)))
                 chk.set_valign(Gtk.Align.START)
-                chk.connect("toggled", lambda cb, n=gno: self._vf_create_new.__setitem__(n, cb.get_active()))
+                chk.connect(
+                    "toggled",
+                    lambda cb, n=gno: (
+                        self._vf_create_new.__setitem__(n, cb.get_active()),
+                        self._update_vf_bulk_controls(),
+                    ),
+                )
 
                 ac_box = ImmichPersonAutocompleteBox(
                     conn=self.conn,
                     people=people,
                     tex_cache=self._vf_tex_cache,
                     initial_value=str(self._vf_assign_inputs.get(gno, "")),
-                    on_change=lambda val, n=gno: self._vf_assign_inputs.__setitem__(n, val),
-                    on_submit=lambda nm, n=gno, c=chk: self._videoface_action(
-                        "promote",
-                        {"group_no": n, "person_name": nm, "create_new": c.get_active()},
-                    ) if (nm or c.get_active()) else None,
-                )
-
-                btn_asg = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
-                btn_asg.add_css_class("suggested-action")
-                btn_asg.set_valign(Gtk.Align.START)
-                btn_asg.connect(
-                    "clicked",
-                    lambda _b, n=gno, a=ac_box, c=chk: (
-                        lambda nm: self._videoface_action(
-                            "promote",
-                            {"group_no": n, "person_name": nm, "create_new": c.get_active()},
-                        ) if (nm or c.get_active()) else None
-                    )(a.get_resolved_text()),
+                    on_change=lambda val, n=gno: (
+                        self._vf_assign_inputs.__setitem__(n, val),
+                        self._update_vf_bulk_controls(),
+                    ),
+                    on_submit=lambda nm, n=gno, c=chk: (
+                        (
+                            self._vf_assign_inputs.__setitem__(n, nm),
+                            self._update_vf_bulk_controls(),
+                        )
+                        if self._vf_bulk_mode
+                        else (
+                            self._videoface_action(
+                                "promote",
+                                {"group_no": n, "person_name": nm, "create_new": c.get_active()},
+                            )
+                            if (nm or c.get_active())
+                            else None
+                        )
+                    ),
                 )
 
                 assign_row.append(ac_box)
                 assign_row.append(chk)
-                assign_row.append(btn_asg)
+                if not self._vf_bulk_mode:
+                    btn_asg = Gtk.Button(label=i18n_t("apps.videoface.btn_assign", fallback="Asignar"))
+                    btn_asg.add_css_class("suggested-action")
+                    btn_asg.set_valign(Gtk.Align.START)
+                    btn_asg.connect(
+                        "clicked",
+                        lambda _b, n=gno, a=ac_box, c=chk: (
+                            lambda nm: self._videoface_action(
+                                "promote",
+                                {"group_no": n, "person_name": nm, "create_new": c.get_active()},
+                            ) if (nm or c.get_active()) else None
+                        )(a.get_resolved_text()),
+                    )
+                    assign_row.append(btn_asg)
                 card.append(assign_row)
 
                 row_g = Gtk.ListBoxRow()
                 row_g.set_child(card)
                 self.videoface_groups_list.append(row_g)
+
+            if len(groups) > 6:
+                bottom_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                bottom_box.set_margin_top(10)
+                bottom_box.set_margin_bottom(10)
+                bottom_box.set_margin_start(12)
+                bottom_box.set_margin_end(12)
+                self._vf_bulk_bottom_lbl = Gtk.Label(xalign=0)
+                self._vf_bulk_bottom_lbl.add_css_class("caption")
+                self._vf_bulk_bottom_lbl.add_css_class("accent")
+                self._vf_bulk_bottom_lbl.set_hexpand(True)
+                btn_bot_clr = Gtk.Button(label=i18n_t("apps.videoface.bulk_clear_btn", fallback="Limpiar"))
+                btn_bot_clr.connect("clicked", lambda _b: self._clear_vf_bulk_drafts())
+                self._vf_bulk_bottom_apply = Gtk.Button(
+                    label=i18n_t("apps.videoface.bulk_apply_btn", params={"count": 0}, fallback="Aplicar nombres (0)")
+                )
+                self._vf_bulk_bottom_apply.add_css_class("suggested-action")
+                self._vf_bulk_bottom_apply.connect("clicked", lambda _b: self._apply_vf_bulk_assignments())
+                bottom_box.append(self._vf_bulk_bottom_lbl)
+                bottom_box.append(btn_bot_clr)
+                bottom_box.append(self._vf_bulk_bottom_apply)
+                self._vf_bulk_bottom_row = Gtk.ListBoxRow()
+                self._vf_bulk_bottom_row.set_child(bottom_box)
+                self.videoface_groups_list.append(self._vf_bulk_bottom_row)
+
+        self._update_vf_bulk_controls()
 
         # Desglose técnico: ejecuciones con Deshacer + logs en vivo
         runs = st.get("runs") or []

@@ -3,6 +3,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -23,6 +24,7 @@ import {
   Undo2,
   User,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -113,12 +115,37 @@ const AuthThumb: React.FC<{
   alt: string;
   className: string;
   fallback: React.ReactNode;
-}> = ({ url, enabled, alt, className, fallback }) => {
+  eager?: boolean;
+}> = ({ url, enabled, alt, className, fallback, eager = false }) => {
   const [src, setSrc] = useState<string>('');
+  const [isVisible, setIsVisible] = useState<boolean>(
+    eager || typeof IntersectionObserver === 'undefined'
+  );
+  const holderRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (isVisible || eager || !enabled || !url) return;
+    const node = holderRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isVisible, eager, enabled, url]);
 
   useEffect(() => {
     setSrc('');
-    if (!enabled || !url) {
+    if (!enabled || !url || !isVisible) {
       return;
     }
     let active = true;
@@ -146,9 +173,15 @@ const AuthThumb: React.FC<{
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [url, enabled]);
+  }, [url, enabled, isVisible]);
 
-  if (!src) return <>{fallback}</>;
+  if (!src) {
+    return (
+      <span ref={holderRef} className="inline-flex">
+        {fallback}
+      </span>
+    );
+  }
   return <img src={src} alt={alt} className={className} />;
 };
 
@@ -339,7 +372,8 @@ const ImmichPersonAutocomplete: React.FC<{
   placeholder: string;
   onChange: (nextVal: string) => void;
   onSubmit?: (finalVal: string) => void;
-}> = ({ value, people, placeholder, onChange, onSubmit }) => {
+  isGroupInput?: boolean;
+}> = ({ value, people, placeholder, onChange, onSubmit, isGroupInput = false }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
@@ -461,6 +495,7 @@ const ImmichPersonAutocomplete: React.FC<{
           ref={inputRef}
           type="text"
           value={value}
+          data-vf-group-input={isGroupInput ? 'true' : undefined}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
             onChange(e.target.value);
@@ -517,6 +552,7 @@ const ImmichPersonAutocomplete: React.FC<{
                     url={`/api/videoface/person-thumb?person_id=${encodeURIComponent(person.id)}`}
                     enabled={Boolean(person.has_thumb)}
                     alt={person.name}
+                    eager
                     className="h-6 w-6 shrink-0 rounded-full object-cover border border-slate-200 dark:border-slate-700"
                     fallback={
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-200/80 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
@@ -1253,6 +1289,10 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
   const [showTechnical, setShowTechnical] = useState(false);
   const [assignInputs, setAssignInputs] = useState<Record<number, string>>({});
   const [createNewFlags, setCreateNewFlags] = useState<Record<number, boolean>>({});
+  const [bulkMode, setBulkMode] = useState(false);
+  const [bulkSelected, setBulkSelected] = useState<Set<number>>(new Set());
+  const [bulkFillName, setBulkFillName] = useState('');
+  const [bulkFillCreateNew, setBulkFillCreateNew] = useState(false);
   const [inspectGroupNo, setInspectGroupNo] = useState<number | null>(null);
   const [elapsedDriftSec, setElapsedDriftSec] = useState(0);
 
@@ -1366,6 +1406,125 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
   const runs = statusData?.runs ?? [];
   const logs = statusData?.logs ?? [];
   const historySnapshots = statusData?.history_snapshots ?? [];
+
+  const pendingAssignments = useMemo(() => {
+    const list: Array<{ group_no: number; person_name: string; create_new: boolean }> = [];
+    for (const grp of groups) {
+      const pname = (assignInputs[grp.group_no] || '').trim();
+      const cnew = Boolean(createNewFlags[grp.group_no]);
+      if (pname || cnew) {
+        list.push({
+          group_no: grp.group_no,
+          person_name: pname,
+          create_new: cnew,
+        });
+      }
+    }
+    return list;
+  }, [groups, assignInputs, createNewFlags]);
+
+  const toggleBulkSelect = (groupNo: number) => {
+    setBulkSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupNo)) next.delete(groupNo);
+      else next.add(groupNo);
+      return next;
+    });
+  };
+
+  const applyBulkFill = (forcedName?: string) => {
+    const resolved = (forcedName ?? bulkFillName).trim();
+    if (bulkSelected.size === 0 || (!resolved && !bulkFillCreateNew)) return;
+    setAssignInputs((prev) => {
+      const next = { ...prev };
+      for (const gno of bulkSelected) {
+        if (resolved) next[gno] = resolved;
+      }
+      return next;
+    });
+    if (bulkFillCreateNew) {
+      setCreateNewFlags((prev) => {
+        const next = { ...prev };
+        for (const gno of bulkSelected) {
+          next[gno] = true;
+        }
+        return next;
+      });
+    }
+    setBulkSelected(new Set());
+    setBulkFillName('');
+    setBulkFillCreateNew(false);
+  };
+
+  const clearDraftAssignments = () => {
+    setAssignInputs({});
+    setCreateNewFlags({});
+    setBulkSelected(new Set());
+  };
+
+  const runBatchPromote = async () => {
+    if (pendingAssignments.length === 0 || busyAction !== null) return;
+    setBusyAction('promote-batch');
+    try {
+      const res = await apiFetchJson<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        applied_groups?: number[];
+        failed_groups?: number[];
+        applied_count?: number;
+        failed_count?: number;
+      }>('/api/videoface/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'promote_batch',
+          assignments: pendingAssignments,
+        }),
+      });
+
+      const appliedList = Array.isArray(res.data?.applied_groups)
+        ? res.data.applied_groups
+        : res.ok
+          ? pendingAssignments.map((it) => it.group_no)
+          : [];
+      const appliedSet = new Set<number>(appliedList);
+      const appliedCnt = Number(res.data?.applied_count ?? appliedList.length);
+      const failedCnt = Number(res.data?.failed_count ?? 0);
+
+      if (appliedSet.size > 0) {
+        setAssignInputs((prev) => {
+          const next = { ...prev };
+          for (const gno of appliedSet) delete next[gno];
+          return next;
+        });
+        setCreateNewFlags((prev) => {
+          const next = { ...prev };
+          for (const gno of appliedSet) delete next[gno];
+          return next;
+        });
+        setBulkSelected((prev) => {
+          const next = new Set(prev);
+          for (const gno of appliedSet) next.delete(gno);
+          return next;
+        });
+      }
+
+      if (appliedCnt > 0 && failedCnt > 0) {
+        onNotify?.(
+          t('apps.videoface.bulk_partial_warn', { applied: appliedCnt, failed: failedCnt }),
+          true
+        );
+      } else if (res.ok) {
+        onNotify?.(res.data?.message || t('apps.videoface.action_ok'));
+      } else {
+        onNotify?.(res.data?.error || res.error || t('apps.videoface.action_error'), true);
+      }
+      await loadFullStatus();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const statusBadge = !installed
     ? t('apps.videoface.not_installed')
@@ -1822,118 +1981,318 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
             </div>
           </div>
 
-          {/* Capa 2: Revisión visual de grupos pendientes con autocompletado inteligente Immich */}
+          {/* Capa 2: Revisión visual completa de grupos pendientes con nombrado masivo por lote */}
           <div className="mt-5">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {t('apps.videoface.groups_title')} ({groups.length})
-              </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {t('apps.videoface.groups_title')} ({groups.length})
+                </h3>
+                {pendingAssignments.length > 0 && (
+                  <span className="inline-flex items-center rounded-full bg-[#1e6b38]/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1e6b38] dark:bg-[#c6f19d]/15 dark:text-[#c6f19d]">
+                    {t('apps.videoface.bulk_ready_count', { count: pendingAssignments.length })}
+                  </span>
+                )}
+              </div>
+
+              {groups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setBulkMode((v) => !v)}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                      bulkMode
+                        ? 'bg-[#1e6b38]/15 text-[#1e6b38] ring-1 ring-[#1e6b38]/40 dark:bg-[#c6f19d]/18 dark:text-[#c6f19d] dark:ring-[#c6f19d]/40'
+                        : 'cockpit-subtile text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white'
+                    }`}
+                  >
+                    {bulkMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Users className="h-3.5 w-3.5" />}
+                    <span>
+                      {bulkMode ? t('apps.videoface.bulk_mode_exit') : t('apps.videoface.bulk_mode_btn')}
+                    </span>
+                  </button>
+
+                  {pendingAssignments.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void runBatchPromote()}
+                        className="cockpit-btn-accent inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-50"
+                      >
+                        {busyAction === 'promote-batch' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {busyAction === 'promote-batch'
+                            ? t('apps.videoface.bulk_applying', { count: pendingAssignments.length })
+                            : t('apps.videoface.bulk_apply_btn', { count: pendingAssignments.length })}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={clearDraftAssignments}
+                        className="cockpit-subtile inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>{t('apps.videoface.bulk_clear_btn')}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
+
+            {bulkMode && groups.length > 0 && (
+              <div className="cockpit-subtile mb-3 space-y-2.5 rounded-2xl border border-[#1e6b38]/25 bg-[#1e6b38]/[0.04] p-3 dark:border-[#c6f19d]/25 dark:bg-[#c6f19d]/[0.05]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {t('apps.videoface.bulk_hint')}
+                  </span>
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                    {bulkSelected.size > 0 && (
+                      <span className="rounded-full bg-slate-900/10 px-2 py-0.5 font-semibold text-slate-700 dark:bg-white/10 dark:text-slate-200">
+                        {t('apps.videoface.bulk_selected_count', { count: bulkSelected.size })}
+                      </span>
+                    )}
+                    <span className="rounded-full bg-[#1e6b38]/12 px-2 py-0.5 font-semibold text-[#1e6b38] dark:bg-[#c6f19d]/15 dark:text-[#c6f19d]">
+                      {t('apps.videoface.bulk_ready_count', { count: pendingAssignments.length })}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="min-w-[210px] flex-1">
+                    <ImmichPersonAutocomplete
+                      value={bulkFillName}
+                      people={people}
+                      placeholder={t('apps.videoface.bulk_fill_placeholder')}
+                      onChange={setBulkFillName}
+                      onSubmit={(finalVal) => applyBulkFill(finalVal)}
+                    />
+                  </div>
+                  <label className="inline-flex min-h-[36px] items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bulkFillCreateNew}
+                      onChange={(e) => setBulkFillCreateNew(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    <span>{t('apps.videoface.create_new_person')}</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={
+                      busyAction !== null ||
+                      bulkSelected.size === 0 ||
+                      (!bulkFillName.trim() && !bulkFillCreateNew)
+                    }
+                    onClick={() => applyBulkFill()}
+                    className="cockpit-subtile inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-[#1e6b38] dark:text-[#c6f19d] disabled:opacity-45"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{t('apps.videoface.bulk_fill_btn', { count: bulkSelected.size })}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {groups.length === 0 ? (
               <div className="cockpit-subtile rounded-xl px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                 {t('apps.videoface.groups_empty')}
               </div>
             ) : (
-              <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(270px,1fr))]">
-                {groups.map((grp) => {
-                  const inputVal = assignInputs[grp.group_no] || '';
-                  const createNew = Boolean(createNewFlags[grp.group_no]);
-                  const handleAssign = async (forcedName?: string): Promise<boolean> => {
-                    const targetName = (forcedName ?? inputVal).trim();
-                    if (!targetName && !createNew) return false;
-                    return runAction(`promote-${grp.group_no}`, {
-                      action: 'promote',
-                      group_no: grp.group_no,
-                      person_name: targetName,
-                      create_new: createNew,
-                    });
-                  };
-                  return (
-                    <div key={grp.group_no} className="cockpit-subtile flex flex-col gap-2.5 p-3">
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setInspectGroupNo(grp.group_no)}
-                          title={t('apps.videoface.group_inspect_hint')}
-                          className="shrink-0 rounded-xl transition-all hover:ring-2 hover:ring-[#1e6b38] dark:hover:ring-[#c6f19d] cursor-pointer"
-                        >
-                          <AuthThumb
-                            url={`/api/videoface/crop?cluster_id=${grp.cluster_id}`}
-                            enabled={Boolean(grp.has_crop && grp.cluster_id)}
-                            alt={t('apps.videoface.group_label', { n: grp.group_no })}
-                            className="h-20 w-20 rounded-xl object-cover border border-slate-200/80 dark:border-slate-700/80"
-                            fallback={
-                              <div className="flex h-20 w-20 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
-                                <ScanFace className="h-7 w-7" />
-                              </div>
-                            }
-                          />
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                            {t('apps.videoface.group_label', { n: grp.group_no })}
-                          </p>
+              <>
+                <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(270px,1fr))]">
+                  {groups.map((grp) => {
+                    const inputVal = assignInputs[grp.group_no] || '';
+                    const createNew = Boolean(createNewFlags[grp.group_no]);
+                    const isReady = Boolean(inputVal.trim() || createNew);
+                    const isSelected = bulkSelected.has(grp.group_no);
+
+                    const handleAssign = async (forcedName?: string): Promise<boolean> => {
+                      const targetName = (forcedName ?? inputVal).trim();
+                      if (!targetName && !createNew) return false;
+                      return runAction(`promote-${grp.group_no}`, {
+                        action: 'promote',
+                        group_no: grp.group_no,
+                        person_name: targetName,
+                        create_new: createNew,
+                      });
+                    };
+
+                    const handleBulkFieldEnter = (finalVal: string) => {
+                      const clean = finalVal.trim();
+                      if (clean) {
+                        setAssignInputs((prev) => ({ ...prev, [grp.group_no]: clean }));
+                      }
+                      const inputs = Array.from(
+                        document.querySelectorAll<HTMLInputElement>('input[data-vf-group-input="true"]')
+                      );
+                      const idx = inputs.findIndex((el) => el === document.activeElement);
+                      if (idx >= 0 && idx + 1 < inputs.length) {
+                        inputs[idx + 1].focus();
+                      }
+                    };
+
+                    return (
+                      <div
+                        key={grp.group_no}
+                        className={`cockpit-subtile flex flex-col gap-2.5 p-3 transition-all ${
+                          isSelected || isReady
+                            ? 'ring-2 ring-[#1e6b38]/60 dark:ring-[#c6f19d]/60'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
                           <button
                             type="button"
                             onClick={() => setInspectGroupNo(grp.group_no)}
                             title={t('apps.videoface.group_inspect_hint')}
-                            className="mt-0.5 -ml-1.5 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-mono text-xs tabular-nums text-[#1e6b38] hover:bg-[#1e6b38]/10 dark:text-[#c6f19d] dark:hover:bg-[#c6f19d]/12 cursor-pointer transition-colors"
+                            className="shrink-0 rounded-xl transition-all hover:ring-2 hover:ring-[#1e6b38] dark:hover:ring-[#c6f19d] cursor-pointer"
                           >
-                            <Film className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              {t('apps.videoface.group_stats', {
-                                videos: grp.videos_count,
-                                obs: grp.observations,
-                              })}
-                            </span>
-                            <Eye className="h-3 w-3 shrink-0 opacity-75" />
+                            <AuthThumb
+                              url={`/api/videoface/crop?cluster_id=${grp.cluster_id}`}
+                              enabled={Boolean(grp.has_crop && grp.cluster_id)}
+                              alt={t('apps.videoface.group_label', { n: grp.group_no })}
+                              className="h-20 w-20 rounded-xl object-cover border border-slate-200/80 dark:border-slate-700/80"
+                              fallback={
+                                <div className="flex h-20 w-20 items-center justify-center rounded-xl bg-slate-200/70 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
+                                  <ScanFace className="h-7 w-7" />
+                                </div>
+                              }
+                            />
                           </button>
-                          {grp.best_distance !== null && grp.best_distance !== undefined && (
-                            <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-400">
-                              dist {grp.best_distance.toFixed(3)}
-                            </p>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                                {t('apps.videoface.group_label', { n: grp.group_no })}
+                              </p>
+                              <div className="flex items-center gap-1.5">
+                                {isReady && (
+                                  <span className="inline-flex items-center rounded-full bg-[#1e6b38]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#1e6b38] dark:bg-[#c6f19d]/18 dark:text-[#c6f19d]">
+                                    {t('apps.videoface.bulk_ready_badge')}
+                                  </span>
+                                )}
+                                {bulkMode && (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => toggleBulkSelect(grp.group_no)}
+                                    title={t('apps.videoface.bulk_select_card')}
+                                    aria-label={t('apps.videoface.bulk_select_card')}
+                                    className="h-4 w-4 rounded border-slate-300 accent-[#1e6b38] cursor-pointer dark:border-slate-600 dark:accent-[#c6f19d]"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setInspectGroupNo(grp.group_no)}
+                              title={t('apps.videoface.group_inspect_hint')}
+                              className="mt-0.5 -ml-1.5 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-mono text-xs tabular-nums text-[#1e6b38] hover:bg-[#1e6b38]/10 dark:text-[#c6f19d] dark:hover:bg-[#c6f19d]/12 cursor-pointer transition-colors"
+                            >
+                              <Film className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {t('apps.videoface.group_stats', {
+                                  videos: grp.videos_count,
+                                  obs: grp.observations,
+                                })}
+                              </span>
+                              <Eye className="h-3 w-3 shrink-0 opacity-75" />
+                            </button>
+                            {grp.best_distance !== null && grp.best_distance !== undefined && (
+                              <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-400">
+                                dist {grp.best_distance.toFixed(3)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-start gap-1.5">
+                          <ImmichPersonAutocomplete
+                            value={inputVal}
+                            people={people}
+                            placeholder={t('apps.videoface.person_placeholder')}
+                            isGroupInput
+                            onChange={(nextVal) =>
+                              setAssignInputs((prev) => ({ ...prev, [grp.group_no]: nextVal }))
+                            }
+                            onSubmit={(finalVal) =>
+                              bulkMode ? handleBulkFieldEnter(finalVal) : handleAssign(finalVal)
+                            }
+                          />
+                          {!bulkMode && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null || (!inputVal.trim() && !createNew)}
+                              onClick={() => handleAssign()}
+                              className="cockpit-btn-accent inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-50"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              <span>{t('apps.videoface.btn_assign')}</span>
+                            </button>
                           )}
                         </div>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={createNew}
+                            onChange={(e) =>
+                              setCreateNewFlags((prev) => ({
+                                ...prev,
+                                [grp.group_no]: e.target.checked,
+                              }))
+                            }
+                            className="rounded border-slate-300 dark:border-slate-700"
+                          />
+                          <span>{t('apps.videoface.create_new_person')}</span>
+                        </label>
                       </div>
-                      <div className="flex items-start gap-1.5">
-                        <ImmichPersonAutocomplete
-                          value={inputVal}
-                          people={people}
-                          placeholder={t('apps.videoface.person_placeholder')}
-                          onChange={(nextVal) =>
-                            setAssignInputs((prev) => ({ ...prev, [grp.group_no]: nextVal }))
-                          }
-                          onSubmit={(finalVal) => handleAssign(finalVal)}
-                        />
-                        <button
-                          type="button"
-                          disabled={busyAction !== null || (!inputVal.trim() && !createNew)}
-                          onClick={() => handleAssign()}
-                          className="cockpit-btn-accent inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-50"
-                        >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          <span>{t('apps.videoface.btn_assign')}</span>
-                        </button>
-                      </div>
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={createNew}
-                          onChange={(e) =>
-                            setCreateNewFlags((prev) => ({
-                              ...prev,
-                              [grp.group_no]: e.target.checked,
-                            }))
-                          }
-                          className="rounded border-slate-300 dark:border-slate-700"
-                        />
-                        <span>{t('apps.videoface.create_new_person')}</span>
-                      </label>
+                    );
+                  })}
+                </div>
+
+                {groups.length > 6 && pendingAssignments.length > 0 && (
+                  <div className="cockpit-subtile mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3">
+                    <span className="font-mono text-xs font-semibold text-[#1e6b38] dark:text-[#c6f19d]">
+                      {t('apps.videoface.bulk_ready_count', { count: pendingAssignments.length })}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={clearDraftAssignments}
+                        className="cockpit-subtile inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>{t('apps.videoface.bulk_clear_btn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void runBatchPromote()}
+                        className="cockpit-btn-accent inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-50"
+                      >
+                        {busyAction === 'promote-batch' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {busyAction === 'promote-batch'
+                            ? t('apps.videoface.bulk_applying', { count: pendingAssignments.length })
+                            : t('apps.videoface.bulk_apply_btn', { count: pendingAssignments.length })}
+                        </span>
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

@@ -1049,6 +1049,10 @@ internal fun NativeVideoFaceSection(
     var busyAction by remember { mutableStateOf(false) }
     var assignInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var createNewFlags by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var bulkMode by remember { mutableStateOf(false) }
+    var bulkSelected by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var bulkFillName by remember { mutableStateOf("") }
+    var bulkFillCreateNew by remember { mutableStateOf(false) }
     var inspectGroupNo by remember { mutableStateOf<Int?>(null) }
     var showTechnical by remember { mutableStateOf(false) }
     var elapsedDriftSec by remember { mutableStateOf(0) }
@@ -1107,8 +1111,9 @@ internal fun NativeVideoFaceSection(
     suspend fun runVfAction(payload: Map<String, Any?>): Boolean {
         if (activeUrl.isBlank()) return false
         busyAction = true
+        val reqTimeout = if (payload["action"] == "promote_batch") 300_000L else 20_000L
         return try {
-            val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", payload, timeoutMs = 20000L)
+            val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", payload, timeoutMs = reqTimeout)
             onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
             if (code in 200..299) {
                 reloadStatus(silent = true)
@@ -1116,6 +1121,55 @@ internal fun NativeVideoFaceSection(
             } else {
                 false
             }
+        } finally {
+            busyAction = false
+        }
+    }
+
+    suspend fun runVfBatchPromote(assignments: List<Map<String, Any?>>) {
+        if (activeUrl.isBlank() || assignments.isEmpty()) return
+        busyAction = true
+        try {
+            val payload = mapOf("action" to "promote_batch", "assignments" to assignments)
+            val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", payload, timeoutMs = 300_000L)
+            val appliedArr = r?.optJSONArray("applied_groups")
+            val appliedSet = buildSet {
+                if (appliedArr != null) {
+                    for (i in 0 until appliedArr.length()) {
+                        val g = appliedArr.optInt(i, 0)
+                        if (g > 0) add(g)
+                    }
+                } else if (code in 200..299) {
+                    assignments.forEach { (it["group_no"] as? Number)?.toInt()?.let { g -> add(g) } }
+                }
+            }
+            if (appliedSet.isNotEmpty()) {
+                assignInputs = assignInputs - appliedSet
+                createNewFlags = createNewFlags - appliedSet
+                bulkSelected = bulkSelected - appliedSet
+            }
+            val appliedCnt = r?.optInt("applied_count", appliedSet.size) ?: appliedSet.size
+            val failedCnt = r?.optInt("failed_count", 0) ?: 0
+            if (appliedCnt > 0 && failedCnt > 0) {
+                onToast(
+                    I18nDictionary.t(
+                        ctx,
+                        "apps.videoface.bulk_partial_warn",
+                        "Se aplicaron {applied} grupo(s) y fallaron {failed}.",
+                        mapOf("applied" to appliedCnt, "failed" to failedCnt)
+                    )
+                )
+            } else {
+                onToast(
+                    formatApiError(
+                        r,
+                        code,
+                        r?.optString("message")?.ifBlank { null }
+                            ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")
+                    )
+                )
+            }
+            reloadStatus(silent = true)
         } finally {
             busyAction = false
         }
@@ -1519,13 +1573,224 @@ internal fun NativeVideoFaceSection(
                     }
                 }
 
-                // Grupos faciales pendientes de asignar
+                // Grupos faciales pendientes de asignar (lista completa + nombrado masivo por lote)
+                val pendingAssignments = remember(groupsList, assignInputs, createNewFlags) {
+                    buildList {
+                        for (grp in groupsList) {
+                            val gno = grp.optInt("group_no", 0)
+                            if (gno <= 0) continue
+                            val pname = (assignInputs[gno] ?: "").trim()
+                            val cNew = createNewFlags[gno] == true
+                            if (pname.isNotEmpty() || cNew) {
+                                add(
+                                    mapOf<String, Any?>(
+                                        "group_no" to gno,
+                                        "person_name" to pname,
+                                        "create_new" to cNew
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider()
-                Text(
-                    text = "${I18nDictionary.t(ctx, "apps.videoface.groups_title", "Grupos faciales pendientes de asignar")} (${groupsList.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${I18nDictionary.t(ctx, "apps.videoface.groups_title", "Grupos faciales pendientes de asignar")} (${groupsList.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (groupsList.isNotEmpty()) {
+                        FilterChip(
+                            selected = bulkMode,
+                            enabled = !busyAction,
+                            onClick = { bulkMode = !bulkMode },
+                            label = {
+                                Text(
+                                    if (bulkMode) I18nDictionary.t(ctx, "apps.videoface.bulk_mode_exit", "Salir de lote")
+                                    else I18nDictionary.t(ctx, "apps.videoface.bulk_mode_btn", "Nombrar varias"),
+                                    fontSize = 12.sp
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (bulkMode) Icons.Filled.CheckCircle else Icons.Filled.Groups,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+
+                if (pendingAssignments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            enabled = !busyAction,
+                            modifier = Modifier.weight(1f),
+                            onClick = { scope.launch { runVfBatchPromote(pendingAssignments) } }
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (busyAction) {
+                                    I18nDictionary.t(
+                                        ctx,
+                                        "apps.videoface.bulk_applying",
+                                        "Aplicando {count} caras…",
+                                        mapOf("count" to pendingAssignments.size)
+                                    )
+                                } else {
+                                    I18nDictionary.t(
+                                        ctx,
+                                        "apps.videoface.bulk_apply_btn",
+                                        "Aplicar nombres ({count})",
+                                        mapOf("count" to pendingAssignments.size)
+                                    )
+                                }
+                            )
+                        }
+                        OutlinedButton(
+                            enabled = !busyAction,
+                            onClick = {
+                                assignInputs = emptyMap()
+                                createNewFlags = emptyMap()
+                                bulkSelected = emptySet()
+                            }
+                        ) {
+                            Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(I18nDictionary.t(ctx, "apps.videoface.bulk_clear_btn", "Limpiar"))
+                        }
+                    }
+                }
+
+                if (bulkMode && groupsList.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        tonalElevation = 4.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = I18nDictionary.t(
+                                    ctx,
+                                    "apps.videoface.bulk_hint",
+                                    "Escribe nombres en varias caras o marca varias iguales para rellenarlas juntas y aplícalas de una vez."
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = I18nDictionary.t(
+                                        ctx,
+                                        "apps.videoface.bulk_selected_count",
+                                        "{count} seleccionadas",
+                                        mapOf("count" to bulkSelected.size)
+                                    ),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    text = I18nDictionary.t(
+                                        ctx,
+                                        "apps.videoface.bulk_ready_count",
+                                        "{count} listas para aplicar",
+                                        mapOf("count" to pendingAssignments.size)
+                                    ),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            ImmichPersonAutocompleteField(
+                                value = bulkFillName,
+                                people = peopleList,
+                                apiService = apiService,
+                                activeUrl = activeUrl,
+                                placeholder = I18nDictionary.t(
+                                    ctx,
+                                    "apps.videoface.bulk_fill_placeholder",
+                                    "Nombre para las caras seleccionadas..."
+                                ),
+                                onValueChange = { bulkFillName = it },
+                                onSubmit = { resolved ->
+                                    val clean = resolved.trim()
+                                    if (bulkSelected.isNotEmpty() && (clean.isNotEmpty() || bulkFillCreateNew)) {
+                                        if (clean.isNotEmpty()) {
+                                            assignInputs = assignInputs + bulkSelected.associateWith { clean }
+                                        }
+                                        if (bulkFillCreateNew) {
+                                            createNewFlags = createNewFlags + bulkSelected.associateWith { true }
+                                        }
+                                        bulkSelected = emptySet()
+                                        bulkFillName = ""
+                                        bulkFillCreateNew = false
+                                    }
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = bulkFillCreateNew,
+                                        onCheckedChange = { bulkFillCreateNew = it }
+                                    )
+                                    Text(
+                                        text = I18nDictionary.t(ctx, "apps.videoface.create_new_person", "Crear nueva si no existe"),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                FilledTonalButton(
+                                    enabled = !busyAction && bulkSelected.isNotEmpty() && (bulkFillName.isNotBlank() || bulkFillCreateNew),
+                                    onClick = {
+                                        val clean = vfResolveImmichName(bulkFillName, peopleList).trim()
+                                        if (clean.isNotEmpty()) {
+                                            assignInputs = assignInputs + bulkSelected.associateWith { clean }
+                                        }
+                                        if (bulkFillCreateNew) {
+                                            createNewFlags = createNewFlags + bulkSelected.associateWith { true }
+                                        }
+                                        bulkSelected = emptySet()
+                                        bulkFillName = ""
+                                        bulkFillCreateNew = false
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        I18nDictionary.t(
+                                            ctx,
+                                            "apps.videoface.bulk_fill_btn",
+                                            "Rellenar ({count})",
+                                            mapOf("count" to bulkSelected.size)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (groupsList.isEmpty()) {
                     Text(
                         I18nDictionary.t(ctx, "apps.videoface.groups_empty", "No hay grupos desconocidos pendientes de revisión."),
@@ -1541,10 +1806,13 @@ internal fun NativeVideoFaceSection(
                         val hasCrop = grp.optBoolean("has_crop", false)
                         val assignVal = assignInputs[gno] ?: ""
                         val cNew = createNewFlags[gno] == true
+                        val isReady = assignVal.isNotBlank() || cNew
+                        val isSelected = gno in bulkSelected
 
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            tonalElevation = 2.dp,
+                            tonalElevation = if (isSelected || isReady) 4.dp else 2.dp,
+                            border = if (isSelected || isReady) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1564,11 +1832,44 @@ internal fun NativeVideoFaceSection(
                                             .clickable { inspectGroupNo = gno }
                                     )
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = I18nDictionary.t(ctx, "apps.videoface.group_label", "Grupo #{n}").replace("{n}", "$gno"),
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = I18nDictionary.t(ctx, "apps.videoface.group_label", "Grupo #{n}").replace("{n}", "$gno"),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (isReady) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = MaterialTheme.colorScheme.primaryContainer
+                                                    ) {
+                                                        Text(
+                                                            text = I18nDictionary.t(ctx, "apps.videoface.bulk_ready_badge", "Lista"),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (bulkMode) {
+                                                    Checkbox(
+                                                        checked = isSelected,
+                                                        onCheckedChange = { chk ->
+                                                            bulkSelected = if (chk) bulkSelected + gno else bulkSelected - gno
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
                                         TextButton(
                                             onClick = { inspectGroupNo = gno },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
@@ -1603,15 +1904,21 @@ internal fun NativeVideoFaceSection(
                                     placeholder = I18nDictionary.t(ctx, "apps.videoface.person_placeholder", "Nombre de persona en Immich..."),
                                     onValueChange = { next -> assignInputs = assignInputs + (gno to next) },
                                     onSubmit = { resolvedName ->
-                                        scope.launch {
-                                            runVfAction(
-                                                mapOf(
-                                                    "action" to "promote",
-                                                    "group_no" to gno,
-                                                    "person_name" to resolvedName,
-                                                    "create_new" to cNew
+                                        if (bulkMode) {
+                                            if (resolvedName.isNotBlank()) {
+                                                assignInputs = assignInputs + (gno to resolvedName)
+                                            }
+                                        } else {
+                                            scope.launch {
+                                                runVfAction(
+                                                    mapOf(
+                                                        "action" to "promote",
+                                                        "group_no" to gno,
+                                                        "person_name" to resolvedName,
+                                                        "create_new" to cNew
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 )
@@ -1631,27 +1938,73 @@ internal fun NativeVideoFaceSection(
                                             fontSize = 12.sp
                                         )
                                     }
-                                    Button(
-                                        enabled = !busyAction && (assignVal.isNotBlank() || cNew),
-                                        onClick = {
-                                            scope.launch {
-                                                val resolved = vfResolveImmichName(assignVal, peopleList)
-                                                runVfAction(
-                                                    mapOf(
-                                                        "action" to "promote",
-                                                        "group_no" to gno,
-                                                        "person_name" to resolved,
-                                                        "create_new" to cNew
+                                    if (!bulkMode) {
+                                        Button(
+                                            enabled = !busyAction && (assignVal.isNotBlank() || cNew),
+                                            onClick = {
+                                                scope.launch {
+                                                    val resolved = vfResolveImmichName(assignVal, peopleList)
+                                                    runVfAction(
+                                                        mapOf(
+                                                            "action" to "promote",
+                                                            "group_no" to gno,
+                                                            "person_name" to resolved,
+                                                            "create_new" to cNew
+                                                        )
                                                     )
-                                                )
+                                                }
                                             }
+                                        ) {
+                                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(I18nDictionary.t(ctx, "apps.videoface.btn_assign", "Asignar"))
                                         }
-                                    ) {
-                                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(I18nDictionary.t(ctx, "apps.videoface.btn_assign", "Asignar"))
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if (groupsList.size > 6 && pendingAssignments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                enabled = !busyAction,
+                                onClick = {
+                                    assignInputs = emptyMap()
+                                    createNewFlags = emptyMap()
+                                    bulkSelected = emptySet()
+                                }
+                            ) {
+                                Text(I18nDictionary.t(ctx, "apps.videoface.bulk_clear_btn", "Limpiar"))
+                            }
+                            Button(
+                                enabled = !busyAction,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope.launch { runVfBatchPromote(pendingAssignments) } }
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (busyAction) {
+                                        I18nDictionary.t(
+                                            ctx,
+                                            "apps.videoface.bulk_applying",
+                                            "Aplicando {count} caras…",
+                                            mapOf("count" to pendingAssignments.size)
+                                        )
+                                    } else {
+                                        I18nDictionary.t(
+                                            ctx,
+                                            "apps.videoface.bulk_apply_btn",
+                                            "Aplicar nombres ({count})",
+                                            mapOf("count" to pendingAssignments.size)
+                                        )
+                                    }
+                                )
                             }
                         }
                     }
