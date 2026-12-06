@@ -129,16 +129,23 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const triedBlobRef = useRef(false);
   const blobUrlRef = useRef<string>('');
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const activeAssetRef = useRef<string>(assetId);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abortCtrlRef.current?.abort();
+      abortCtrlRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    activeAssetRef.current = assetId;
+    abortCtrlRef.current?.abort();
+    abortCtrlRef.current = null;
     triedBlobRef.current = false;
     setPlaybackError(null);
     setLoadingFallback(false);
@@ -148,6 +155,8 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
     }
     setSrc(`/api/videoface/asset-video?asset_id=${encodeURIComponent(assetId)}`);
     return () => {
+      abortCtrlRef.current?.abort();
+      abortCtrlRef.current = null;
       if (blobUrlRef.current) {
         URL.revokeObjectURL(blobUrlRef.current);
         blobUrlRef.current = '';
@@ -178,20 +187,23 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
     setLoadingFallback(true);
     setPlaybackError(null);
     const requestedId = assetId;
+    abortCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
     void (async () => {
       try {
         const res = await fetch(
           `/api/videoface/asset-video?asset_id=${encodeURIComponent(requestedId)}`,
-          { headers: buildApiHeaders(), credentials: 'same-origin' }
+          { headers: buildApiHeaders(), credentials: 'same-origin', signal: ctrl.signal }
         );
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || ctrl.signal.aborted || activeAssetRef.current !== requestedId) return;
         if (!res.ok) {
           setLoadingFallback(false);
           setPlaybackError(`No se pudo cargar el vídeo (HTTP ${res.status}).`);
           return;
         }
         const blob = await res.blob();
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || ctrl.signal.aborted || activeAssetRef.current !== requestedId) return;
         const objUrl = URL.createObjectURL(blob);
         if (blobUrlRef.current) {
           URL.revokeObjectURL(blobUrlRef.current);
@@ -200,7 +212,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
         setLoadingFallback(false);
         setSrc(objUrl);
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || ctrl.signal.aborted || activeAssetRef.current !== requestedId) return;
         setLoadingFallback(false);
         setPlaybackError('Error de red al descargar el vídeo.');
       }

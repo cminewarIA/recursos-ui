@@ -14256,22 +14256,22 @@ def execute_videoface_action(action, params):
                 raise ValueError()
         except Exception:
             return False, "Número de grupo inválido."
-        person_name = re.sub(r"[\x00-\x1f\x7f]", "", str((params or {}).get("person_name") or "")).strip()
+        person_name = re.sub(r"[\x00-\x1f\x7f]", "", str((params or {}).get("person_name") or "")).strip()[:120]
         create_new = bool((params or {}).get("create_new", False))
         cmd = [ivf_bin, "promote", str(group_no)]
         if person_name:
             people = _get_immich_people_cached(cfg)
             matched = next((p for p in people if p["name"].lower() == person_name.lower()), None)
             if matched:
-                cmd.extend(["--into", matched["id"]])
+                cmd.append(f"--into={matched['id']}")
             elif create_new:
                 new_id = _create_immich_person(cfg, person_name)
                 if not new_id:
                     return False, f"No se pudo crear la persona '{person_name}' en Immich."
                 _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
-                cmd.extend(["--into", new_id])
+                cmd.append(f"--into={new_id}")
             else:
-                cmd.extend(["--into", person_name])
+                cmd.append(f"--into={person_name}")
         res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=120)
         ok = (res.returncode == 0)
         msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
@@ -19360,8 +19360,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             hdrs = {"x-api-key": api_key}
-            range_hdr = self.headers.get("Range")
-            if range_hdr:
+            range_hdr = (self.headers.get("Range") or "").strip()
+            if range_hdr and len(range_hdr) <= 128 and re.fullmatch(r"bytes=\d*-\d*(?:,\s*\d*-\d*)*", range_hdr):
                 hdrs["Range"] = range_hdr
             req = urllib.request.Request(
                 f"{base_url.rstrip('/')}/api/assets/{aid}/video/playback",

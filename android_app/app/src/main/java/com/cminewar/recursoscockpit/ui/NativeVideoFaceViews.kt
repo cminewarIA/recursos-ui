@@ -1460,6 +1460,7 @@ private fun NativeVideoFacePlayer(
     var videoWidth by remember { mutableStateOf(0) }
     var videoHeight by remember { mutableStateOf(0) }
     val mediaPlayerRef = remember { arrayOfNulls<MediaPlayer>(1) }
+    val surfaceRef = remember { arrayOfNulls<Surface>(1) }
 
     fun releasePlayer() {
         val mp = mediaPlayerRef[0]
@@ -1469,10 +1470,20 @@ private fun NativeVideoFacePlayer(
                 if (mp.isPlaying) mp.stop()
             } catch (_: Exception) {}
             try {
+                mp.setSurface(null)
+            } catch (_: Exception) {}
+            try {
                 mp.reset()
             } catch (_: Exception) {}
             try {
                 mp.release()
+            } catch (_: Exception) {}
+        }
+        val surf = surfaceRef[0]
+        surfaceRef[0] = null
+        if (surf != null) {
+            try {
+                surf.release()
             } catch (_: Exception) {}
         }
         isPlaying = false
@@ -1599,6 +1610,7 @@ private fun NativeVideoFacePlayer(
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                         releasePlayer()
                                         val surface = Surface(st)
+                                        surfaceRef[0] = surface
                                         val mp = MediaPlayer()
                                         mediaPlayerRef[0] = mp
                                         try {
@@ -1626,9 +1638,6 @@ private fun NativeVideoFacePlayer(
                                         } catch (e: Exception) {
                                             errorMsg = "Error inicializando vídeo: ${e.message ?: "desconocido"}"
                                             isPlaying = false
-                                            try {
-                                                surface.release()
-                                            } catch (_: Exception) {}
                                             releasePlayer()
                                         }
                                     }

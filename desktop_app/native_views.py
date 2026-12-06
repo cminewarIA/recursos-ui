@@ -3049,13 +3049,6 @@ class NetworkView(Gtk.Box):
 
         _run_bg(_req, _done)
 
-    def _start_wan_speedtest(self):
-        self.sp_progress.set_text("Iniciando Speedtest WAN...")
-        self.sp_progress.set_fraction(0.08)
-
-        def _req():
-            return self.conn.api_post("/api/net/speedtest/run", {}, timeout=8.0)
-
     def set_page_active(self, active):
         self._network_active = bool(active)
         if not active and self._speedtest_poll_id is not None:
@@ -3066,11 +3059,16 @@ class NetworkView(Gtk.Box):
             self._speedtest_poll_id = None
 
     def _start_wan_speedtest(self):
+        self.sp_progress.set_text("Iniciando Speedtest WAN...")
+        self.sp_progress.set_fraction(0.08)
+
         def _req():
             return self.conn.api_post("/api/net/speedtest/run", {}, timeout=6.0)
 
         def _done(res):
             if not _is_http_ok(res):
+                self.sp_progress.set_text("")
+                self.sp_progress.set_fraction(0.0)
                 self.on_toast(_resp_msg(res, "Error iniciando Speedtest"))
                 return
             self.on_toast("Test de velocidad WAN en marcha...")
