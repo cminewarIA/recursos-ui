@@ -320,11 +320,10 @@ def collect_native_device_telemetry():
     iface_name = ""
     mac_addr = ""
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.25)
-        s.connect(("8.8.8.8", 80))
-        local_ip = s.getsockname()[0]
-        s.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.25)
+            s.connect(("192.0.2.1", 80))
+            local_ip = s.getsockname()[0]
     except Exception:
         pass
 
@@ -429,6 +428,7 @@ class ServerConnectionManager:
         self.ui_locale = "es"
         self.discovered_nodes = []
         self.github_release_info = None
+        self._deb_install_lock = threading.Lock()
         self.device_telemetry = collect_native_device_telemetry()
         self._load_config()
         set_active_locale(self.ui_locale)
@@ -628,11 +628,10 @@ class ServerConnectionManager:
 
     def _get_local_subnet_base(self):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(0.25)
-            s.connect(("8.8.8.8", 80))
-            local_ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(0.25)
+                s.connect(("192.0.2.1", 80))
+                local_ip = s.getsockname()[0]
             parts = local_ip.split(".")
             if len(parts) == 4 and (
                 local_ip.startswith("192.168.")
@@ -1019,7 +1018,7 @@ class ServerConnectionManager:
         if not base or revoked:
             return b"", (403 if revoked else 0), ""
         url = f"{base}{path if path.startswith('/') else '/' + path}"
-        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        req = urllib.request.Request(url, headers=self._build_auth_headers({"Accept-Encoding": "identity"}))
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
@@ -1039,7 +1038,7 @@ class ServerConnectionManager:
         if not base or revoked:
             return "", (403 if revoked else 0)
         url = f"{base}{path if path.startswith('/') else '/' + path}"
-        req = urllib.request.Request(url, headers=self._build_auth_headers())
+        req = urllib.request.Request(url, headers=self._build_auth_headers({"Accept-Encoding": "identity"}))
         tmp_path = ""
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1154,7 +1153,7 @@ class ServerConnectionManager:
             t_dl0 = time.perf_counter()
             req_dl = urllib.request.Request(
                 f"{base}/api/net/speedtest/payload?bytes={dl_mb * 1024 * 1024}",
-                headers=self._build_auth_headers(),
+                headers=self._build_auth_headers({"Accept-Encoding": "identity"}),
             )
             dl_bytes = 0
             with urllib.request.urlopen(req_dl, timeout=20.0) as resp:
@@ -1298,13 +1297,18 @@ class ServerConnectionManager:
         return info
 
     def install_deb_update(self, info=None):
-        meta = info or self.github_release_info or self.check_github_deb_release()
-        deb_url = str(meta.get("deb_download_url") or "").strip()
-        if not deb_url or not is_allowed_github_url(deb_url):
-            return False, i18n_t("native_ubuntu.no_deb_url", fallback="No hay paquete .deb disponible en GitHub Releases.")
-        tmp_deb = os.path.join("/tmp", f"recursos-cockpit-update-{os.getpid()}.deb")
+        if not self._deb_install_lock.acquire(blocking=False):
+            return False, i18n_t("more.updating_btn", fallback="Actualizando...")
+        tmp_deb = ""
         try:
-            req = urllib.request.Request(deb_url, headers={"User-Agent": f"RecursosCockpit-Updater/{get_app_version()}"})
+            meta = info or self.github_release_info or self.check_github_deb_release()
+            deb_url = str(meta.get("deb_download_url") or "").strip()
+            if not deb_url or not is_allowed_github_url(deb_url):
+                return False, i18n_t("native_ubuntu.no_deb_url", fallback="No hay paquete .deb disponible en GitHub Releases.")
+            req = urllib.request.Request(
+                deb_url,
+                headers={"User-Agent": f"RecursosCockpit-Updater/{get_app_version()}", "Accept-Encoding": "identity"},
+            )
             with urllib.request.urlopen(req, timeout=45.0) as resp:
                 deb_bytes = resp.read()
             if len(deb_bytes) < 8192 or not deb_bytes.startswith(b"!<arch>\n"):
@@ -1317,7 +1321,7 @@ class ServerConnectionManager:
                 try:
                     s_req = urllib.request.Request(sha_url, headers={"User-Agent": f"RecursosCockpit-Updater/{get_app_version()}"})
                     with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
-                        sha_txt = s_resp.read().decode("utf-8", errors="ignore")
+                        sha_txt = self._read_http_body(s_resp)
                     expected_hash = ""
                     for line in sha_txt.splitlines():
                         parts = line.strip().split()
@@ -1331,8 +1335,9 @@ class ServerConnectionManager:
                 except Exception:
                     pass
 
-            with open(tmp_deb, "wb") as f:
-                f.write(deb_bytes)
+            with tempfile.NamedTemporaryFile(delete=False, prefix="recursos_cockpit_upd_", suffix=".deb") as tf:
+                tmp_deb = tf.name
+                tf.write(deb_bytes)
 
             root_info = detect_ubuntu_root_status()
             apt_cmd = ["apt-get", "install", "-y", "--allow-downgrades", tmp_deb]
@@ -1358,9 +1363,11 @@ class ServerConnectionManager:
             err = (res.stderr or res.stdout or "Permisos insuficientes").strip()[:200]
             return False, err
         except Exception as exc:
-            if os.path.exists(tmp_deb):
+            return False, str(exc)[:200]
+        finally:
+            if tmp_deb and os.path.exists(tmp_deb):
                 try:
                     os.remove(tmp_deb)
                 except Exception:
                     pass
-            return False, str(exc)
+            self._deb_install_lock.release()

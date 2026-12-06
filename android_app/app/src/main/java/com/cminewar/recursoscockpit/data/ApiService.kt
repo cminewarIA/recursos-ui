@@ -18,7 +18,9 @@ import android.util.Log
 import com.cminewar.recursoscockpit.BuildConfig
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
@@ -454,20 +456,6 @@ class ApiService(
         return false
     }
 
-    fun buildAuthHeadersMap(): Map<String, String> {
-        val tvFlag = if (isTelevisionDevice()) "; AndroidTV" else ""
-        val map = mutableMapOf(
-            "User-Agent" to "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; ComposeNative; FullAccess)",
-            "X-Recursos-Client" to "android_native"
-        )
-        val token = securePreferences.deviceToken.trim()
-        if (token.isNotEmpty()) {
-            map["X-Device-Token"] = token
-            map["Authorization"] = "Bearer $token"
-        }
-        return map
-    }
-
     private fun applyAuthAndTelemetryHeaders(reqBuilder: Request.Builder, includeTelemetry: Boolean = true) {
         val tvFlag = if (isTelevisionDevice()) "; AndroidTV" else ""
         reqBuilder.header("User-Agent", "RecursosCockpit-Android/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL}$tvFlag; ComposeNative; FullAccess)")
@@ -727,7 +715,7 @@ class ApiService(
             outFile.setLastModified(System.currentTimeMillis())
             return@withContext Pair(outFile, 200)
         }
-        val tmpFile = File(cacheDir, "$safeId.mp4.part")
+        val tmpFile = File.createTempFile("vf_", ".mp4.part", cacheDir)
         val url = "$cleanBase/api/videoface/asset-video?asset_id=${android.net.Uri.encode(assetId)}"
         try {
             val reqBuilder = Request.Builder().url(url)
@@ -751,6 +739,7 @@ class ApiService(
                 FileOutputStream(tmpFile).use { fos ->
                     body.byteStream().use { ins ->
                         while (true) {
+                            ensureActive()
                             val read = ins.read(buf)
                             if (read <= 0) break
                             fos.write(buf, 0, read)
@@ -780,6 +769,9 @@ class ApiService(
                 }
                 Pair(outFile, code)
             }
+        } catch (ce: CancellationException) {
+            tmpFile.delete()
+            throw ce
         } catch (e: Exception) {
             Log.w("RecursosCockpit", "Descarga vídeo $assetId falló: ${e.message}")
             tmpFile.delete()
@@ -1022,13 +1014,25 @@ class ApiService(
         Pair(null, false)
     }
 
+    private fun stripHeavyThemeAssetsForCache(obj: org.json.JSONObject): String {
+        val copy = org.json.JSONObject(obj.toString())
+        val arr = copy.optJSONArray("themes")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                t.remove("assets")
+            }
+        }
+        return copy.toString()
+    }
+
     suspend fun fetchThemesCatalog(baseUrl: String): List<RemoteThemeItem> = withContext(Dispatchers.IO) {
         val (obj, code) = apiGetJson(baseUrl, "/api/themes", timeoutMs = 8000L)
         if (code == 200 && obj != null) {
             val parsed = parseRemoteThemesCatalog(obj)
             if (parsed.isNotEmpty()) {
                 try {
-                    securePreferences.cachedThemesCatalogJson = obj.toString()
+                    securePreferences.cachedThemesCatalogJson = stripHeavyThemeAssetsForCache(obj)
                 } catch (_: Exception) {}
                 return@withContext parsed
             }
@@ -1214,7 +1218,7 @@ class ApiService(
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
             .let { if (it.lowercase(Locale.ROOT).endsWith(".apk")) it else "$it.apk" }
         val outFile = File(updatesDir, safeName)
-        val tmpFile = File(updatesDir, "$safeName.part")
+        val tmpFile = File.createTempFile("apk_", ".part", updatesDir)
         try {
             val dlClient = client.newBuilder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -1226,20 +1230,29 @@ class ApiService(
                 .header("User-Agent", "RecursosCockpit-Android/${BuildConfig.VERSION_NAME}")
                 .build()
             dlClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val finalHost = resp.request.url.host.lowercase(Locale.ROOT)
-                if (!resp.request.url.isHttps || finalHost !in allowedGithubHosts) {
+                if (!resp.isSuccessful) {
+                    tmpFile.delete()
                     return@withContext null
                 }
-                val body = resp.body ?: return@withContext null
+                val finalHost = resp.request.url.host.lowercase(Locale.ROOT)
+                if (!resp.request.url.isHttps || finalHost !in allowedGithubHosts) {
+                    tmpFile.delete()
+                    return@withContext null
+                }
+                val body = resp.body ?: run {
+                    tmpFile.delete()
+                    return@withContext null
+                }
                 val totalLen = body.contentLength()
                 var downloaded = 0L
+                var lastPct = -1
                 val buf = ByteArray(16384)
                 val magic = ByteArray(4)
                 var magicLen = 0
                 FileOutputStream(tmpFile).use { fos ->
                     body.byteStream().use { ins ->
                         while (true) {
+                            ensureActive()
                             val read = ins.read(buf)
                             if (read <= 0) break
                             if (magicLen < 4) {
@@ -1250,7 +1263,11 @@ class ApiService(
                             fos.write(buf, 0, read)
                             downloaded += read
                             if (totalLen > 0L) {
-                                onProgress(((downloaded * 100L) / totalLen).toInt().coerceIn(0, 100))
+                                val pct = ((downloaded * 100L) / totalLen).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
                             }
                         }
                     }
@@ -1265,14 +1282,19 @@ class ApiService(
                     tmpFile.delete()
                     return@withContext null
                 }
+                updatesDir.listFiles { f -> f.isFile && f.name.endsWith(".apk") && f.name != outFile.name }
+                    ?.forEach { old -> try { old.delete() } catch (_: Exception) {} }
                 if (outFile.exists()) outFile.delete()
                 if (!tmpFile.renameTo(outFile)) {
                     tmpFile.copyTo(outFile, overwrite = true)
                     tmpFile.delete()
                 }
-                onProgress(100)
+                if (lastPct < 100) onProgress(100)
                 outFile
             }
+        } catch (ce: CancellationException) {
+            tmpFile.delete()
+            throw ce
         } catch (e: Exception) {
             Log.e("RecursosCockpit", "Error descargando APK en caché: ${e.message}")
             tmpFile.delete()

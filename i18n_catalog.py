@@ -277,9 +277,10 @@ def _is_local_dictionary_dirty(dict_path):
     if not dict_path or not os.path.isfile(dict_path):
         return False
     now = time.time()
-    cached_ts, cached_path, cached_val = _DIRTY_CHECK_CACHE
-    if cached_path == dict_path and (now - cached_ts) < 10.0:
-        return cached_val
+    with _CATALOG_LOCK:
+        cached_ts, cached_path, cached_val = _DIRTY_CHECK_CACHE
+        if cached_path == dict_path and (now - cached_ts) < 10.0:
+            return cached_val
     dirty = False
     try:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(dict_path)))
@@ -294,7 +295,8 @@ def _is_local_dictionary_dirty(dict_path):
                 dirty = True
     except Exception:
         dirty = False
-    _DIRTY_CHECK_CACHE = (now, dict_path, dirty)
+    with _CATALOG_LOCK:
+        _DIRTY_CHECK_CACHE = (now, dict_path, dirty)
     return dirty
 
 
@@ -461,7 +463,7 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
 
         _OTA_MEM_LAST_TRY = now
         headers = {
-            "User-Agent": "RecursosCockpit-i18n/1.0 (+https://github.com/cminewarIA/recursos-ui)",
+            "User-Agent": "RecursosCockpit-i18n (+https://github.com/cminewarIA/recursos-ui)",
             "Accept": "text/csv, text/plain;q=0.9, */*;q=0.8",
         }
         if os.path.isfile(csv_path):
@@ -473,16 +475,31 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
         req = urllib.request.Request(GITHUB_DICTIONARY_RAW_URL, headers=headers, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw_bytes = resp.read()
+                final_url = str(resp.geturl() or "")
+                parsed_fin = urllib.parse.urlparse(final_url) if hasattr(urllib, "parse") else None
+                if parsed_fin and (parsed_fin.scheme != "https" or (parsed_fin.hostname or "").lower() not in ("raw.githubusercontent.com", "github.com", "objects.githubusercontent.com")):
+                    raise ValueError("Host OTA remoto no permitido")
+                max_csv_bytes = 4 * 1024 * 1024
+                raw_bytes = resp.read(max_csv_bytes + 1)
+                if len(raw_bytes) > max_csv_bytes:
+                    raise ValueError("CSV remoto supera el tamaño máximo permitido (4 MB)")
                 parsed = parse_dictionary_csv_text(raw_bytes.decode("utf-8", errors="replace"))
                 def_loc = str((parsed.get("meta") or {}).get("default_locale") or "es")
                 if len((parsed.get("flat") or {}).get(def_loc) or {}) < 20:
                     raise ValueError("CSV remoto inválido o incompleto")
-                os.makedirs(os.path.dirname(csv_path), exist_ok=True)
-                tmp_csv = f"{csv_path}.tmp"
-                with open(tmp_csv, "wb") as fw:
-                    fw.write(raw_bytes)
-                os.replace(tmp_csv, csv_path)
+                target_dir = os.path.dirname(csv_path)
+                os.makedirs(target_dir, mode=0o700, exist_ok=True)
+                fd_c, tmp_csv = tempfile.mkstemp(prefix="dict_", suffix=".tmp", dir=target_dir)
+                try:
+                    with os.fdopen(fd_c, "wb") as fw:
+                        fw.write(raw_bytes)
+                    os.replace(tmp_csv, csv_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_csv)
+                    except OSError:
+                        pass
+                    raise
 
                 new_meta = {
                     "url": GITHUB_DICTIONARY_RAW_URL,
@@ -492,10 +509,17 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
                     "last_checked_ts": now,
                     "supported_locales": (parsed.get("meta") or {}).get("supported_locales", ["es"]),
                 }
-                tmp_meta = f"{meta_path}.tmp"
-                with open(tmp_meta, "w", encoding="utf-8") as fm:
-                    json.dump(new_meta, fm, ensure_ascii=False, indent=2)
-                os.replace(tmp_meta, meta_path)
+                fd_m, tmp_meta = tempfile.mkstemp(prefix="meta_", suffix=".tmp", dir=target_dir)
+                try:
+                    with os.fdopen(fd_m, "w", encoding="utf-8") as fm:
+                        json.dump(new_meta, fm, ensure_ascii=False, indent=2)
+                    os.replace(tmp_meta, meta_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_meta)
+                    except OSError:
+                        pass
+                    raise
 
                 with _CATALOG_LOCK:
                     _DICT_CACHE = None

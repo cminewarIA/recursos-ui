@@ -30,6 +30,8 @@ class DexController:
         self.on_status_change = on_status_change
         self.scrcpy_proc = None
         self.active_device = None
+        self._starting = False
+        self._stop_requested = False
         self._lock = threading.Lock()
 
     def _emit_status(self, message, level="info"):
@@ -275,125 +277,147 @@ class DexController:
         mode_label = target_dev.get("desktop_mode_label", "Samsung DeX / Modo Escritorio")
 
         with self._lock:
-            if self.scrcpy_proc is not None and self.scrcpy_proc.poll() is None:
+            if self._starting or (self.scrcpy_proc is not None and self.scrcpy_proc.poll() is None):
                 self._emit_status(
                     i18n_t("dex.already_active", {"model": target_dev["model"]}, fallback=f"Proyección USB ya activa con {target_dev['model']}"),
                     "info",
                 )
                 return True
+            self._starting = True
+            self._stop_requested = False
 
         def _worker():
-            self._emit_status(
-                i18n_t(
-                    "dex.configuring",
-                    {"mode": mode_label, "model": target_dev["model"], "id": target_id},
-                    fallback=f"Configurando {mode_label} por USB en {target_dev['model']} ({target_id})...",
-                ),
-                "info",
-            )
+            try:
+                self._emit_status(
+                    i18n_t(
+                        "dex.configuring",
+                        {"mode": mode_label, "model": target_dev["model"], "id": target_id},
+                        fallback=f"Configurando {mode_label} por USB en {target_dev['model']} ({target_id})...",
+                    ),
+                    "info",
+                )
 
-            # Enable Android Desktop Mode / freeform window support over USB (non-destructive)
-            desktop_settings_cmds = [
-                ["adb", "-s", target_id, "shell", "settings", "put", "global", "force_desktop_mode_on_external_displays", "1"],
-                ["adb", "-s", target_id, "shell", "settings", "put", "global", "enable_freeform_support", "1"],
-            ]
-            for cmd in desktop_settings_cmds:
-                try:
-                    subprocess.run(cmd, capture_output=True, timeout=2)
-                except Exception:
-                    pass
-
-            res_clean = str(resolution or "1920x1080").split()[0].strip()
-            if "x" not in res_clean:
-                res_clean = "1920x1080"
-
-            base_cmd = [
-                "scrcpy",
-                "-s",
-                target_id,
-                f"--window-title=Recursos — {mode_label} ({target_dev['model']})",
-                f"--max-fps={int(max_fps)}",
-                "--stay-awake",
-            ]
-
-            if fullscreen:
-                base_cmd.append("--fullscreen")
-
-            if turn_screen_off:
-                base_cmd.append("--turn-screen-off")
-
-            if use_uhid:
-                base_cmd.extend(["--keyboard=uhid", "--mouse=uhid"])
-
-            # Try virtual desktop display first if scrcpy supports --new-display (Android Desktop Mode / DeX)
-            cmd_candidates = []
-            if deps.get("supports_new_display"):
-                cmd_candidates.append(base_cmd + [f"--new-display={res_clean}/240"])
-            cmd_candidates.append(base_cmd + ["-m", "1920", "--video-bit-rate=16M"])
-            cmd_candidates.append(["scrcpy", "-s", target_id, f"--window-title=Recursos — {mode_label}"])
-
-            def _drain_pipe(pipe, tail_lines):
-                if pipe is None:
-                    return
-                try:
-                    for raw_line in iter(pipe.readline, ""):
-                        clean_l = raw_line.strip()
-                        if clean_l:
-                            tail_lines.append(clean_l)
-                            if len(tail_lines) > 10:
-                                del tail_lines[0]
-                except Exception:
-                    pass
-                finally:
+                # Enable Android Desktop Mode / freeform window support over USB (non-destructive)
+                desktop_settings_cmds = [
+                    ["adb", "-s", target_id, "shell", "settings", "put", "global", "force_desktop_mode_on_external_displays", "1"],
+                    ["adb", "-s", target_id, "shell", "settings", "put", "global", "enable_freeform_support", "1"],
+                ]
+                for cmd in desktop_settings_cmds:
                     try:
-                        pipe.close()
+                        subprocess.run(cmd, capture_output=True, timeout=2)
                     except Exception:
                         pass
 
-            for attempt_idx, cmd in enumerate(cmd_candidates):
-                try:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        bufsize=1,
-                    )
-                    err_tail = []
-                    threading.Thread(target=_drain_pipe, args=(proc.stdout, []), daemon=True).start()
-                    threading.Thread(target=_drain_pipe, args=(proc.stderr, err_tail), daemon=True).start()
+                res_clean = str(resolution or "1920x1080").split()[0].strip()
+                if "x" not in res_clean:
+                    res_clean = "1920x1080"
+
+                base_cmd = [
+                    "scrcpy",
+                    "-s",
+                    target_id,
+                    f"--window-title=Recursos — {mode_label} ({target_dev['model']})",
+                    f"--max-fps={int(max_fps)}",
+                    "--stay-awake",
+                ]
+
+                if fullscreen:
+                    base_cmd.append("--fullscreen")
+
+                if turn_screen_off:
+                    base_cmd.append("--turn-screen-off")
+
+                if use_uhid:
+                    base_cmd.extend(["--keyboard=uhid", "--mouse=uhid"])
+
+                # Try virtual desktop display first if scrcpy supports --new-display (Android Desktop Mode / DeX)
+                cmd_candidates = []
+                if deps.get("supports_new_display"):
+                    cmd_candidates.append(base_cmd + [f"--new-display={res_clean}/240"])
+                cmd_candidates.append(base_cmd + ["-m", "1920", "--video-bit-rate=16M"])
+                cmd_candidates.append(["scrcpy", "-s", target_id, f"--window-title=Recursos — {mode_label}"])
+
+                def _drain_pipe(pipe, tail_lines):
+                    if pipe is None:
+                        return
+                    try:
+                        for raw_line in iter(pipe.readline, ""):
+                            clean_l = raw_line.strip()
+                            if clean_l:
+                                tail_lines.append(clean_l)
+                                if len(tail_lines) > 10:
+                                    del tail_lines[0]
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+
+                for attempt_idx, cmd in enumerate(cmd_candidates):
                     with self._lock:
-                        self.scrcpy_proc = proc
-                        self.active_device = target_id
+                        if self._stop_requested:
+                            break
+                    try:
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            bufsize=1,
+                        )
+                        err_tail = []
+                        threading.Thread(target=_drain_pipe, args=(proc.stdout, []), daemon=True).start()
+                        threading.Thread(target=_drain_pipe, args=(proc.stderr, err_tail), daemon=True).start()
+                        with self._lock:
+                            if self._stop_requested:
+                                try:
+                                    proc.terminate()
+                                except Exception:
+                                    pass
+                                break
+                            self.scrcpy_proc = proc
+                            self.active_device = target_id
 
-                    time.sleep(0.9)
-                    if proc.poll() is None:
-                        self._emit_status(
-                            i18n_t(
-                                "dex.projecting",
-                                {"model": target_dev["model"], "mode": mode_label},
-                                fallback=f"Proyectando vídeo por USB: {target_dev['model']} ({mode_label})",
-                            ),
-                            "success",
-                        )
-                        proc.wait()
-                        break
-                    if attempt_idx == len(cmd_candidates) - 1 and err_tail:
-                        self._emit_status(
-                            i18n_t("dex.scrcpy_ended", {"err": err_tail[-1]}, fallback=f"scrcpy finalizó: {err_tail[-1]}"),
-                            "error",
-                        )
-                except Exception as exc:
-                    if attempt_idx == len(cmd_candidates) - 1:
-                        self._emit_status(
-                            i18n_t("dex.start_error", {"err": exc}, fallback=f"Error al iniciar proyección USB: {exc}"),
-                            "error",
-                        )
-
-            with self._lock:
-                self.scrcpy_proc = None
-                self.active_device = None
-            self._emit_status(i18n_t("dex.waiting_device", fallback="Esperando conexión de dispositivo por USB..."), "info")
+                        time.sleep(0.9)
+                        with self._lock:
+                            aborted = self._stop_requested
+                        if aborted:
+                            try:
+                                if proc.poll() is None:
+                                    proc.terminate()
+                            except Exception:
+                                pass
+                            break
+                        if proc.poll() is None:
+                            self._emit_status(
+                                i18n_t(
+                                    "dex.projecting",
+                                    {"model": target_dev["model"], "mode": mode_label},
+                                    fallback=f"Proyectando vídeo por USB: {target_dev['model']} ({mode_label})",
+                                ),
+                                "success",
+                            )
+                            proc.wait()
+                            break
+                        if attempt_idx == len(cmd_candidates) - 1 and err_tail:
+                            self._emit_status(
+                                i18n_t("dex.scrcpy_ended", {"err": err_tail[-1]}, fallback=f"scrcpy finalizó: {err_tail[-1]}"),
+                                "error",
+                            )
+                    except Exception as exc:
+                        if attempt_idx == len(cmd_candidates) - 1:
+                            self._emit_status(
+                                i18n_t("dex.start_error", {"err": exc}, fallback=f"Error al iniciar proyección USB: {exc}"),
+                                "error",
+                            )
+            finally:
+                with self._lock:
+                    self._starting = False
+                    self.scrcpy_proc = None
+                    self.active_device = None
+                self._emit_status(i18n_t("dex.waiting_device", fallback="Esperando conexión de dispositivo por USB..."), "info")
 
         threading.Thread(target=_worker, daemon=True).start()
         return True
@@ -418,6 +442,7 @@ class DexController:
     def stop_dex_session(self):
         """Terminate active scrcpy projection process cleanly."""
         with self._lock:
+            self._stop_requested = True
             proc = self.scrcpy_proc
             self.scrcpy_proc = None
             self.active_device = None

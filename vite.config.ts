@@ -6320,7 +6320,7 @@ function realOsTelemetryMiddleware(): Plugin {
         if (url?.startsWith('/download/recursos-cockpit') || url === '/download/app.deb' || url === '/download/app.apk') {
           const isApk = url.endsWith('.apk');
           const distDir = path.resolve(ROOT_DIR, 'dist');
-          const curVer = readAppVersion();
+          const curVer = readNativeClientVersion(isApk ? 'ANDROID_VERSION' : 'UBUNTU_VERSION');
           const localTarget = isApk
             ? path.join(distDir, `recursos-cockpit_${curVer}.apk`)
             : path.join(distDir, `recursos-cockpit_${curVer}_amd64.deb`);
@@ -6334,8 +6334,8 @@ function realOsTelemetryMiddleware(): Plugin {
             return;
           }
           const githubUrl = isApk
-            ? `https://github.com/cminewarIA/recursos-ui/releases/download/v${curVer}/recursos-cockpit_${curVer}.apk`
-            : `https://github.com/cminewarIA/recursos-ui/releases/download/v${curVer}/recursos-cockpit_${curVer}_amd64.deb`;
+            ? `https://github.com/cminewarIA/recursos-ui/releases/download/android-v${curVer}/recursos-cockpit_${curVer}.apk`
+            : `https://github.com/cminewarIA/recursos-ui/releases/download/ubuntu-v${curVer}/recursos-cockpit_${curVer}_amd64.deb`;
           res.writeHead(302, { Location: githubUrl });
           res.end();
           return;

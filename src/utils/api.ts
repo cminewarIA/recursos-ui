@@ -493,7 +493,7 @@ export async function apiFetchJson<T = Record<string, unknown>>(
     });
 
     if (
-      res.status === 403 &&
+      (res.status === 401 || res.status === 403) &&
       allowAuthRetry &&
       url !== '/api/auth/restore-session' &&
       url !== '/api/auth/unlock' &&
@@ -518,7 +518,7 @@ export async function apiFetchJson<T = Record<string, unknown>>(
     if (!res.ok) {
       const errMsg =
         (parsed && typeof parsed === 'object' && 'error' in parsed ? String((parsed as Record<string, unknown>).error) : '') ||
-        `Error HTTP ${res.status}`;
+        translateStatic('common.http_error', { status: res.status });
       return { ok: false, status: res.status, data: parsed, error: errMsg };
     }
     return { ok: true, status: res.status, data: parsed };

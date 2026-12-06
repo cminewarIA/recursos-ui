@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -294,7 +295,7 @@ class DiscoveryManager(
             val allIps = (1..254)
                 .map { "${ctx.subnetBase}.$it" }
                 .filter { it !in alreadyTestedHosts }
-            val activeSocketFactories = listOfNotNull(ctx.socketFactory, null).distinct()
+            val activeSocketFactories = listOf(ctx.socketFactory, null).distinct()
             for (chunk in allIps.chunked(32)) {
                 coroutineScope {
                     chunk.flatMap { ip ->
@@ -405,7 +406,7 @@ class DiscoveryManager(
                 .map { "${ctx.subnetBase}.$it" }
                 .filter { it !in alreadyTestedHosts }
             val chunkSize = 32
-            val activeSocketFactories = listOfNotNull(ctx.socketFactory, null).distinct()
+            val activeSocketFactories = listOf(ctx.socketFactory, null).distinct()
 
             for (chunk in allIps.chunked(chunkSize)) {
                 val found = coroutineScope {
@@ -512,6 +513,8 @@ class DiscoveryManager(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("RecursosCockpit", "No se pudo consultar ConnectivityManager para subred LAN: ${e.message}")
         }
@@ -542,6 +545,8 @@ class DiscoveryManager(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("RecursosCockpit", "Error detectando interfaces locales: ${e.message}")
             }
@@ -560,6 +565,8 @@ class DiscoveryManager(
                 setReferenceCounted(false)
                 acquire()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("RecursosCockpit", "Sin MulticastLock para NSD: ${e.message}")
             null
@@ -585,6 +592,8 @@ class DiscoveryManager(
                             }
                         })
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w("RecursosCockpit", "Error resolviendo servicio NSD ${serviceInfo.serviceName}: ${e.message}")
                 }
@@ -609,6 +618,8 @@ class DiscoveryManager(
             // Pequeño margen extra por si llegan direcciones IPv4 adicionales tras la primera
             if (discoveredUrls.isNotEmpty()) delay(150)
             synchronized(discoveredUrls) { discoveredUrls.distinct() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("RecursosCockpit", "Excepción en descubrimiento mDNS/NSD: ${e.message}")
             emptyList()

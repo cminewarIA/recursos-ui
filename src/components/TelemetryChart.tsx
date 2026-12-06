@@ -470,6 +470,14 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
   const resolvedEmptyMessage = emptyMessage ?? t('charts.empty_collecting');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const formatLabelRef = useRef(formatLabel);
+  formatLabelRef.current = formatLabel;
+  const formatValueRef = useRef(formatValue);
+  formatValueRef.current = formatValue;
+  const onExpandClickRef = useRef(onExpandClick);
+  onExpandClickRef.current = onExpandClick;
+  const onPanDeltaStepsRef = useRef(onPanDeltaSteps);
+  onPanDeltaStepsRef.current = onPanDeltaSteps;
   const panAnchorXRef = useRef<number | null>(null);
   const panAccumPxRef = useRef<number>(0);
   const didPanRef = useRef<boolean>(false);
@@ -1198,11 +1206,12 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
   const tooltipData: FloatingTooltipData | null = useMemo(() => {
     if (hoverIdx === null || !pointerPos || sampleCount < 2) return null;
     const fullDateTitle = dateTimestamps[hoverIdx];
-    const title = formatLabel
-      ? formatLabel(hoverIdx)
+    const curFormatLabel = formatLabelRef.current;
+    const title = curFormatLabel
+      ? curFormatLabel(hoverIdx)
       : fullDateTitle || timestamps[hoverIdx] || t('charts.sample_n', { n: hoverIdx + 1 });
     let computedSubtitle: string | undefined;
-    if (!formatLabel) {
+    if (!curFormatLabel) {
       if (fullDateTitle) {
         computedSubtitle = t('charts.sample_of', { n: hoverIdx + 1, total: sampleCount });
       } else if (validEpochRange) {
@@ -1230,8 +1239,9 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
         const val = Number(s.data[localIdx] ?? 0);
         const dec = s.decimals ?? 1;
         const seriesUnit = s.unit ?? leftUnit;
-        const formatted = formatValue
-          ? formatValue(s, val)
+        const curFormatValue = formatValueRef.current;
+        const formatted = curFormatValue
+          ? curFormatValue(s, val)
           : seriesUnit === 'MB/s' && val > 0 && val < 1
             ? `${Math.round(val * 1024)} KB/s`
             : `${val.toFixed(dec).replace('.', ',')} ${seriesUnit}`;
@@ -1253,11 +1263,12 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
       subtitle,
       entries,
     };
-  }, [hoverIdx, pointerPos, sampleCount, timestamps, dateTimestamps, validEpochRange, intervalSec, themedSeries, formatLabel, formatValue, leftUnit, t]);
+  }, [hoverIdx, pointerPos, sampleCount, timestamps, dateTimestamps, validEpochRange, intervalSec, themedSeries, leftUnit, t]);
 
   const handlePanMove = useCallback(
     (clientX: number) => {
-      if (interactionMode !== 'pan' || !onPanDeltaSteps || panAnchorXRef.current === null) return;
+      const curOnPan = onPanDeltaStepsRef.current;
+      if (interactionMode !== 'pan' || !curOnPan || panAnchorXRef.current === null) return;
       const dx = clientX - panAnchorXRef.current;
       panAnchorXRef.current = clientX;
       panAccumPxRef.current += dx;
@@ -1267,11 +1278,27 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
         didPanRef.current = true;
         panAccumPxRef.current -= stepDelta * pxPerStep;
         // Arrastrar hacia la derecha -> retroceder en el tiempo (delta negativo = hacia el pasado)
-        onPanDeltaSteps(-stepDelta);
+        curOnPan(-stepDelta);
       }
     },
-    [interactionMode, onPanDeltaSteps, size.width, sampleCount]
+    [interactionMode, size.width, sampleCount]
   );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      const curOnPan = onPanDeltaStepsRef.current;
+      if (!curOnPan) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+      if (Math.abs(delta) >= 6) {
+        e.preventDefault();
+        curOnPan(delta > 0 ? 4 : -4);
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
 
   return (
     <div
@@ -1289,15 +1316,7 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
           didPanRef.current = false;
           return;
         }
-        if (onExpandClick) onExpandClick();
-      }}
-      onWheel={(e) => {
-        if (!onPanDeltaSteps) return;
-        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
-        if (Math.abs(delta) >= 6) {
-          e.preventDefault();
-          onPanDeltaSteps(delta > 0 ? 4 : -4);
-        }
+        onExpandClickRef.current?.();
       }}
     >
       {sampleCount < 2 ? (

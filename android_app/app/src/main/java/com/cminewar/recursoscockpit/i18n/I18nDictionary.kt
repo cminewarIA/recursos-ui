@@ -130,13 +130,13 @@ object I18nDictionary {
         }.let { if (it >= 0) it else 0 }
 
         val langCols = headers.mapIndexedNotNull { idx, col ->
-            if (col.isEmpty() || idx == keyIdx || META_COLUMNS.contains(col.lowercase())) null
+            if (col.isEmpty() || idx == keyIdx || META_COLUMNS.contains(col.lowercase(Locale.ROOT))) null
             else col to idx
         }.ifEmpty { listOf("es" to minOf(1, headers.size - 1)) }
 
         val supported = langCols.map { it.first }
         var defLoc = supported.firstOrNull() ?: "es"
-        val names = supported.associateWith { it.uppercase() }.toMutableMap()
+        val names = supported.associateWith { it.uppercase(Locale.ROOT) }.toMutableMap()
         val flat = supported.associateWith { mutableMapOf<String, String>() }
 
         for (r in 1 until rows.size) {
@@ -153,7 +153,7 @@ object I18nDictionary {
             }
             if (key == "__default_locale__") {
                 for ((code, idx) in langCols) {
-                    val flag = row.getOrNull(idx)?.trim()?.lowercase().orEmpty()
+                    val flag = row.getOrNull(idx)?.trim()?.lowercase(Locale.ROOT).orEmpty()
                     if (flag in setOf("1", "true", "yes", "si", "sí", "default", "*")) {
                         defLoc = code
                         break
@@ -233,7 +233,11 @@ object I18nDictionary {
      * Descarga OTA `./i18n/dictionary.csv` desde GitHub (ETag) o desde el servidor conectado
      * para incorporar idiomas nuevos sin actualizar la APK.
      */
-    suspend fun syncRemoteDictionary(context: Context, serverBaseUrl: String? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncRemoteDictionary(
+        context: Context,
+        serverBaseUrl: String? = null,
+        authHeaders: Map<String, String> = emptyMap()
+    ): Boolean = withContext(Dispatchers.IO) {
         val (otaFile, etagFile) = getOtaFiles(context)
         val cachedEtag = if (otaFile.isFile && etagFile.isFile) etagFile.readText(Charsets.UTF_8).trim() else ""
 
@@ -256,6 +260,12 @@ object I18nDictionary {
                     setRequestProperty("User-Agent", "RecursosCockpit-Android-i18n/1.0")
                     if (targetUrl == GITHUB_DICTIONARY_RAW_URL && cachedEtag.isNotEmpty()) {
                         setRequestProperty("If-None-Match", cachedEtag)
+                    } else if (targetUrl != GITHUB_DICTIONARY_RAW_URL && authHeaders.isNotEmpty()) {
+                        for ((hk, hv) in authHeaders) {
+                            if (hk.isNotBlank() && hv.isNotBlank()) {
+                                setRequestProperty(hk, hv)
+                            }
+                        }
                     }
                 }
                 val code = conn.responseCode
@@ -270,7 +280,10 @@ object I18nDictionary {
                         otaFile.parentFile?.mkdirs()
                         val tmp = File(otaFile.parentFile, "dictionary_ota.csv.tmp")
                         tmp.writeText(csvText, Charsets.UTF_8)
-                        tmp.renameTo(otaFile)
+                        if (!tmp.renameTo(otaFile)) {
+                            tmp.copyTo(otaFile, overwrite = true)
+                            tmp.delete()
+                        }
                         val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
                         if (targetUrl == GITHUB_DICTIONARY_RAW_URL && newEtag.isNotEmpty()) {
                             etagFile.writeText(newEtag, Charsets.UTF_8)
@@ -310,7 +323,7 @@ object I18nDictionary {
                 ?: activeLocaleOverride.takeIf { it.isNotBlank() }
                 ?: Locale.getDefault().language
                 ?: cat.defaultLocale
-            ).lowercase()
+            ).lowercase(Locale.ROOT)
         val targetLang = if (cat.flat.containsKey(deviceLang)) deviceLang else cat.defaultLocale
         var text = cat.flat[targetLang]?.get(key)
             ?: cat.flat[cat.defaultLocale]?.get(key)
@@ -325,6 +338,7 @@ object I18nDictionary {
     }
 
     fun getSupportedLocales(context: Context): List<Pair<String, String>> {
+        if (catalogRevision < 0) return emptyList()
         val cat = ensureLoaded(context)
         return cat.supportedLocales.map { code ->
             code to (cat.localeNames[code] ?: code.uppercase(Locale.ROOT))

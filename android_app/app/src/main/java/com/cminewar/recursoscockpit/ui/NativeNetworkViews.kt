@@ -892,7 +892,8 @@ fun NativeNetworkTab(
                                             }
                                         }) { Text("WoL", fontSize = 11.sp) }
                                     }
-                                    if (onl && ip.isNotBlank()) {
+                                    val isProtectedHost = c.optBoolean("is_server", false) || c.optBoolean("is_gateway", false)
+                                    if (onl && ip.isNotBlank() && !isProtectedHost) {
                                         TextButton(onClick = {
                                             confirmReq = Triple(
                                                 I18nDictionary.t(ctx, "status.power_confirm_title", "¿Apagar dispositivo?"),

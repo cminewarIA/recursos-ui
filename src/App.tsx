@@ -331,7 +331,16 @@ export function App() {
     const onVisibilityOrPause = () => {
       syncDomPauseAttr();
       if (!isPaused()) {
-        void fetchMetrics();
+        if (certState === 'locked') {
+          void apiFetchJson<{ is_trusted?: boolean; token?: string }>('/api/auth/status').then((authRes) => {
+            if (authRes.ok && authRes.data?.is_trusted) {
+              if (authRes.data.token) setStoredToken(authRes.data.token);
+              void fetchMetrics();
+            }
+          });
+        } else {
+          void fetchMetrics();
+        }
       }
     };
 
@@ -461,17 +470,30 @@ export function App() {
     return () => window.clearInterval(timerId);
   }, [certState, refreshVersionInfo]);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const targetPath = formatCanonicalRoute(activeTab, subTabHint);
+      if (window.location.pathname !== targetPath && window.location.pathname !== '/' && !window.location.pathname.startsWith('/manual')) {
+        window.history.replaceState({ tab: activeTab, sub: subTabHint }, '', targetPath);
+      }
+    }
+    // Solo al montar para normalizar alias de URL iniciales (p.ej. /red/speedtest -> /red/testdevelocidad)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const metricsCurrentVersion = metrics?.version_info?.current_version;
+  const metricsVersionInfoRef = useRef(metrics?.version_info);
+  metricsVersionInfoRef.current = metrics?.version_info;
   useEffect(() => {
     if (certState !== 'certified' || !metricsCurrentVersion) return;
     if (!versionInfo) {
-      setUpdateAvailable(isRemoteVersionHigher(metrics?.version_info));
+      setUpdateAvailable(isRemoteVersionHigher(metricsVersionInfoRef.current));
       return;
     }
     if (metricsCurrentVersion !== versionInfo.current_version && !versionInfo.ubuntu_native_bridge) {
       void refreshVersionInfo();
     }
-  }, [certState, metricsCurrentVersion, metrics?.version_info, versionInfo, refreshVersionInfo]);
+  }, [certState, metricsCurrentVersion, versionInfo, refreshVersionInfo]);
 
   // Fetch 24h persistent network traffic history ONLY when certified
   const fetchNetworkHistory24h = useCallback(async (showSpinner = false) => {

@@ -242,19 +242,23 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
         fillAlpha: hasPower ? 0 : 0.16,
       });
     }
+    const cpuPowerStr =
+      cpu?.power_watts !== null && cpu?.power_watts !== undefined ? `${cpu.power_watts} W` : '--';
     cards.push({
       id: 'power_temp',
       title: hasPower ? t('hardware.cpu.graph_power_temp_title') : t('hardware.cpu.graph_thermal_title'),
       subtitle: hasPower
         ? t('hardware.cpu.graph_power_temp_sub', {
-            power: `${cpu?.power_watts} W`,
+            power: cpuPowerStr,
             temp: formatTemp(cpu?.temp_c),
           })
         : t('hardware.cpu.graph_thermal_sub', {
             temp: formatTemp(cpu?.temp_c),
             sensors: cpu?.temp_sensors?.length ?? (hasTemp ? 1 : 0),
           }),
-      headline: hasPower ? `${cpu?.power_watts} W` : formatTemp(cpu?.temp_c),
+      headline: hasPower && cpu?.power_watts !== null && cpu?.power_watts !== undefined
+        ? cpuPowerStr
+        : formatTemp(cpu?.temp_c),
       available: hasPowerTemp && powerTempSeries.length > 0,
       leftUnit: hasPower ? 'W' : '°C',
       maxLeft: hasPower ? undefined : 100,
@@ -1749,10 +1753,11 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                           aria-label={t('hardware.storage.expand_aria', { name: formatDiskLabel(d, locale) })}
                           onClick={() => {
                             const dHist = d.io_history ?? [];
-                            const dTs = dHist.length
+                            const hasDiskHist = dHist.length >= 2;
+                            const dTs = hasDiskHist
                               ? dHist.map((b) => new Date(b.t).toLocaleTimeString(locale))
                               : timestamps;
-                            const dEpoch = dHist.length ? dHist.map((b) => Math.round(b.t / 1000)) : epochTs;
+                            const dEpoch = hasDiskHist ? dHist.map((b) => Math.round(b.t / 1000)) : epochTs;
                             const currentDiskTemp =
                               d.temp_c !== null && d.temp_c !== undefined && Number.isFinite(Number(d.temp_c))
                                 ? Number(d.temp_c)
@@ -1765,7 +1770,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                                 id: 'disk_r',
                                 metricKey: 'disk_r',
                                 label: t('hardware.storage.read'),
-                                data: dHist.length ? dHist.map((b) => Math.round((b.r / (1024 * 1024)) * 100) / 100) : [0, 0],
+                                data: hasDiskHist ? dHist.map((b) => Math.round((b.r / (1024 * 1024)) * 100) / 100) : [0, 0],
                                 color: barColor,
                                 unit: 'MB/s',
                                 decimals: 2,
@@ -1775,7 +1780,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                                 id: 'disk_w',
                                 metricKey: 'disk_w',
                                 label: t('hardware.storage.write'),
-                                data: dHist.length ? dHist.map((b) => Math.round((b.w / (1024 * 1024)) * 100) / 100) : [0, 0],
+                                data: hasDiskHist ? dHist.map((b) => Math.round((b.w / (1024 * 1024)) * 100) / 100) : [0, 0],
                                 color: '#f59e0b',
                                 unit: 'MB/s',
                                 decimals: 2,
@@ -1795,7 +1800,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                                 id: 'disk_temp',
                                 metricKey: 'disk_temp',
                                 label: t('hardware.cpu.series_temp'),
-                                data: dHist.length
+                                data: hasDiskHist
                                   ? dHist.map((b) => {
                                       if (typeof b.temp === 'number' && Number.isFinite(b.temp) && b.temp > 0) {
                                         lastTemp = b.temp;

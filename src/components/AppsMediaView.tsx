@@ -86,6 +86,12 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
     if (mapped) setSubTab(mapped);
   }, [initialSubTab, navTick]);
 
+  useEffect(() => {
+    if (metrics?.system_processes?.length) {
+      recordProcessCpuSamples(metrics.system_processes);
+    }
+  }, [metrics?.system_processes]);
+
   const handleSelectSubTab = useCallback(
     (tabId: AppsSubTab) => {
       setSubTab(tabId);
@@ -147,7 +153,6 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
   const { filteredProcesses, cpuRankByKey } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list: SystemProcess[] = [...(metrics?.system_processes ?? [])];
-    recordProcessCpuSamples(metrics?.system_processes);
 
     const byCpuDesc = [...list].sort((a, b) => Number(b.cpu_percent || 0) - Number(a.cpu_percent || 0));
     const rankMap = new Map<string, number>();
@@ -234,7 +239,7 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
           </div>
         </LayoutGroup>
 
-        {subTab !== 'bots' && (
+        {subTab !== 'bots' && subTab !== 'media' && (
           <div className="relative w-full sm:w-[clamp(200px,24vw,300px)] shrink-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -710,7 +715,7 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
             </section>
 
             {/* Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
-            <VideoFacePanel summary={metrics?.videoface} onNotify={onNotify} />
+            <VideoFacePanel summary={metrics?.videoface} theme={theme} onNotify={onNotify} />
           </div>
         )}
 

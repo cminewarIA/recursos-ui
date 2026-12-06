@@ -24,7 +24,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,6 +45,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -65,6 +72,39 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
+import java.util.Locale
+
+private fun formatVfDurationSec(secRaw: Double?): String {
+    val sec = secRaw ?: 0.0
+    if (!sec.isFinite() || sec <= 0.0) return "0s"
+    val total = sec.toLong()
+    val d = total / 86400L
+    val h = (total % 86400L) / 3600L
+    val m = (total % 3600L) / 60L
+    val s = total % 60L
+    return when {
+        d > 0L -> "${d}d ${h}h"
+        h > 0L -> "${h}h ${m}m ${s}s"
+        m > 0L -> "${m}m ${s}s"
+        else -> "${s}s"
+    }
+}
+
+private fun formatVfMemMb(mbRaw: Double?): String {
+    val mb = mbRaw ?: 0.0
+    if (!mb.isFinite() || mb <= 0.0) return "0 MB"
+    return if (mb >= 1024.0) String.format(Locale.ROOT, "%.1f GB", mb / 1024.0)
+    else "${kotlin.math.round(mb).toInt()} MB"
+}
+
+@Composable
+private fun vfResProgressColor(pct: Double): Color {
+    return when {
+        pct >= 90.0 -> MaterialTheme.colorScheme.error
+        pct >= 70.0 -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+}
 
 internal object VideoFaceBitmapCache {
     private val cache = object : LruCache<String, ImageBitmap>(24 * 1024) {
@@ -295,7 +335,7 @@ internal fun ImmichPersonAutocompleteField(
                         Icon(
                             imageVector = Icons.Filled.Check,
                             contentDescription = sugName,
-                            tint = Color(0xFF1E6B38)
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -315,12 +355,6 @@ internal fun ImmichPersonAutocompleteField(
                                 val top = topSuggestion
                                 if (top != null && value.isNotBlank() && vfNormalizeSearch(top.optString("name", "")) != normQ) {
                                     acceptSuggestion(top)
-                                    true
-                                } else false
-                            }
-                            Key.DirectionRight -> {
-                                if (topPrefixName.isNotEmpty() && topSuggestion != null) {
-                                    acceptSuggestion(topSuggestion)
                                     true
                                 } else false
                             }
@@ -1007,6 +1041,7 @@ internal fun NativeVideoFaceSection(
     onToast: (String) -> Unit
 ) {
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     var statusPayload by remember(activeUrl) { mutableStateOf<JSONObject?>(null) }
@@ -1016,28 +1051,67 @@ internal fun NativeVideoFaceSection(
     var createNewFlags by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
     var inspectGroupNo by remember { mutableStateOf<Int?>(null) }
     var showTechnical by remember { mutableStateOf(false) }
+    var elapsedDriftSec by remember { mutableStateOf(0) }
+    var prevBatchRunning by remember { mutableStateOf(false) }
 
-    suspend fun reloadStatus() {
+    suspend fun reloadStatus(silent: Boolean = false) {
         if (activeUrl.isBlank()) return
-        loadingStatus = true
+        if (!silent) loadingStatus = true
         val (res, code) = apiService.apiGetJson(activeUrl, "/api/videoface/status", timeoutMs = 12000L)
         if (code == 200 && res != null && res.optBoolean("ok", false)) {
             statusPayload = res
         }
-        loadingStatus = false
+        if (!silent) loadingStatus = false
     }
 
     LaunchedEffect(activeUrl) {
-        reloadStatus()
+        reloadStatus(silent = false)
     }
 
-    suspend fun runVfAction(payload: Map<String, Any>): Boolean {
+    val summary = summaryFallback ?: statusPayload?.optJSONObject("summary")
+    val vfInstalled = summary?.optBoolean("installed", false) == true
+    val spObj = summary?.optJSONObject("scan_progress") ?: statusPayload?.optJSONObject("summary")?.optJSONObject("scan_progress")
+    val ruObj = summary?.optJSONObject("resource_usage") ?: statusPayload?.optJSONObject("summary")?.optJSONObject("resource_usage")
+    val vfBatchNow = summary?.optBoolean("batch_running", false) == true
+    val vfSvcNow = summary?.optBoolean("service_active", false) == true
+    val scanActiveNow = (spObj?.optBoolean("active", false) == true) || vfBatchNow || vfSvcNow
+
+    LaunchedEffect(prevBatchRunning, vfBatchNow) {
+        if (prevBatchRunning && !vfBatchNow) {
+            reloadStatus(silent = true)
+        }
+        prevBatchRunning = vfBatchNow
+    }
+
+    LaunchedEffect(scanActiveNow, spObj?.optDouble("updated_at", 0.0)) {
+        elapsedDriftSec = 0
+        if (!scanActiveNow) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(1000L)
+                elapsedDriftSec += 1
+            }
+        }
+    }
+
+    LaunchedEffect(activeUrl, vfInstalled, scanActiveNow) {
+        if (!vfInstalled || !scanActiveNow || activeUrl.isBlank()) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(3000L)
+                reloadStatus(silent = true)
+            }
+        }
+    }
+
+    suspend fun runVfAction(payload: Map<String, Any?>): Boolean {
+        if (activeUrl.isBlank()) return false
         busyAction = true
         return try {
             val (r, code) = apiService.apiPostJson(activeUrl, "/api/videoface/action", payload, timeoutMs = 20000L)
             onToast(formatApiError(r, code, r?.optString("message")?.ifBlank { null } ?: I18nDictionary.t(ctx, "apps.videoface.action_ok", "Acción completada")))
             if (code in 200..299) {
-                reloadStatus()
+                reloadStatus(silent = true)
                 true
             } else {
                 false
@@ -1047,8 +1121,6 @@ internal fun NativeVideoFaceSection(
         }
     }
 
-    val summary = statusPayload?.optJSONObject("summary") ?: summaryFallback
-    val vfInstalled = summary?.optBoolean("installed", false) == true
     val peopleList = remember(statusPayload) {
         val arr = statusPayload?.optJSONArray("people")
         buildList {
@@ -1175,6 +1247,233 @@ internal fun NativeVideoFaceSection(
                 InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_faces", "Caras confirmadas"), "${summary?.optInt("written_faces", 0) ?: 0}")
                 InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_groups", "Grupos pendientes"), "${summary?.optInt("unmatched_groups", 0) ?: 0}")
                 InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.kpi_runs", "Ejecuciones"), "${summary?.optInt("total_runs", 0) ?: 0}")
+
+                // Progreso en vivo del escaneo + Consumo de recursos (Material 3 / TV focusable)
+                if (spObj != null || ruObj != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (spObj != null) {
+                                val spActive = spObj.optBoolean("active", false)
+                                val totalV = if (!spObj.isNull("total_videos")) spObj.optInt("total_videos", 0) else null
+                                val procV = spObj.optInt("processed_videos", summary?.optInt("scanned_videos", 0) ?: 0)
+                                val remV = if (!spObj.isNull("remaining_videos")) spObj.optInt("remaining_videos", 0) else null
+                                val pctV = if (!spObj.isNull("progress_pct")) spObj.optDouble("progress_pct", 0.0).coerceIn(0.0, 100.0) else null
+                                val failV = spObj.optInt("failed_videos", 0)
+                                val elapSec = spObj.optDouble("elapsed_sec", 0.0).let { base -> if (spActive) base + elapsedDriftSec else base }
+                                val etaSec = if (!spObj.isNull("eta_sec")) spObj.optDouble("eta_sec", 0.0) else null
+                                val vpm = if (!spObj.isNull("videos_per_min")) spObj.optDouble("videos_per_min", 0.0) else null
+                                val spv = if (!spObj.isNull("sec_per_video")) spObj.optDouble("sec_per_video", 0.0) else null
+                                val fps = if (!spObj.isNull("frames_per_sec")) spObj.optDouble("frames_per_sec", 0.0) else null
+                                val curFile = spObj.optString("current_filename", "").trim()
+                                val modeRaw = spObj.optString("mode", "")
+
+                                val stateTxt = when {
+                                    remV == 0 && totalV != null -> I18nDictionary.t(ctx, "apps.videoface.progress_state_done", "Biblioteca al día")
+                                    spActive -> I18nDictionary.t(ctx, "apps.videoface.progress_state_scanning", "Escaneando vídeos")
+                                    else -> I18nDictionary.t(ctx, "apps.videoface.progress_state_paused", "Pendiente de escanear")
+                                }
+                                val modeTxt = when (modeRaw) {
+                                    "batch" -> I18nDictionary.t(ctx, "apps.videoface.progress_mode_batch", "Lote manual")
+                                    "daemon" -> I18nDictionary.t(ctx, "apps.videoface.progress_mode_daemon", "Servicio automático")
+                                    else -> ""
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = I18nDictionary.t(ctx, "apps.videoface.progress_title", "Progreso del escaneo"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (modeTxt.isNotEmpty()) "$stateTxt · $modeTxt" else stateTxt,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (spActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (curFile.isNotEmpty()) {
+                                    Text(
+                                        text = I18nDictionary.t(ctx, "apps.videoface.progress_current_file", "Analizando: {name}", mapOf("name" to curFile)),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (pctV != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LinearProgressIndicator(
+                                            progress = { (pctV / 100.0).toFloat() },
+                                            modifier = Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(4.dp)),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = String.format(Locale.ROOT, "%.1f%%", pctV),
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                val doneTxt = if (totalV != null) "$procV / $totalV" else "$procV"
+                                val etaTxt = when {
+                                    remV == 0 && totalV != null -> I18nDictionary.t(ctx, "apps.videoface.progress_eta_done", "Completado")
+                                    etaSec != null && etaSec > 0.0 -> formatVfDurationSec(etaSec)
+                                    else -> I18nDictionary.t(ctx, "apps.videoface.progress_eta_calculating", "Calculando…")
+                                }
+                                val spdTxt = when {
+                                    vpm != null && vpm >= 1.0 -> I18nDictionary.t(ctx, "apps.videoface.progress_speed_vpm", "{val} víd/min", mapOf("val" to String.format(Locale.ROOT, "%.1f", vpm)))
+                                    spv != null && spv > 0.0 -> I18nDictionary.t(ctx, "apps.videoface.progress_speed_spv", "{val} s/vídeo", mapOf("val" to String.format(Locale.ROOT, "%.1f", spv)))
+                                    vpm != null && vpm > 0.0 -> I18nDictionary.t(ctx, "apps.videoface.progress_speed_vpm", "{val} víd/min", mapOf("val" to String.format(Locale.ROOT, "%.2f", vpm)))
+                                    else -> "—"
+                                }
+                                val spdFull = if (fps != null && fps > 0.0) "$spdTxt · ${String.format(Locale.ROOT, "%.1f", fps)} fps" else spdTxt
+
+                                InfoMetricRow(
+                                    I18nDictionary.t(ctx, "apps.videoface.progress_done", "Vídeos hechos"),
+                                    if (failV > 0) "$doneTxt (${I18nDictionary.t(ctx, "apps.videoface.progress_failed_sub", "{count} con error", mapOf("count" to failV))})" else doneTxt
+                                )
+                                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.progress_remaining", "Faltantes"), remV?.toString() ?: "—")
+                                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.progress_elapsed", "Transcurrido"), if (spActive || elapSec > 0.0) formatVfDurationSec(elapSec) else "—")
+                                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.progress_eta", "Estimado restante"), etaTxt)
+                                InfoMetricRow(I18nDictionary.t(ctx, "apps.videoface.progress_speed", "Velocidad"), spdFull)
+                            }
+
+                            if (ruObj != null) {
+                                if (spObj != null) HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                val resActive = ruObj.optBoolean("active", false)
+                                val pidsCnt = ruObj.optInt("pids_count", 0)
+                                val tasksCnt = ruObj.optInt("tasks_count", 0)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = I18nDictionary.t(ctx, "apps.videoface.res_title", "Consumo de recursos"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (resActive) {
+                                            I18nDictionary.t(ctx, "apps.videoface.res_tasks", "{procs} proc · {tasks} hilos", mapOf("procs" to pidsCnt, "tasks" to tasksCnt))
+                                        } else {
+                                            I18nDictionary.t(ctx, "apps.videoface.res_idle", "Sin consumo activo")
+                                        },
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                val cpuNorm = ruObj.optDouble("cpu_norm_pct", 0.0).coerceIn(0.0, 100.0)
+                                val cpuRaw = ruObj.optDouble("cpu_pct", 0.0).coerceAtLeast(0.0)
+                                val ramMb = ruObj.optDouble("ram_mb", 0.0).coerceAtLeast(0.0)
+                                val ramLim = if (!ruObj.isNull("ram_limit_mb")) ruObj.optDouble("ram_limit_mb", 0.0)
+                                    else if (!ruObj.isNull("ram_total_mb")) ruObj.optDouble("ram_total_mb", 0.0) else null
+                                val ramPct = ruObj.optDouble("ram_pct", 0.0).coerceIn(0.0, 100.0)
+                                val gpuAvail = ruObj.optBoolean("gpu_available", false) || !ruObj.isNull("gpu_util_pct")
+                                val gpuPct = ruObj.optDouble("gpu_util_pct", 0.0).coerceIn(0.0, 100.0)
+                                val vramMb = ruObj.optDouble("vram_mb", 0.0).coerceAtLeast(0.0)
+                                val vramTot = if (!ruObj.isNull("vram_total_mb")) ruObj.optDouble("vram_total_mb", 0.0) else null
+                                val vramPct = ruObj.optDouble("vram_pct", 0.0).coerceIn(0.0, 100.0)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(I18nDictionary.t(ctx, "apps.videoface.res_cpu", "CPU"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(
+                                                    "${String.format(Locale.ROOT, "%.1f", cpuNorm)}% (${String.format(Locale.ROOT, "%.0f", cpuRaw)}%)",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (cpuNorm / 100.0).toFloat() },
+                                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                                color = vfResProgressColor(cpuNorm)
+                                            )
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(I18nDictionary.t(ctx, "apps.videoface.res_ram", "RAM"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(
+                                                    if (ramLim != null && ramLim > 0.0) "${formatVfMemMb(ramMb)} / ${formatVfMemMb(ramLim)}" else formatVfMemMb(ramMb),
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (ramPct / 100.0).toFloat() },
+                                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                                color = vfResProgressColor(ramPct)
+                                            )
+                                        }
+                                    }
+                                    if (gpuAvail) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(I18nDictionary.t(ctx, "apps.videoface.res_gpu", "GPU"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        "${String.format(Locale.ROOT, "%.0f", gpuPct)}%",
+                                                        fontSize = 10.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                LinearProgressIndicator(
+                                                    progress = { (gpuPct / 100.0).toFloat() },
+                                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                                    color = vfResProgressColor(gpuPct)
+                                                )
+                                            }
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(I18nDictionary.t(ctx, "apps.videoface.res_vram", "VRAM"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        if (vramTot != null && vramTot > 0.0) "${formatVfMemMb(vramMb)} / ${formatVfMemMb(vramTot)}" else formatVfMemMb(vramMb),
+                                                        fontSize = 10.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                LinearProgressIndicator(
+                                                    progress = { (vramPct / 100.0).toFloat() },
+                                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                                    color = vfResProgressColor(vramPct)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Botonera de control
                 Row(
@@ -1449,11 +1748,14 @@ private fun NativeVideoFacePlayer(
     onHide: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var retryNonce by remember { mutableStateOf(0) }
     var loading by remember(assetId, activeUrl, retryNonce) { mutableStateOf(true) }
     var errorMsg by remember(assetId, activeUrl, retryNonce) { mutableStateOf<String?>(null) }
     var localFile by remember(assetId, activeUrl, retryNonce) { mutableStateOf<File?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var isSeeking by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var durationMs by remember { mutableStateOf(0) }
     var positionMs by remember { mutableStateOf(0) }
@@ -1463,6 +1765,7 @@ private fun NativeVideoFacePlayer(
     val surfaceRef = remember { arrayOfNulls<Surface>(1) }
 
     fun releasePlayer() {
+        isPrepared = false
         val mp = mediaPlayerRef[0]
         mediaPlayerRef[0] = null
         if (mp != null) {
@@ -1489,6 +1792,22 @@ private fun NativeVideoFacePlayer(
         isPlaying = false
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                val mp = mediaPlayerRef[0]
+                if (mp != null && isPrepared) {
+                    try {
+                        if (mp.isPlaying) mp.pause()
+                    } catch (_: Exception) {}
+                }
+                isPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     fun applyContainTransform(tv: TextureView, vw: Int, vh: Int) {
         val viewW = tv.width
         val viewH = tv.height
@@ -1505,7 +1824,7 @@ private fun NativeVideoFacePlayer(
         val totalSec = (ms.coerceAtLeast(0)) / 1000
         val min = totalSec / 60
         val sec = totalSec % 60
-        return String.format("%d:%02d", min, sec)
+        return String.format(Locale.ROOT, "%d:%02d", min, sec)
     }
 
     LaunchedEffect(assetId, activeUrl, retryNonce) {
@@ -1520,19 +1839,19 @@ private fun NativeVideoFacePlayer(
             localFile = f
         } else {
             errorMsg = if (code > 0) {
-                "No se pudo descargar el vídeo (HTTP $code)"
+                I18nDictionary.t(ctx, "apps.videoface.video_err_http", "No se pudo cargar el vídeo (HTTP {code}).", mapOf("code" to code))
             } else {
-                "No se pudo descargar el vídeo"
+                I18nDictionary.t(ctx, "apps.videoface.video_err_network", "Error de red al descargar el vídeo.")
             }
         }
         loading = false
     }
 
-    LaunchedEffect(isPlaying, localFile) {
+    LaunchedEffect(isPlaying, localFile, isSeeking) {
         while (isPlaying && localFile != null) {
             try {
                 val mp = mediaPlayerRef[0]
-                if (mp != null && mp.isPlaying) {
+                if (mp != null && isPrepared && !isSeeking && mp.isPlaying) {
                     positionMs = mp.currentPosition
                 }
             } catch (_: Exception) {}
@@ -1553,7 +1872,7 @@ private fun NativeVideoFacePlayer(
                 .height(260.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color.Black)
-                .clickable(enabled = localFile != null && errorMsg == null) {
+                .clickable(enabled = localFile != null && errorMsg == null && isPrepared) {
                     val mp = mediaPlayerRef[0] ?: return@clickable
                     try {
                         if (mp.isPlaying) {
@@ -1623,6 +1942,7 @@ private fun NativeVideoFacePlayer(
                                                 applyContainTransform(this@apply, vw, vh)
                                             }
                                             mp.setOnPreparedListener { readyMp ->
+                                                isPrepared = true
                                                 durationMs = readyMp.duration.coerceAtLeast(0)
                                                 val vol = if (isMuted) 0f else 1f
                                                 readyMp.setVolume(vol, vol)
@@ -1630,14 +1950,23 @@ private fun NativeVideoFacePlayer(
                                                 isPlaying = true
                                             }
                                             mp.setOnErrorListener { _, what, extra ->
-                                                errorMsg = "Error reproduciendo vídeo ($what/$extra)"
-                                                isPlaying = false
+                                                errorMsg = I18nDictionary.t(
+                                                    ctx,
+                                                    "apps.videoface.video_play_error",
+                                                    "Error reproduciendo vídeo: {error}",
+                                                    mapOf("error" to "$what/$extra")
+                                                )
+                                                releasePlayer()
                                                 true
                                             }
                                             mp.prepareAsync()
                                         } catch (e: Exception) {
-                                            errorMsg = "Error inicializando vídeo: ${e.message ?: "desconocido"}"
-                                            isPlaying = false
+                                            errorMsg = I18nDictionary.t(
+                                                ctx,
+                                                "apps.videoface.video_play_error",
+                                                "Error reproduciendo vídeo: {error}",
+                                                mapOf("error" to (e.message ?: "error"))
+                                            )
                                             releasePlayer()
                                         }
                                     }
@@ -1670,8 +1999,10 @@ private fun NativeVideoFacePlayer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 IconButton(
+                    enabled = isPrepared,
                     onClick = {
                         val mp = mediaPlayerRef[0] ?: return@IconButton
+                        if (!isPrepared) return@IconButton
                         try {
                             if (mp.isPlaying) {
                                 mp.pause()
@@ -1686,7 +2017,8 @@ private fun NativeVideoFacePlayer(
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Pausar" else "Reproducir"
+                        contentDescription = if (isPlaying) I18nDictionary.t(ctx, "apps.videoface.video_hide_player", "Pausar")
+                        else I18nDictionary.t(ctx, "apps.videoface.video_play", "Reproducir")
                     )
                 }
 
@@ -1694,11 +2026,17 @@ private fun NativeVideoFacePlayer(
                     Slider(
                         value = positionMs.coerceIn(0, durationMs).toFloat(),
                         onValueChange = { target ->
-                            val pos = target.toInt().coerceIn(0, durationMs)
-                            positionMs = pos
-                            try {
-                                mediaPlayerRef[0]?.seekTo(pos)
-                            } catch (_: Exception) {}
+                            isSeeking = true
+                            positionMs = target.toInt().coerceIn(0, durationMs)
+                        },
+                        onValueChangeFinished = {
+                            isSeeking = false
+                            val mp = mediaPlayerRef[0]
+                            if (mp != null && isPrepared) {
+                                try {
+                                    mp.seekTo(positionMs)
+                                } catch (_: Exception) {}
+                            }
                         },
                         valueRange = 0f..durationMs.toFloat(),
                         modifier = Modifier.weight(1f)
@@ -1717,15 +2055,17 @@ private fun NativeVideoFacePlayer(
                         val nextMuted = !isMuted
                         isMuted = nextMuted
                         val vol = if (nextMuted) 0f else 1f
-                        try {
-                            mediaPlayerRef[0]?.setVolume(vol, vol)
-                        } catch (_: Exception) {}
+                        if (isPrepared) {
+                            try {
+                                mediaPlayerRef[0]?.setVolume(vol, vol)
+                            } catch (_: Exception) {}
+                        }
                     },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
-                        contentDescription = if (isMuted) "Activar sonido" else "Silenciar"
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null
                     )
                 }
             }
@@ -1752,14 +2092,21 @@ private fun NativeVideoFacePlayer(
                             }
                             ctx.startActivity(intent)
                         } catch (e: Exception) {
-                            onToast("No se pudo abrir reproductor externo: ${e.message ?: "sin aplicación"}")
+                            onToast(
+                                I18nDictionary.t(
+                                    ctx,
+                                    "apps.videoface.video_play_error",
+                                    "Error reproduciendo vídeo: {error}",
+                                    mapOf("error" to (e.message ?: "no app"))
+                                )
+                            )
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Abrir externo", fontSize = 12.sp)
+                    Text(I18nDictionary.t(ctx, "apps.videoface.video_open_external", "Abrir externo"), fontSize = 12.sp)
                 }
                 Spacer(Modifier.width(8.dp))
             }

@@ -466,7 +466,8 @@ fun NativeOverviewTab(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                     ) { Text("WoL", fontSize = 11.sp) }
                                 }
-                                if (onl && ip.isNotBlank()) {
+                                val isProtectedHost = d.optBoolean("is_server", false) || d.optBoolean("is_gateway", false)
+                                if (onl && ip.isNotBlank() && !isProtectedHost) {
                                     TextButton(onClick = { shutdownConfirm = Triple(mac, ip, nm) }) {
                                         Text(I18nDictionary.t(ctx, "overview.sleep_btn", "Apagar"), color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                                     }

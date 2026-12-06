@@ -18,12 +18,15 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.cminewar.recursoscockpit.data.*
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.cminewar.recursoscockpit.theme.RecursosCockpitTheme
 import com.cminewar.recursoscockpit.ui.CockpitDashboard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private var pendingApkUpdateAfterPermission: GithubAndroidReleaseInfo? = null
     private var onResumePendingApkUpdate: ((GithubAndroidReleaseInfo) -> Unit)? = null
     private var onApkInstallStatusFeedback: ((String) -> Unit)? = null
+    private var discoveryJob: Job? = null
 
     private val localNetworkPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -342,7 +346,9 @@ class MainActivity : ComponentActivity() {
                             showServerDiscoverer = false
                             connectionMode = endpoint.mode
                             lifecycleScope.launch {
-                                I18nDictionary.syncRemoteDictionary(applicationContext, endpoint.url)
+                                val tok = securePreferences.deviceToken.trim()
+                                val authHeaders = if (tok.isNotEmpty()) mapOf("X-Device-Token" to tok) else emptyMap()
+                                I18nDictionary.syncRemoteDictionary(applicationContext, endpoint.url, authHeaders)
                             }
                             lifecycleScope.launch {
                                 val loadedThemes = apiService.fetchThemesCatalog(endpoint.url)
@@ -443,7 +449,8 @@ class MainActivity : ComponentActivity() {
                     if (requestPermission) {
                         ensureLocalNetworkPermissionIfNeeded()
                     }
-                    lifecycleScope.launch {
+                    discoveryJob?.cancel()
+                    discoveryJob = lifecycleScope.launch {
                         showServerDiscoverer = true
                         isDiscoveringServers = true
                         discovererError = ""
@@ -463,7 +470,9 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val found = discoveryManager.discoverLocalServers(
-                            onProgress = { msg -> scanningMessage = msg },
+                            onProgress = { msg ->
+                                lifecycleScope.launch(Dispatchers.Main) { scanningMessage = msg }
+                            },
                             onNodeFound = { node ->
                                 lifecycleScope.launch(Dispatchers.Main) {
                                     if (discoveredServers.none { it.url == node.url }) {
@@ -499,7 +508,9 @@ class MainActivity : ComponentActivity() {
                     showServerDiscoverer = false
                     discovererError = ""
                     connectionMode = ConnectionMode.SCANNING_LAN
-                    val resolved = discoveryManager.resolveActiveNode { msg -> scanningMessage = msg }
+                    val resolved = discoveryManager.resolveActiveNode { msg ->
+                        lifecycleScope.launch(Dispatchers.Main) { scanningMessage = msg }
+                    }
                     return if (
                         resolved.mode == ConnectionMode.CONNECTED_LAN ||
                         resolved.mode == ConnectionMode.CONNECTED_WAN ||
@@ -516,7 +527,8 @@ class MainActivity : ComponentActivity() {
                     if (requestPermission) {
                         ensureLocalNetworkPermissionIfNeeded()
                     }
-                    lifecycleScope.launch {
+                    discoveryJob?.cancel()
+                    discoveryJob = lifecycleScope.launch {
                         connectionMode = ConnectionMode.SCANNING_LAN
                         val saved = discoveryManager.trySavedNodeOnly()
                         if (saved != null) {
@@ -671,43 +683,45 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    while (isActive) {
-                        delay(3000)
-                        if (showServerDiscoverer || connectionMode == ConnectionMode.REVOKED) {
-                            continue
-                        }
-                        if (activeUrl.isNotEmpty()) {
-                            val (dataObj, isRevoked) = apiService.fetchRawMetrics(activeUrl)
-                            if (isRevoked) {
-                                rawMetrics = null
-                                connectionMode = ConnectionMode.REVOKED
-                                masterPasswordPromptUrl = activeUrl
-                                showServerDiscoverer = true
-                            } else if (dataObj == null) {
-                                val recovered = discoveryManager.trySavedNodeOnly()
-                                if (recovered != null) {
-                                    finalizeConnectedEndpoint(recovered)
-                                } else {
-                                    activeUrl = ""
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (isActive) {
+                            delay(3000)
+                            if (showServerDiscoverer || connectionMode == ConnectionMode.REVOKED) {
+                                continue
+                            }
+                            if (activeUrl.isNotEmpty()) {
+                                val (dataObj, isRevoked) = apiService.fetchRawMetrics(activeUrl)
+                                if (isRevoked) {
                                     rawMetrics = null
-                                    if (!autoConnectLocalNode()) {
-                                        startLocalServerDiscoverer(
-                                            requestPermission = false,
-                                            autoConnectIfDisconnected = true
-                                        )
+                                    connectionMode = ConnectionMode.REVOKED
+                                    masterPasswordPromptUrl = activeUrl
+                                    showServerDiscoverer = true
+                                } else if (dataObj == null) {
+                                    val recovered = discoveryManager.trySavedNodeOnly()
+                                    if (recovered != null) {
+                                        finalizeConnectedEndpoint(recovered)
+                                    } else {
+                                        activeUrl = ""
+                                        rawMetrics = null
+                                        if (!autoConnectLocalNode()) {
+                                            startLocalServerDiscoverer(
+                                                requestPermission = false,
+                                                autoConnectIfDisconnected = true
+                                            )
+                                        }
                                     }
+                                } else {
+                                    rawMetrics = dataObj
+                                    applyRemoteAppearance(parseUiAppearanceJson(dataObj.optJSONObject("ui_appearance")))
+                                    val vObj = dataObj.optJSONObject("version_info")
+                                    updateDetectedServerVersion(
+                                        vObj?.optString("current_version", "")?.ifBlank {
+                                            vObj.optString("local_version", "")
+                                        }?.ifBlank {
+                                            vObj.optString("version", "")
+                                        }
+                                    )
                                 }
-                            } else {
-                                rawMetrics = dataObj
-                                applyRemoteAppearance(parseUiAppearanceJson(dataObj.optJSONObject("ui_appearance")))
-                                val vObj = dataObj.optJSONObject("version_info")
-                                updateDetectedServerVersion(
-                                    vObj?.optString("current_version", "")?.ifBlank {
-                                        vObj.optString("local_version", "")
-                                    }?.ifBlank {
-                                        vObj.optString("version", "")
-                                    }
-                                )
                             }
                         }
                     }
@@ -721,6 +735,7 @@ class MainActivity : ComponentActivity() {
                     rawMetrics = rawMetrics,
                     scanningMessage = scanningMessage,
                     isDarkTheme = isDarkTheme,
+                    uiThemePref = uiThemePref,
                     serverVersion = serverVersion,
                     githubAndroidRelease = githubAndroidRelease,
                     apkUpdateProgress = apkUpdateProgress,

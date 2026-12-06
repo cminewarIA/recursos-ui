@@ -44,6 +44,7 @@ import com.cminewar.recursoscockpit.data.*
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 
 private data class NativeNavItem(val label: String, val icon: ImageVector)
 
@@ -65,6 +66,7 @@ fun CockpitDashboard(
     rawMetrics: JSONObject?,
     scanningMessage: String,
     isDarkTheme: Boolean,
+    uiThemePref: String = "",
     serverVersion: String = "",
     githubAndroidRelease: GithubAndroidReleaseInfo? = null,
     apkUpdateProgress: Int? = null,
@@ -138,6 +140,20 @@ fun CockpitDashboard(
     val wanTxHistory = remember { mutableStateListOf<Float>() }
     val lanRxHistory = remember { mutableStateListOf<Float>() }
     val lanTxHistory = remember { mutableStateListOf<Float>() }
+
+    LaunchedEffect(activeUrl) {
+        cpuHistory.clear()
+        ramHistory.clear()
+        gpuHistory.clear()
+        diskReadHistory.clear()
+        diskWriteHistory.clear()
+        cpuTempHistory.clear()
+        gpuTempHistory.clear()
+        wanRxHistory.clear()
+        wanTxHistory.clear()
+        lanRxHistory.clear()
+        lanTxHistory.clear()
+    }
 
     LaunchedEffect(rawMetrics) {
         val m = rawMetrics ?: return@LaunchedEffect
@@ -255,6 +271,7 @@ fun CockpitDashboard(
             GlobalSearchHit("Contenedores Docker", "Programas · Iniciar, reiniciar y detener", "Vista", 3, "docker"),
             GlobalSearchHit("Servicios Systemd", "Programas · Control de unidades", "Vista", 3, "services"),
             GlobalSearchHit("Multimedia (Emby y Torrents)", "Programas · Streams y descargas", "Vista", 3, "media"),
+            GlobalSearchHit("ImmichVideoFace", "Programas · Caras IA, progreso y recursos", "Vista", 3, "media"),
             GlobalSearchHit("Bot de Telegram", "Programas · Mensajes, avisos y lista blanca", "Vista", 3, "telegram"),
             GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
             GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),
@@ -272,8 +289,8 @@ fun CockpitDashboard(
                     val p = procs.optJSONObject(i) ?: continue
                     val name = p.optString("name", "")
                     val pid = p.optString("pid", "")
-                    if (name.lowercase().contains(q) || pid.contains(q)) {
-                        hits.add(GlobalSearchHit(name, "PID $pid · ${String.format("%.1f%% CPU", p.optDouble("cpu_norm_percent", p.optDouble("cpu_percent", 0.0)))}", "Proceso", 3, "processes"))
+                    if (name.lowercase(Locale.ROOT).contains(q) || pid.contains(q)) {
+                        hits.add(GlobalSearchHit(name, "PID $pid · ${String.format(Locale.ROOT, "%.1f%% CPU", p.optDouble("cpu_norm_percent", p.optDouble("cpu_percent", 0.0)))}", "Proceso", 3, "processes"))
                         if (hits.size >= 24) break
                     }
                 }
@@ -305,8 +322,8 @@ fun CockpitDashboard(
                     val d = disks.optJSONObject(i) ?: continue
                     val lbl = d.optString("label", d.optString("mountpoint", ""))
                     val dev = d.optString("device", "")
-                    if (lbl.lowercase().contains(q) || dev.lowercase().contains(q)) {
-                        hits.add(GlobalSearchHit(lbl, "$dev · ${String.format("%.0f%%", d.optDouble("percent", 0.0))}", "Disco", 1, "storage"))
+                    if (lbl.lowercase(Locale.ROOT).contains(q) || dev.lowercase(Locale.ROOT).contains(q)) {
+                        hits.add(GlobalSearchHit(lbl, "$dev · ${String.format(Locale.ROOT, "%.0f%%", d.optDouble("percent", 0.0))}", "Disco", 1, "storage"))
                     }
                 }
             }
@@ -487,7 +504,7 @@ fun CockpitDashboard(
                     }
                 },
                 bottomBar = {
-                    if (resolvedInterfaceId == "editorial-dock" && !isWideScreen) {
+                    if (!isWideScreen && resolvedInterfaceId in setOf("editorial-dock", "pro-sidebar", "right-modular")) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
                             tonalElevation = 3.dp
@@ -510,8 +527,8 @@ fun CockpitDashboard(
                         .padding(innerPadding)
                 ) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        // Panel Lateral Pro: NavigationRail a la izquierda
-                        if (resolvedInterfaceId == "pro-sidebar") {
+                        // Panel Lateral Pro: NavigationRail a la izquierda en pantallas anchas/TV
+                        if (resolvedInterfaceId == "pro-sidebar" && isWideScreen) {
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant
                             ) {
@@ -659,6 +676,7 @@ fun CockpitDashboard(
                                 activeInterfaceId = resolvedInterfaceId,
                                 themesCatalog = themesCatalog,
                                 isDarkTheme = isDarkTheme,
+                                uiThemePref = uiThemePref,
                                 onSelectTheme = onSelectTheme,
                                 onSelectInterface = onSelectInterface,
                                 onSyncThemesOta = onSyncThemesOta,
@@ -669,8 +687,8 @@ fun CockpitDashboard(
                         }
                         }
 
-                        // Vista Dividida Modular: NavigationRail a la derecha
-                        if (resolvedInterfaceId == "right-modular") {
+                        // Vista Dividida Modular: NavigationRail a la derecha en pantallas anchas/TV
+                        if (resolvedInterfaceId == "right-modular" && isWideScreen) {
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant
                             ) {
@@ -700,7 +718,9 @@ fun CockpitDashboard(
                                 .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -834,10 +854,9 @@ fun CockpitDashboard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .border(
-                                                    width = if (rowFocused) 2.dp else 0.dp,
-                                                    color = if (rowFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                    shape = RoundedCornerShape(12.dp)
+                                                .then(
+                                                    if (rowFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                                    else Modifier
                                                 )
                                                 .onFocusChanged { rowFocused = it.hasFocus }
                                                 .clickable {
@@ -1057,10 +1076,9 @@ fun CockpitDashboard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .border(
-                                                    width = if (focused) 2.dp else 0.dp,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(14.dp)
+                                                .then(
+                                                    if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                                                    else Modifier
                                                 )
                                                 .onFocusChanged { focused = it.hasFocus }
                                                 .clickable { onSelectDiscoveredServer(node.url) }

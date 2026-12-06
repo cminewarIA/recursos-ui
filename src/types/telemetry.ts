@@ -1279,6 +1279,45 @@ export interface TelegramBotStatusPayload {
   }>;
 }
 
+export interface VideoFaceScanProgress {
+  active: boolean;
+  mode?: string;
+  started_at?: number | null;
+  updated_at?: number | null;
+  elapsed_sec?: number | null;
+  eta_sec?: number | null;
+  total_videos?: number | null;
+  processed_videos?: number;
+  remaining_videos?: number | null;
+  failed_videos?: number;
+  progress_pct?: number | null;
+  videos_per_min?: number | null;
+  videos_per_hour?: number | null;
+  sec_per_video?: number | null;
+  frames_per_sec?: number | null;
+  sample_count?: number;
+  current_filename?: string | null;
+}
+
+export interface VideoFaceResourceUsage {
+  active: boolean;
+  cpu_pct?: number | null;
+  cpu_norm_pct?: number | null;
+  cpu_cores?: number | null;
+  ram_mb?: number | null;
+  ram_limit_mb?: number | null;
+  ram_total_mb?: number | null;
+  ram_pct?: number | null;
+  gpu_available?: boolean;
+  gpu_util_pct?: number | null;
+  gpu_mem_util_pct?: number | null;
+  vram_mb?: number | null;
+  vram_total_mb?: number | null;
+  vram_pct?: number | null;
+  pids_count?: number;
+  tasks_count?: number;
+}
+
 export interface VideoFaceSummary {
   installed: boolean;
   service_unit?: string;
@@ -1299,6 +1338,11 @@ export interface VideoFaceSummary {
   last_run_at?: number | null;
   batch_running?: boolean;
   last_log_line?: string;
+  total_videos?: number | null;
+  remaining_videos?: number | null;
+  progress_pct?: number | null;
+  scan_progress?: VideoFaceScanProgress | null;
+  resource_usage?: VideoFaceResourceUsage | null;
 }
 
 export interface VideoFaceRunItem {

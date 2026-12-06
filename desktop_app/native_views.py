@@ -8,6 +8,7 @@ Paridad funcional completa con la interfaz web:
 - Inicio, Equipo, Red, Programas, Sistema y DeX USB alineados con server.py.
 """
 
+import math
 import os
 import threading
 import unicodedata
@@ -17,7 +18,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 _GST_DECODERS_FIXED = False
 
@@ -74,7 +75,49 @@ from native_theme import (
     get_interface_display_desc,
     get_interface_display_name,
     hex_to_rgb01,
+    resolve_localized_text,
 )
+
+
+def _safe_finite_float(val, default=0.0):
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else default
+    except Exception:
+        return default
+
+
+def _fmt_vf_elapsed(sec_raw):
+    try:
+        sec = float(sec_raw or 0)
+    except Exception:
+        return "0s"
+    if not math.isfinite(sec) or sec <= 0:
+        return "0s"
+    total = int(sec)
+    d = total // 86400
+    h = (total % 86400) // 3600
+    m = (total % 3600) // 60
+    s = total % 60
+    if d > 0:
+        return f"{d}d {h}h"
+    if h > 0:
+        return f"{h}h {m}m {s}s"
+    if m > 0:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+def _fmt_vf_mem_mb(mb_raw):
+    try:
+        mb = float(mb_raw or 0)
+    except Exception:
+        return "0 MB"
+    if not math.isfinite(mb) or mb <= 0:
+        return "0 MB"
+    if mb >= 1024:
+        return f"{mb / 1024.0:.1f} GB"
+    return f"{int(round(mb))} MB"
 
 
 def _run_bg(fn, on_done=None):
@@ -208,7 +251,7 @@ def _make_card_frame(widget):
     return frame
 
 
-def _make_subtab_bar(tabs, on_select):
+def _make_subtab_bar(tabs, on_select, active_id=None):
     """Barra segmentada horizontal con scroll automático si supera el ancho de la ventana."""
     sc = Gtk.ScrolledWindow()
     sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
@@ -220,13 +263,15 @@ def _make_subtab_bar(tabs, on_select):
     box.set_halign(Gtk.Align.START)
     first_btn = None
     btns = {}
+    target_active = active_id if (active_id is not None and any(tid == active_id for tid, _l in tabs)) else (tabs[0][0] if tabs else None)
     for tab_id, label in tabs:
         btn = Gtk.ToggleButton(label=label)
         if first_btn is None:
             first_btn = btn
-            btn.set_active(True)
         else:
             btn.set_group(first_btn)
+        if tab_id == target_active:
+            btn.set_active(True)
         btn.connect("toggled", lambda b, tid=tab_id: on_select(tid) if b.get_active() else None)
         box.append(btn)
         btns[tab_id] = btn
@@ -281,6 +326,9 @@ class ChartInspectorDialog(Adw.Window):
         self._before_ts = None
         self._after_ts = None
         self._meta = {}
+        self._closed = False
+        self._load_seq = 0
+        self.connect("close-request", lambda *_a: (setattr(self, "_closed", True), False)[1])
 
         tb = Adw.ToolbarView()
         hb = Adw.HeaderBar()
@@ -303,6 +351,7 @@ class ChartInspectorDialog(Adw.Window):
                 ("all", i18n_t("charts.presets.all", fallback="Todo")),
             ],
             self._on_preset,
+            active_id="1200",
         )
         # Por defecto marcamos 20m si queremos mostrar BD ya o 5m
         body.append(preset_bar)
@@ -382,6 +431,8 @@ class ChartInspectorDialog(Adw.Window):
         self._load()
 
     def _load(self):
+        self._load_seq += 1
+        seq = self._load_seq
         win_arg = "all" if self._preset == "all" else str(300 if self._preset == "live" else int(self._preset))
 
         def _req():
@@ -402,6 +453,8 @@ class ChartInspectorDialog(Adw.Window):
             return d if c == 200 else None
 
         def _done(res):
+            if self._closed or seq != self._load_seq:
+                return
             if not isinstance(res, dict):
                 return
             self._meta = res
@@ -584,6 +637,9 @@ class NetworkDevicesDialog(Adw.Window):
         kctrl = Gtk.EventControllerKey.new()
         kctrl.connect("key-pressed", lambda _c, kv, _kc, _st: (self.close(), True)[1] if kv == Gdk.KEY_Escape else False)
         self.add_controller(kctrl)
+        self._load_seq = 0
+        self._closed = False
+        self.connect("close-request", lambda *_a: (setattr(self, "_closed", True), False)[1])
         self._load(force=False)
 
     def _on_filter_src(self, src):
@@ -591,10 +647,14 @@ class NetworkDevicesDialog(Adw.Window):
         self._render()
 
     def _load(self, force=False):
+        self._load_seq += 1
+        seq = self._load_seq
         path = "/api/network/devices-db?refresh=1" if force else "/api/network/devices-db"
-        _run_bg(lambda: self.conn.api_get(path, timeout=8.0), self._on_loaded)
+        _run_bg(lambda: self.conn.api_get(path, timeout=8.0), lambda res, s=seq: self._on_loaded(res, s))
 
-    def _on_loaded(self, res):
+    def _on_loaded(self, res, seq=None):
+        if self._closed or (seq is not None and seq != self._load_seq):
+            return
         if not _is_http_ok(res):
             return
         data = _resp_body(res) or {}
@@ -1041,6 +1101,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
         self._btn_sel_none = None
         self._vf_closed = False
         self._vf_video_tmps = set()
+        self._vf_child_dialogs = set()
         self.connect("closed", self._on_dialog_closed)
         self._btn_del_sel = None
         self._btn_sel_toggle = None
@@ -1139,6 +1200,12 @@ class VideoFaceGroupDialog(Adw.Dialog):
 
     def _on_dialog_closed(self, _d):
         self._vf_closed = True
+        for child_dlg in list(self._vf_child_dialogs):
+            try:
+                child_dlg.close()
+            except Exception:
+                pass
+        self._vf_child_dialogs.clear()
         for p in list(self._vf_video_tmps):
             if os.path.exists(p):
                 try:
@@ -1147,13 +1214,17 @@ class VideoFaceGroupDialog(Adw.Dialog):
                     pass
         self._vf_video_tmps.clear()
 
-    def _play_video(self, asset_id, filename):
+    def _play_video(self, asset_id, filename, btn_trigger=None):
+        if btn_trigger is not None:
+            btn_trigger.set_sensitive(False)
         self.on_toast(i18n_t("apps.videoface.modal_loading", fallback="Cargando vídeo..."))
 
         def _req():
             return self.conn.api_download_to_temp(f"/api/videoface/asset-video?asset_id={urllib.parse.quote(asset_id)}", suffix=".mp4", timeout=45.0)
 
         def _done(res):
+            if btn_trigger is not None and not self._vf_closed:
+                btn_trigger.set_sensitive(True)
             tmp_path, code = res if isinstance(res, tuple) else ("", 0)
             if self._vf_closed:
                 if tmp_path and os.path.exists(tmp_path):
@@ -1163,23 +1234,30 @@ class VideoFaceGroupDialog(Adw.Dialog):
                         pass
                 return
             if not tmp_path or not os.path.isfile(tmp_path):
-                self.on_toast(f"No se pudo reproducir el vídeo (HTTP {code})")
+                self.on_toast(
+                    i18n_t("apps.videoface.video_err_http", {"code": code}, fallback=f"No se pudo cargar el vídeo (HTTP {code}).")
+                )
                 return
             _ensure_gstreamer_safe_decoders()
             self._vf_video_tmps.add(tmp_path)
             keep_tmp_for_external = {"value": False}
             dlg = Adw.Dialog(title=str(filename or asset_id), content_width=760, content_height=520)
+            self._vf_child_dialogs.add(dlg)
             tb = Adw.ToolbarView()
             hb = Adw.HeaderBar()
-            btn_ext = Gtk.Button(label="Abrir externo")
-            btn_ext.set_tooltip_text("Abrir vídeo en el reproductor externo del sistema")
+            btn_ext = Gtk.Button(label=i18n_t("apps.videoface.video_open_external", fallback="Abrir externo"))
+            btn_ext.set_tooltip_text(
+                i18n_t("apps.videoface.video_open_external_tip", fallback="Abrir vídeo en el reproductor externo del sistema")
+            )
 
             def _open_ext(_b):
                 keep_tmp_for_external["value"] = True
                 try:
                     Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(tmp_path).get_uri(), None)
                 except Exception as exc:
-                    self.on_toast(f"No se pudo abrir reproductor externo: {exc}")
+                    self.on_toast(
+                        i18n_t("apps.videoface.video_play_error", {"error": str(exc)}, fallback=f"Error reproduciendo vídeo: {exc}")
+                    )
 
             btn_ext.connect("clicked", _open_ext)
             hb.pack_end(btn_ext)
@@ -1191,7 +1269,9 @@ class VideoFaceGroupDialog(Adw.Dialog):
             def _on_err(stream_obj, _pspec):
                 err = stream_obj.get_error()
                 if err is not None:
-                    self.on_toast(f"Error reproduciendo vídeo: {err.message}")
+                    self.on_toast(
+                        i18n_t("apps.videoface.video_play_error", {"error": err.message}, fallback=f"Error reproduciendo vídeo: {err.message}")
+                    )
 
             mf.connect("notify::error", _on_err)
 
@@ -1232,6 +1312,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
             dlg.set_child(tb)
 
             def _cleanup(_d):
+                self._vf_child_dialogs.discard(dlg)
                 for _fn in (mf.pause, mf.clear):
                     try:
                         _fn()
@@ -1246,12 +1327,13 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 except Exception:
                     pass
                 dlg._media_file = None
-                self._vf_video_tmps.discard(tmp_path)
-                if not keep_tmp_for_external["value"] and os.path.exists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                if not keep_tmp_for_external["value"]:
+                    self._vf_video_tmps.discard(tmp_path)
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
 
             dlg.connect("closed", _cleanup)
             dlg.present(self.get_root() or self.parent_widget or self)
@@ -1567,7 +1649,7 @@ class VideoFaceGroupDialog(Adw.Dialog):
                 actions_col.set_valign(Gtk.Align.CENTER)
                 btn_play = Gtk.Button(label=i18n_t("apps.videoface.video_play", fallback="Reproducir vídeo"))
                 btn_play.add_css_class("suggested-action")
-                btn_play.connect("clicked", lambda _b, a=aid, fn=fname: self._play_video(a, fn))
+                btn_play.connect("clicked", lambda b, a=aid, fn=fname: self._play_video(a, fn, btn_trigger=b))
                 actions_col.append(btn_play)
                 if vcids:
                     btn_mark_vid = Gtk.Button(label=i18n_t("apps.videoface.select_video_faces", fallback="Marcar caras del vídeo"))
@@ -1910,15 +1992,14 @@ class OverviewView(Gtk.Box):
         cpu_th = (hist.get("cpu_temp") or [])[-60:]
         if len(cpu_h) < 2:
             self._cpu_hist.append(cpu_pct)
-            if cpu_temp is not None:
-                self._cpu_temp_hist.append(float(cpu_temp))
+            self._cpu_temp_hist.append(_safe_finite_float(cpu_temp, None) if cpu_temp is not None else None)
             self._cpu_hist = self._cpu_hist[-60:]
             self._cpu_temp_hist = self._cpu_temp_hist[-60:]
             cpu_h = self._cpu_hist
             cpu_th = self._cpu_temp_hist
         self.chart_cpu.set_data(
             cpu_h,
-            cpu_th if (cpu_temp is not None or any(v > 0 for v in cpu_th)) else None,
+            cpu_th if (cpu_temp is not None or any(v is not None and v > 0 for v in cpu_th)) else None,
             label_a="CPU",
             label_b=i18n_t("hardware.cpu.series_temp", fallback="Temp"),
             unit="%",
@@ -1934,15 +2015,14 @@ class OverviewView(Gtk.Box):
         gpu_th = (hist.get("gpu_temp") or [])[-60:]
         if len(gpu_h) < 2:
             self._gpu_hist.append(gpu_pct)
-            if gpu_temp is not None:
-                self._gpu_temp_hist.append(float(gpu_temp))
+            self._gpu_temp_hist.append(_safe_finite_float(gpu_temp, None) if gpu_temp is not None else None)
             self._gpu_hist = self._gpu_hist[-60:]
             self._gpu_temp_hist = self._gpu_temp_hist[-60:]
             gpu_h = self._gpu_hist
             gpu_th = self._gpu_temp_hist
         self.chart_gpu.set_data(
             gpu_h,
-            gpu_th if (gpu_avail and (gpu_temp is not None or any(v > 0 for v in gpu_th))) else None,
+            gpu_th if (gpu_avail and (gpu_temp is not None or any(v is not None and v > 0 for v in gpu_th))) else None,
             label_a="GPU",
             label_b=i18n_t("hardware.gpu.series_temp", fallback="Temp GPU"),
             unit="%",
@@ -2077,6 +2157,7 @@ class EquipmentView(Gtk.Box):
         win_bar, _ = _make_subtab_bar(
             [("1200", "20m"), ("3600", "1h"), ("21600", "6h"), ("86400", "24h"), ("all", "Todo")],
             self._on_history_window,
+            active_id=self._history_window,
         )
         win_bar.set_hexpand(False)
         top_bar.append(win_bar)
@@ -2754,7 +2835,11 @@ class NetworkView(Gtk.Box):
             [("", "Todas"), ("incoming", "Entrantes"), ("outgoing", "Salientes"), ("blocked", "Bloqueadas")],
             self._on_geo_dir_change,
         )
-        rng_bar, _ = _make_subtab_bar([("1", "1h"), ("6", "6h"), ("24", "24h"), ("168", "7d"), ("all", "Todo")], self._on_geo_hours_change)
+        rng_bar, _ = _make_subtab_bar(
+            [("1", "1h"), ("6", "6h"), ("24", "24h"), ("168", "7d"), ("all", "Todo")],
+            self._on_geo_hours_change,
+            active_id=self._geo_hours,
+        )
         self.entry_geo_search = Gtk.SearchEntry()
         self.entry_geo_search.set_placeholder_text("Filtrar IP, servicio, dominio o país...")
         self.entry_geo_search.set_hexpand(True)
@@ -3688,8 +3773,10 @@ class ProgramsView(Gtk.Box):
         self._vf_assign_inputs = {}
         self._vf_create_new = {}
         self._vf_loading = False
+        self._vf_busy = False
         self._vf_groups_rendered = False
         self._vf_last_summary_sig = None
+        self._vf_prev_batch_running = False
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -3783,12 +3870,194 @@ class ProgramsView(Gtk.Box):
         self.tor_grp.add(self.torrents_list)
         media_box.append(self.tor_grp)
 
+        self.videoface_grp = Adw.PreferencesGroup(title=i18n_t("apps.videoface.title", fallback="Immich VideoFace"))
         self.videoface_list = Gtk.ListBox()
         self.videoface_list.add_css_class("boxed-list")
         self.videoface_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.videoface_grp = Adw.PreferencesGroup(title=i18n_t("apps.videoface.title", fallback="Immich VideoFace"))
+
+        self._vf_row_main = Adw.ActionRow(
+            title=i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"),
+            subtitle="—",
+        )
+        self._vf_row_main.set_title_lines(2)
+        self._vf_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._vf_btn_box.set_valign(Gtk.Align.CENTER)
+
+        self._vf_btn_toggle = Gtk.Button(label=i18n_t("apps.videoface.btn_start", fallback="Iniciar"))
+        self._vf_toggle_action = "start"
+        self._vf_btn_toggle.connect("clicked", lambda _b: self._on_vf_toggle_clicked())
+        self._vf_btn_rst = Gtk.Button(label=i18n_t("apps.videoface.btn_restart", fallback="Reiniciar"))
+        self._vf_btn_rst.connect("clicked", lambda _b: self._videoface_action("restart"))
+        self._vf_btn_batch = Gtk.Button(label=i18n_t("apps.videoface.btn_scan_batch", fallback="Escanear lote"))
+        self._vf_btn_batch.connect("clicked", lambda _b: self._videoface_action("scan_batch", {"limit": 10}))
+        self._vf_btn_commit = Gtk.Button(label=i18n_t("apps.videoface.btn_commit", fallback="Aplicar pendientes"))
+        self._vf_btn_commit.add_css_class("suggested-action")
+        self._vf_btn_commit.connect("clicked", lambda _b: self._videoface_action("commit"))
+        self._vf_btn_chk = Gtk.Button(label=i18n_t("apps.videoface.btn_check", fallback="Comprobar"))
+        self._vf_btn_chk.connect("clicked", lambda _b: self._videoface_action("check"))
+        self._vf_btn_ref = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self._vf_btn_ref.set_tooltip_text(i18n_t("apps.videoface.btn_refresh", fallback="Actualizar"))
+        self._vf_btn_ref.connect("clicked", lambda _b: self.refresh_videoface_status())
+
+        for _b in (
+            self._vf_btn_toggle,
+            self._vf_btn_rst,
+            self._vf_btn_batch,
+            self._vf_btn_commit,
+            self._vf_btn_chk,
+            self._vf_btn_ref,
+        ):
+            self._vf_btn_box.append(_b)
+        self._vf_row_main.add_suffix(self._vf_btn_box)
+        self.videoface_list.append(self._vf_row_main)
         self.videoface_grp.add(self.videoface_list)
         media_box.append(self.videoface_grp)
+
+        # Tarjeta persistente Progreso de escaneo + Consumo de recursos en vivo
+        self._vf_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self._vf_prog_card.set_margin_top(12)
+        self._vf_prog_card.set_margin_bottom(12)
+        self._vf_prog_card.set_margin_start(14)
+        self._vf_prog_card.set_margin_end(14)
+
+        prog_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_prog_hdr = Gtk.Label(label=i18n_t("apps.videoface.progress_title", fallback="Progreso del escaneo"), xalign=0.0)
+        lbl_prog_hdr.add_css_class("heading")
+        self._vf_prog_state_lbl = Gtk.Label(label="—", xalign=0.0)
+        self._vf_prog_state_lbl.add_css_class("caption")
+        self._vf_prog_state_lbl.add_css_class("dim-label")
+        self._vf_prog_mode_lbl = _make_mono_label("")
+        self._vf_prog_mode_lbl.set_hexpand(True)
+        self._vf_prog_mode_lbl.set_halign(Gtk.Align.END)
+        prog_hdr.append(lbl_prog_hdr)
+        prog_hdr.append(self._vf_prog_state_lbl)
+        prog_hdr.append(self._vf_prog_mode_lbl)
+        self._vf_prog_card.append(prog_hdr)
+
+        self._vf_prog_file_lbl = Gtk.Label(label="", xalign=0.0)
+        self._vf_prog_file_lbl.add_css_class("caption")
+        self._vf_prog_file_lbl.add_css_class("dim-label")
+        self._vf_prog_file_lbl.add_css_class("monospace")
+        self._vf_prog_file_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self._vf_prog_card.append(self._vf_prog_file_lbl)
+
+        self._vf_prog_bar = Gtk.ProgressBar()
+        self._vf_prog_bar.set_show_text(True)
+        self._vf_prog_card.append(self._vf_prog_bar)
+
+        def _make_vf_stat_tile(title_text):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            box.set_margin_top(6)
+            box.set_margin_bottom(6)
+            box.set_margin_start(8)
+            box.set_margin_end(8)
+            box.add_css_class("card")
+            t_lbl = Gtk.Label(label=title_text, xalign=0.0)
+            t_lbl.add_css_class("caption")
+            t_lbl.add_css_class("dim-label")
+            t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            v_lbl = Gtk.Label(label="—", xalign=0.0)
+            v_lbl.add_css_class("heading")
+            v_lbl.add_css_class("monospace")
+            v_lbl.add_css_class("numeric")
+            v_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            s_lbl = Gtk.Label(label="", xalign=0.0)
+            s_lbl.add_css_class("caption")
+            s_lbl.add_css_class("dim-label")
+            s_lbl.set_visible(False)
+            box.append(t_lbl)
+            box.append(v_lbl)
+            box.append(s_lbl)
+            return box, v_lbl, s_lbl
+
+        prog_grid = Gtk.FlowBox()
+        prog_grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        prog_grid.set_min_children_per_line(2)
+        prog_grid.set_max_children_per_line(5)
+        prog_grid.set_column_spacing(8)
+        prog_grid.set_row_spacing(8)
+        prog_grid.set_homogeneous(True)
+
+        t_done, self._vf_val_done, self._vf_sub_done = _make_vf_stat_tile(i18n_t("apps.videoface.progress_done", fallback="Vídeos hechos"))
+        t_rem, self._vf_val_rem, _ = _make_vf_stat_tile(i18n_t("apps.videoface.progress_remaining", fallback="Faltantes"))
+        t_elap, self._vf_val_elap, _ = _make_vf_stat_tile(i18n_t("apps.videoface.progress_elapsed", fallback="Transcurrido"))
+        t_eta, self._vf_val_eta, _ = _make_vf_stat_tile(i18n_t("apps.videoface.progress_eta", fallback="Estimado restante"))
+        t_spd, self._vf_val_spd, self._vf_sub_spd = _make_vf_stat_tile(i18n_t("apps.videoface.progress_speed", fallback="Velocidad"))
+        for _tile in (t_done, t_rem, t_elap, t_eta, t_spd):
+            prog_grid.append(_tile)
+        self._vf_prog_card.append(prog_grid)
+
+        self._vf_res_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        self._vf_prog_card.append(self._vf_res_sep)
+
+        self._vf_res_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        res_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_res_title = Gtk.Label(label=i18n_t("apps.videoface.res_title", fallback="Consumo de recursos"), xalign=0.0)
+        lbl_res_title.add_css_class("heading")
+        self._vf_res_tasks_lbl = _make_mono_label("")
+        self._vf_res_tasks_lbl.set_hexpand(True)
+        self._vf_res_tasks_lbl.set_halign(Gtk.Align.END)
+        res_hdr.append(lbl_res_title)
+        res_hdr.append(self._vf_res_tasks_lbl)
+        self._vf_res_box.append(res_hdr)
+
+        def _make_vf_res_tile(title_text):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            box.set_margin_top(6)
+            box.set_margin_bottom(6)
+            box.set_margin_start(8)
+            box.set_margin_end(8)
+            box.add_css_class("card")
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            t_lbl = Gtk.Label(label=title_text, xalign=0.0)
+            t_lbl.add_css_class("caption")
+            t_lbl.add_css_class("dim-label")
+            t_lbl.set_hexpand(True)
+            v_lbl = _make_mono_label("0%")
+            v_lbl.add_css_class("heading")
+            top.append(t_lbl)
+            top.append(v_lbl)
+            pbar = Gtk.ProgressBar()
+            s_lbl = Gtk.Label(label="", xalign=0.0)
+            s_lbl.add_css_class("caption")
+            s_lbl.add_css_class("dim-label")
+            s_lbl.add_css_class("monospace")
+            s_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            box.append(top)
+            box.append(pbar)
+            box.append(s_lbl)
+            return box, v_lbl, pbar, s_lbl
+
+        res_grid = Gtk.FlowBox()
+        res_grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        res_grid.set_min_children_per_line(2)
+        res_grid.set_max_children_per_line(4)
+        res_grid.set_column_spacing(8)
+        res_grid.set_row_spacing(8)
+        res_grid.set_homogeneous(True)
+
+        self._vf_tile_cpu, self._vf_res_cpu_val, self._vf_res_cpu_bar, self._vf_res_cpu_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_cpu", fallback="CPU")
+        )
+        self._vf_tile_ram, self._vf_res_ram_val, self._vf_res_ram_bar, self._vf_res_ram_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_ram", fallback="RAM")
+        )
+        self._vf_tile_gpu, self._vf_res_gpu_val, self._vf_res_gpu_bar, self._vf_res_gpu_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_gpu", fallback="GPU")
+        )
+        self._vf_tile_vram, self._vf_res_vram_val, self._vf_res_vram_bar, self._vf_res_vram_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_vram", fallback="VRAM")
+        )
+        for _rt in (self._vf_tile_cpu, self._vf_tile_ram, self._vf_tile_gpu, self._vf_tile_vram):
+            res_grid.append(_rt)
+        self._vf_res_box.append(res_grid)
+        self._vf_prog_card.append(self._vf_res_box)
+
+        self._vf_prog_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._vf_prog_frame.add_css_class("card")
+        self._vf_prog_frame.append(self._vf_prog_card)
+        self._vf_prog_frame.set_visible(False)
+        media_box.append(self._vf_prog_frame)
 
         self.videoface_groups_list = Gtk.ListBox()
         self.videoface_groups_list.add_css_class("boxed-list")
@@ -4143,12 +4412,40 @@ class ProgramsView(Gtk.Box):
 
         _run_bg(_req, _done)
 
+    def _on_vf_toggle_clicked(self):
+        act = self._vf_toggle_action
+        if act == "stop":
+            _confirm_action(
+                self,
+                i18n_t("apps.videoface.btn_stop", fallback="Detener servicio"),
+                i18n_t("apps.videoface.subtitle", fallback="Se detendrá el escáner en segundo plano."),
+                i18n_t("apps.videoface.btn_stop", fallback="Detener"),
+                lambda: self._videoface_action("stop"),
+            )
+        else:
+            self._videoface_action("start")
+
+    def _set_vf_buttons_sensitive(self, scanning=False, has_pending=False):
+        busy = self._vf_busy
+        self._vf_btn_toggle.set_sensitive(not busy)
+        self._vf_btn_rst.set_sensitive(not busy)
+        self._vf_btn_batch.set_sensitive((not busy) and (not scanning))
+        self._vf_btn_commit.set_sensitive(not busy)
+        self._vf_btn_commit.set_visible(has_pending)
+        self._vf_btn_chk.set_sensitive(not busy)
+        self._vf_btn_ref.set_sensitive(not self._vf_loading)
+
     def _videoface_action(self, action, extra=None):
+        if self._vf_busy:
+            return
+        self._vf_busy = True
+        self._set_vf_buttons_sensitive()
         payload = {"action": action}
         if isinstance(extra, dict):
             payload.update(extra)
 
         def _done(res):
+            self._vf_busy = False
             self.on_toast(
                 _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
                 if _is_http_ok(res)
@@ -4181,12 +4478,29 @@ class ProgramsView(Gtk.Box):
 
     def _render_videoface(self, metrics_vf=None, force_groups=False):
         st = self._vf_status if isinstance(self._vf_status, dict) and self._vf_status.get("ok") else {}
-        vf = (metrics_vf if isinstance(metrics_vf, dict) and metrics_vf else None) or st.get("summary") or {}
+        st_sum = st.get("summary") or {}
+        if isinstance(metrics_vf, dict) and metrics_vf:
+            vf = dict(st_sum)
+            vf.update(metrics_vf)
+            if not vf.get("scan_progress") and st_sum.get("scan_progress"):
+                vf["scan_progress"] = st_sum.get("scan_progress")
+            if not vf.get("resource_usage") and st_sum.get("resource_usage"):
+                vf["resource_usage"] = st_sum.get("resource_usage")
+        else:
+            vf = st_sum
+
+        batch_now = bool(vf.get("batch_running"))
+        if self._vf_prev_batch_running and not batch_now:
+            self.refresh_videoface_status()
+        self._vf_prev_batch_running = batch_now
+
+        sp = vf.get("scan_progress") if isinstance(vf.get("scan_progress"), dict) else {}
+        ru = vf.get("resource_usage") if isinstance(vf.get("resource_usage"), dict) else {}
         snaps_cnt = len(st.get("history_snapshots") or [])
         sig = (
             bool(vf.get("installed")),
             bool(vf.get("service_active")),
-            bool(vf.get("batch_running")),
+            batch_now,
             bool(vf.get("immich_online")),
             str(vf.get("model") or ""),
             int(vf.get("immich_face_jobs_pending") or 0),
@@ -4196,27 +4510,36 @@ class ProgramsView(Gtk.Box):
             int(vf.get("pending_writes") or 0),
             int(vf.get("total_runs") or 0),
             snaps_cnt,
+            sp.get("processed_videos"),
+            sp.get("remaining_videos"),
+            sp.get("eta_sec"),
+            sp.get("current_filename"),
+            ru.get("cpu_pct"),
+            ru.get("ram_mb"),
+            ru.get("gpu_util_pct"),
+            ru.get("vram_mb"),
+            ru.get("tasks_count"),
         )
         if not force_groups and sig == self._vf_last_summary_sig:
             return
         self._vf_last_summary_sig = sig
 
-        _clear_list_box(self.videoface_list)
-
         if not vf.get("installed"):
-            self.videoface_list.append(
-                Adw.ActionRow(title=i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"))
-            )
+            self._vf_row_main.set_title(i18n_t("apps.videoface.not_installed", fallback="ImmichVideoFace no está instalado"))
+            self._vf_row_main.set_subtitle("")
+            self._vf_btn_box.set_visible(False)
+            self._vf_prog_frame.set_visible(False)
             self.videoface_groups_grp.set_visible(False)
             self.videoface_tech_grp.set_visible(False)
             self._vf_groups_rendered = False
             return
 
+        self._vf_btn_box.set_visible(True)
         self.videoface_groups_grp.set_visible(True)
         self.videoface_tech_grp.set_visible(True)
 
         active = bool(vf.get("service_active"))
-        scanning = bool(vf.get("batch_running"))
+        scanning = batch_now
         st_lbl = (
             i18n_t("apps.videoface.status_scanning", fallback="Escaneando lote")
             if scanning
@@ -4243,53 +4566,162 @@ class ProgramsView(Gtk.Box):
                 i18n_t("apps.videoface.immich_recalculating", params={"count": recalc_cnt}, fallback=f"Recalculando fotos ({recalc_cnt})")
             )
 
-        snaps_cnt = len(st.get("history_snapshots") or [])
-        row_main = Adw.ActionRow(
-            title=" · ".join(title_parts),
-            subtitle=(
-                f"{i18n_t('apps.videoface.kpi_scanned', fallback='Vídeos')}: {vf.get('scanned_videos', 0)} · "
-                f"{i18n_t('apps.videoface.kpi_faces', fallback='Caras')}: {vf.get('written_faces', 0)} · "
-                f"{i18n_t('apps.videoface.kpi_groups', fallback='Grupos')}: {vf.get('unmatched_groups', 0)} · "
-                f"{i18n_t('apps.videoface.kpi_runs', fallback='Runs')}: {vf.get('total_runs', 0)} · "
-                f"SQLite: {snaps_cnt}"
-            ),
+        self._vf_row_main.set_title(" · ".join(title_parts))
+        self._vf_row_main.set_subtitle(
+            f"{i18n_t('apps.videoface.kpi_scanned', fallback='Vídeos')}: {vf.get('scanned_videos', 0)} · "
+            f"{i18n_t('apps.videoface.kpi_faces', fallback='Caras')}: {vf.get('written_faces', 0)} · "
+            f"{i18n_t('apps.videoface.kpi_groups', fallback='Grupos')}: {vf.get('unmatched_groups', 0)} · "
+            f"{i18n_t('apps.videoface.kpi_runs', fallback='Runs')}: {vf.get('total_runs', 0)} · "
+            f"SQLite: {snaps_cnt}"
         )
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_valign(Gtk.Align.CENTER)
 
-        btn_toggle = Gtk.Button(
-            label=i18n_t("apps.videoface.btn_stop", fallback="Detener") if active else i18n_t("apps.videoface.btn_start", fallback="Iniciar")
+        self._vf_toggle_action = "stop" if active else "start"
+        self._vf_btn_toggle.set_label(
+            i18n_t("apps.videoface.btn_stop", fallback="Detener") if active else i18n_t("apps.videoface.btn_start", fallback="Iniciar")
         )
-        btn_toggle.add_css_class("destructive-action" if active else "suggested-action")
-        btn_toggle.connect("clicked", lambda _b, a="stop" if active else "start": self._videoface_action(a))
-        btn_box.append(btn_toggle)
+        if active:
+            self._vf_btn_toggle.remove_css_class("suggested-action")
+            self._vf_btn_toggle.add_css_class("destructive-action")
+        else:
+            self._vf_btn_toggle.remove_css_class("destructive-action")
+            self._vf_btn_toggle.add_css_class("suggested-action")
+        has_pending = int(vf.get("pending_writes") or 0) > 0
+        self._set_vf_buttons_sensitive(scanning=scanning, has_pending=has_pending)
 
-        btn_rst = Gtk.Button(label=i18n_t("apps.videoface.btn_restart", fallback="Reiniciar"))
-        btn_rst.connect("clicked", lambda _b: self._videoface_action("restart"))
-        btn_box.append(btn_rst)
+        # Actualizar tarjeta persistente de progreso + consumo de recursos
+        if sp or ru:
+            self._vf_prog_frame.set_visible(True)
+            tot_v = sp.get("total_videos")
+            proc_v = sp.get("processed_videos", vf.get("scanned_videos", 0))
+            rem_v = sp.get("remaining_videos")
+            fail_v = int(sp.get("failed_videos") or vf.get("failed_videos") or 0)
+            pct_v = sp.get("progress_pct")
 
-        btn_batch = Gtk.Button(label=i18n_t("apps.videoface.btn_scan_batch", fallback="Escanear lote"))
-        btn_batch.set_sensitive(not scanning)
-        btn_batch.connect("clicked", lambda _b: self._videoface_action("scan_batch", {"limit": 10}))
-        btn_box.append(btn_batch)
+            if rem_v == 0 and tot_v is not None:
+                p_state = i18n_t("apps.videoface.progress_state_done", fallback="Biblioteca al día")
+            elif sp.get("active"):
+                p_state = i18n_t("apps.videoface.progress_state_scanning", fallback="Escaneando vídeos")
+            else:
+                p_state = i18n_t("apps.videoface.progress_state_paused", fallback="Pendiente de escanear")
+            self._vf_prog_state_lbl.set_text(p_state)
 
-        if int(vf.get("pending_writes") or 0) > 0:
-            btn_commit = Gtk.Button(label=i18n_t("apps.videoface.btn_commit", fallback="Aplicar pendientes"))
-            btn_commit.add_css_class("suggested-action")
-            btn_commit.connect("clicked", lambda _b: self._videoface_action("commit"))
-            btn_box.append(btn_commit)
+            mode_raw = str(sp.get("mode") or "")
+            mode_txt = (
+                i18n_t("apps.videoface.progress_mode_batch", fallback="Lote manual")
+                if mode_raw == "batch"
+                else (i18n_t("apps.videoface.progress_mode_daemon", fallback="Servicio automático") if mode_raw == "daemon" else "")
+            )
+            self._vf_prog_mode_lbl.set_text(mode_txt)
 
-        btn_chk = Gtk.Button(label=i18n_t("apps.videoface.btn_check", fallback="Comprobar"))
-        btn_chk.connect("clicked", lambda _b: self._videoface_action("check"))
-        btn_box.append(btn_chk)
+            cur_fn = str(sp.get("current_filename") or "").strip()
+            if cur_fn:
+                self._vf_prog_file_lbl.set_text(
+                    i18n_t("apps.videoface.progress_current_file", params={"name": cur_fn}, fallback=f"Analizando: {cur_fn}")
+                )
+                self._vf_prog_file_lbl.set_visible(True)
+            else:
+                self._vf_prog_file_lbl.set_visible(False)
 
-        btn_ref = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        btn_ref.set_tooltip_text(i18n_t("apps.videoface.btn_refresh", fallback="Actualizar"))
-        btn_ref.connect("clicked", lambda _b: self.refresh_videoface_status())
-        btn_box.append(btn_ref)
+            if pct_v is not None:
+                frac = max(0.0, min(1.0, _safe_finite_float(pct_v, 0.0) / 100.0))
+                self._vf_prog_bar.set_fraction(frac)
+                self._vf_prog_bar.set_text(f"{_safe_finite_float(pct_v, 0.0):.1f}%")
+                self._vf_prog_bar.set_visible(True)
+            else:
+                self._vf_prog_bar.set_visible(False)
 
-        row_main.add_suffix(btn_box)
-        self.videoface_list.append(row_main)
+            self._vf_val_done.set_text(f"{proc_v} / {tot_v}" if tot_v is not None else str(proc_v))
+            if fail_v > 0:
+                self._vf_sub_done.set_text(i18n_t("apps.videoface.progress_failed_sub", params={"count": fail_v}, fallback=f"{fail_v} con error"))
+                self._vf_sub_done.set_visible(True)
+            else:
+                self._vf_sub_done.set_visible(False)
+            self._vf_val_rem.set_text(str(rem_v) if rem_v is not None else "—")
+            elap = _safe_finite_float(sp.get("elapsed_sec"), 0.0)
+            self._vf_val_elap.set_text(_fmt_vf_elapsed(elap) if (sp.get("active") or elap > 0) else "—")
+
+            eta_sec = sp.get("eta_sec")
+            if rem_v == 0 and tot_v is not None:
+                eta_txt = i18n_t("apps.videoface.progress_eta_done", fallback="Completado")
+            elif eta_sec is not None and _safe_finite_float(eta_sec, 0.0) > 0:
+                eta_txt = _fmt_vf_elapsed(eta_sec)
+            else:
+                eta_txt = i18n_t("apps.videoface.progress_eta_calculating", fallback="Calculando…")
+            self._vf_val_eta.set_text(eta_txt)
+
+            vpm = sp.get("videos_per_min")
+            spv = sp.get("sec_per_video")
+            fps = sp.get("frames_per_sec")
+            if vpm is not None and _safe_finite_float(vpm, 0.0) >= 1.0:
+                spd_txt = i18n_t("apps.videoface.progress_speed_vpm", params={"val": f"{_safe_finite_float(vpm):.1f}"}, fallback=f"{_safe_finite_float(vpm):.1f} víd/min")
+            elif spv is not None and _safe_finite_float(spv, 0.0) > 0:
+                spd_txt = i18n_t("apps.videoface.progress_speed_spv", params={"val": f"{_safe_finite_float(spv):.1f}"}, fallback=f"{_safe_finite_float(spv):.1f} s/vídeo")
+            elif vpm is not None and _safe_finite_float(vpm, 0.0) > 0:
+                spd_txt = i18n_t("apps.videoface.progress_speed_vpm", params={"val": f"{_safe_finite_float(vpm):.2f}"}, fallback=f"{_safe_finite_float(vpm):.2f} víd/min")
+            else:
+                spd_txt = "—"
+            self._vf_val_spd.set_text(spd_txt)
+            if fps is not None and _safe_finite_float(fps, 0.0) > 0:
+                self._vf_sub_spd.set_text(f"{_safe_finite_float(fps):.1f} fps")
+                self._vf_sub_spd.set_visible(True)
+            else:
+                self._vf_sub_spd.set_visible(False)
+
+            if ru:
+                self._vf_res_sep.set_visible(True)
+                self._vf_res_box.set_visible(True)
+                res_active = bool(ru.get("active"))
+                if res_active:
+                    self._vf_res_tasks_lbl.set_text(
+                        i18n_t(
+                            "apps.videoface.res_tasks",
+                            params={"procs": int(ru.get("pids_count") or 0), "tasks": int(ru.get("tasks_count") or 0)},
+                            fallback=f"{int(ru.get('pids_count') or 0)} proc · {int(ru.get('tasks_count') or 0)} hilos",
+                        )
+                    )
+                else:
+                    self._vf_res_tasks_lbl.set_text(i18n_t("apps.videoface.res_idle", fallback="Sin consumo activo"))
+
+                cpu_raw = _safe_finite_float(ru.get("cpu_pct"), 0.0)
+                cpu_norm = _safe_finite_float(ru.get("cpu_norm_pct"), 0.0)
+                self._vf_res_cpu_val.set_text(f"{cpu_norm:.1f}%")
+                self._vf_res_cpu_bar.set_fraction(max(0.0, min(1.0, cpu_norm / 100.0)))
+                self._vf_res_cpu_sub.set_text(
+                    i18n_t("apps.videoface.res_of_host", params={"raw": f"{cpu_raw:.0f}"}, fallback=f"{cpu_raw:.0f}% núcleos")
+                )
+
+                ram_mb = _safe_finite_float(ru.get("ram_mb"), 0.0)
+                ram_lim = ru.get("ram_limit_mb") or ru.get("ram_total_mb")
+                ram_pct = _safe_finite_float(ru.get("ram_pct"), 0.0)
+                self._vf_res_ram_val.set_text(_fmt_vf_mem_mb(ram_mb))
+                self._vf_res_ram_bar.set_fraction(max(0.0, min(1.0, ram_pct / 100.0)))
+                self._vf_res_ram_sub.set_text(
+                    f"/ {_fmt_vf_mem_mb(ram_lim)} ({ram_pct:.0f}%)" if ram_lim else f"{ram_pct:.0f}%"
+                )
+
+                gpu_av = bool(ru.get("gpu_available") or ru.get("gpu_util_pct") is not None)
+                self._vf_tile_gpu.set_visible(gpu_av)
+                self._vf_tile_vram.set_visible(gpu_av)
+                if gpu_av:
+                    g_u = _safe_finite_float(ru.get("gpu_util_pct"), 0.0)
+                    g_m = ru.get("gpu_mem_util_pct")
+                    self._vf_res_gpu_val.set_text(f"{g_u:.0f}%")
+                    self._vf_res_gpu_bar.set_fraction(max(0.0, min(1.0, g_u / 100.0)))
+                    self._vf_res_gpu_sub.set_text(f"MEM {_safe_finite_float(g_m):.0f}%" if g_m is not None else "CUDA")
+
+                    vr_mb = _safe_finite_float(ru.get("vram_mb"), 0.0)
+                    vr_tot = ru.get("vram_total_mb")
+                    vr_pct = _safe_finite_float(ru.get("vram_pct"), 0.0)
+                    self._vf_res_vram_val.set_text(_fmt_vf_mem_mb(vr_mb))
+                    self._vf_res_vram_bar.set_fraction(max(0.0, min(1.0, vr_pct / 100.0)))
+                    self._vf_res_vram_sub.set_text(
+                        f"/ {_fmt_vf_mem_mb(vr_tot)} ({vr_pct:.0f}%)" if vr_tot else f"{vr_pct:.0f}%"
+                    )
+            else:
+                self._vf_res_sep.set_visible(False)
+                self._vf_res_box.set_visible(False)
+        else:
+            self._vf_prog_frame.set_visible(False)
 
         if not force_groups and self._vf_groups_rendered:
             return
@@ -4410,7 +4842,16 @@ class ProgramsView(Gtk.Box):
                 btn_undo = Gtk.Button(label=i18n_t("apps.videoface.btn_undo", fallback="Deshacer"))
                 btn_undo.add_css_class("destructive-action")
                 btn_undo.set_valign(Gtk.Align.CENTER)
-                btn_undo.connect("clicked", lambda _b, x=rid: self._videoface_action("undo", {"run_id": x}))
+                btn_undo.connect(
+                    "clicked",
+                    lambda _b, x=rid: _confirm_action(
+                        self,
+                        f"{i18n_t('apps.videoface.btn_undo', fallback='Deshacer')} #{x}",
+                        i18n_t("apps.videoface.delete_confirm_body", params={"count": 1, "group": x}, fallback="Se revertirán las caras aplicadas de esta ejecución."),
+                        i18n_t("apps.videoface.btn_undo", fallback="Deshacer"),
+                        lambda r_id=x: self._videoface_action("undo", {"run_id": r_id}),
+                    ),
+                )
                 row_r.add_suffix(btn_undo)
             exp_runs.add_row(row_r)
         self.videoface_tech_list.append(exp_runs)
@@ -4514,6 +4955,8 @@ class SystemView(Gtk.Box):
         self._console_paused = False
         self._last_log_id = 0
         self._console_timer_id = None
+        self._logs_seq = 0
+        self._syncing_color_mode = False
         self._sys_faults = []
         self._updating_auto_sw = False
         self._vte_loaded = False
@@ -4690,9 +5133,9 @@ class SystemView(Gtk.Box):
         pref_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
         self.iface_grp = Adw.PreferencesGroup(
-            title=i18n_t("more.interfaces.section_title", fallback="Selector de Interfaces"),
+            title=i18n_t("more.interfaces.title", fallback="Selector de Interfaces"),
             description=i18n_t(
-                "more.interfaces.section_desc",
+                "more.interfaces.subtitle",
                 fallback="Elige cómo se organiza la navegación y el espacio. Compatible con todos los temas visuales y sincronizado en todos los dispositivos.",
             ),
         )
@@ -4705,11 +5148,11 @@ class SystemView(Gtk.Box):
         self.themes_grp = Adw.PreferencesGroup(
             title=i18n_t("more.themes.visual_section_title", fallback="Selector de Temas Visuales"),
             description=i18n_t(
-                "more.themes.visual_section_desc",
+                "more.themes.visual_section_subtitle",
                 fallback="Personaliza la paleta cromática, superficies y colores de gráficas. Compatible con cualquier interfaz.",
             ),
         )
-        btn_sync_themes = Gtk.Button(label=i18n_t("more.themes.sync_btn", fallback="Sincronizar OTA"))
+        btn_sync_themes = Gtk.Button(label=i18n_t("themes.sync_btn", fallback="Sincronizar OTA"))
         btn_sync_themes.set_valign(Gtk.Align.CENTER)
         btn_sync_themes.connect("clicked", lambda _b: self.on_sync_themes() if callable(self.on_sync_themes) else None)
         self.themes_grp.set_header_suffix(btn_sync_themes)
@@ -4725,8 +5168,13 @@ class SystemView(Gtk.Box):
             subtitle=i18n_t("more.themes.color_mode_desc", fallback="Sigue el sistema o fija modo claro u oscuro (en temas duales)"),
         )
         theme_bar, self._color_mode_btns = _make_subtab_bar(
-            [("system", "Sistema"), ("light", "Claro"), ("dark", "Oscuro")],
+            [
+                ("system", i18n_t("themes.mode_system", fallback="Sistema")),
+                ("light", i18n_t("more.theme_light", fallback="Claro")),
+                ("dark", i18n_t("more.theme_dark", fallback="Oscuro")),
+            ],
             self._on_theme_pick,
+            active_id=self.conn.ui_theme,
         )
         theme_row.add_suffix(theme_bar)
         app_grp.add(theme_row)
@@ -4826,8 +5274,27 @@ class SystemView(Gtk.Box):
         # 2. Temas visuales
         _clear_list_box(self.themes_list)
         themes = self.theme_engine.list_themes() if self.theme_engine is not None else []
-        eff_dark = self.theme_engine.resolve_effective_dark() if self.theme_engine is not None else False
+        sys_dark = bool(Adw.StyleManager.get_default().get_dark())
+        eff_dark = self.theme_engine.resolve_effective_dark(system_dark=sys_dark) if self.theme_engine is not None else sys_dark
         mode_key = "dark" if eff_dark else "light"
+        active_theme_obj = self.theme_engine.get_active_theme() if self.theme_engine is not None else {}
+        active_policy = str((active_theme_obj or {}).get("colorModePolicy") or "dual").strip().lower()
+        mode_locked = active_policy in ("locked-dark", "locked-light")
+
+        self._syncing_color_mode = True
+        try:
+            cur_cm = (
+                "dark"
+                if active_policy == "locked-dark"
+                else ("light" if active_policy == "locked-light" else (getattr(self.theme_engine, "color_mode", None) or self.conn.ui_theme or "system"))
+            )
+            for mid, btn_m in (self._color_mode_btns or {}).items():
+                btn_m.set_sensitive(not mode_locked)
+                if mid == cur_cm and not btn_m.get_active():
+                    btn_m.set_active(True)
+        finally:
+            self._syncing_color_mode = False
+
         for t in themes:
             tid = str(t.get("id") or "")
             is_cur = tid == active_th
@@ -4835,22 +5302,28 @@ class SystemView(Gtk.Box):
             p_mode = "dark" if policy == "locked-dark" else ("light" if policy == "locked-light" else mode_key)
             np = (t.get("native_palette") or {}).get(p_mode) or {}
             prev = (t.get("preview") or {}).get(p_mode) or {}
-            bg_h = np.get("canvas") or prev.get("bg") or "#111111"
+            bg_h = np.get("canvas") or prev.get("bg") or prev.get("canvas") or "#111111"
             surf_h = np.get("surface") or prev.get("surface") or "#222222"
             acc_h = np.get("accent") or prev.get("accent") or "#1E6B38"
 
-            desc = str(t.get("description") or "")
+            t_name = resolve_localized_text(t.get("name"), fallback=tid)
+            desc = resolve_localized_text(t.get("description"), fallback="")
             if policy == "locked-dark":
-                desc = f"{desc} · Oscuro" if desc else "Solo oscuro"
+                badge_txt = i18n_t("themes.badge_dark_only", fallback="Solo oscuro")
+                desc = f"{desc} · {badge_txt}" if desc else badge_txt
             elif policy == "locked-light":
-                desc = f"{desc} · Claro" if desc else "Solo claro"
+                badge_txt = i18n_t("themes.badge_light_only", fallback="Solo claro")
+                desc = f"{desc} · {badge_txt}" if desc else badge_txt
 
-            row = Adw.ActionRow(title=str(t.get("name") or tid), subtitle=desc)
+            row = Adw.ActionRow()
+            row.set_use_markup(False)
+            row.set_title(t_name)
+            row.set_subtitle(desc)
             row.add_prefix(self._make_theme_swatch(bg_h, surf_h, acc_h))
             btn = Gtk.Button(
-                label=i18n_t("more.themes.active", fallback="Activo")
+                label=i18n_t("themes.active_badge", fallback="Activo")
                 if is_cur
-                else i18n_t("more.themes.apply", fallback="Aplicar")
+                else i18n_t("themes.apply_btn", fallback="Aplicar")
             )
             btn.set_valign(Gtk.Align.CENTER)
             if is_cur:
@@ -4876,6 +5349,8 @@ class SystemView(Gtk.Box):
             self._console_timer_id = None
 
     def _on_theme_pick(self, mode):
+        if self._syncing_color_mode:
+            return
         if callable(self.on_appearance_change):
             self.on_appearance_change(color_mode=mode)
         else:
@@ -4887,11 +5362,23 @@ class SystemView(Gtk.Box):
         self._vte_loaded = True
         term = Vte.Terminal()
         term.set_size_request(-1, 240)
-        try:
-            shell = os.environ.get("SHELL") or "/bin/bash"
-            term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), [shell], None, GLib.SpawnFlags.DEFAULT, None, None, -1, None, None)
-        except Exception:
-            pass
+        shell = os.environ.get("SHELL") or "/bin/bash"
+
+        def _launch_shell():
+            try:
+                term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), [shell], None, GLib.SpawnFlags.DEFAULT, None, None, -1, None, None)
+            except Exception:
+                pass
+
+        def _on_child_exited(t_widget, _status):
+            try:
+                t_widget.feed(b"\r\n[shell cerrada - reiniciando...]\r\n")
+            except Exception:
+                pass
+            GLib.timeout_add(300, lambda: (_launch_shell(), False)[1])
+
+        term.connect("child-exited", _on_child_exited)
+        _launch_shell()
         self.vte_container.append(_make_card_frame(term))
 
     def _render_manual(self):
@@ -5143,6 +5630,8 @@ class SystemView(Gtk.Box):
         self.refresh_logs(reset=True)
 
     def refresh_logs(self, reset=False):
+        self._logs_seq += 1
+        seq = self._logs_seq
         if reset:
             self._last_log_id = 0
         win = self._console_window
@@ -5163,6 +5652,8 @@ class SystemView(Gtk.Box):
             return {"console": c_logs, "sys": s_logs, "reset": reset}
 
         def _done(res):
+            if seq != self._logs_seq:
+                return
             c_logs = (res or {}).get("console") or {}
             if isinstance(c_logs, dict):
                 entries = c_logs.get("entries") or c_logs.get("lines") or c_logs.get("logs") or []

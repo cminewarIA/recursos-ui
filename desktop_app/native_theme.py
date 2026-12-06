@@ -6,6 +6,7 @@ Desacopla el Tema Visual (colores, formas y paleta de gráficas) de la Interfaz 
 Soporta todos los temas del catálogo del servidor (/api/themes) con fallback offline desde themes_catalog.
 """
 
+import json
 import os
 import re
 import sys
@@ -20,7 +21,7 @@ for _cand_dir in (
     if os.path.isdir(_cand_dir) and _cand_dir not in sys.path:
         sys.path.insert(0, _cand_dir)
 
-from native_core import i18n_t
+from native_core import get_active_locale, i18n_t
 
 try:
     import themes_catalog as _themes_catalog
@@ -33,8 +34,8 @@ DEFAULT_INTERFACE_ID = "editorial-dock"
 CANONICAL_INTERFACES = [
     {
         "id": "editorial-dock",
-        "name_key": "more.interfaces.editorial_dock_name",
-        "desc_key": "more.interfaces.editorial_dock_desc",
+        "name_key": "more.interfaces.editorial_dock.name",
+        "desc_key": "more.interfaces.editorial_dock.desc",
         "fallback_name": "Dock Flotante Editorial",
         "fallback_desc": "Barra inferior flotante clásica y cabecera editorial",
         "icon": "view-paged-symbolic",
@@ -42,8 +43,8 @@ CANONICAL_INTERFACES = [
     },
     {
         "id": "pro-sidebar",
-        "name_key": "more.interfaces.pro_sidebar_name",
-        "desc_key": "more.interfaces.pro_sidebar_desc",
+        "name_key": "more.interfaces.pro_sidebar.name",
+        "desc_key": "more.interfaces.pro_sidebar.desc",
         "fallback_name": "Panel Lateral Pro",
         "fallback_desc": "Barra lateral izquierda fija con navegación profesional",
         "icon": "sidebar-show-symbolic",
@@ -51,8 +52,8 @@ CANONICAL_INTERFACES = [
     },
     {
         "id": "tactical-corner",
-        "name_key": "more.interfaces.tactical_corner_name",
-        "desc_key": "more.interfaces.tactical_corner_desc",
+        "name_key": "more.interfaces.tactical_corner.name",
+        "desc_key": "more.interfaces.tactical_corner.desc",
         "fallback_name": "Cockpit Táctico GTA VI",
         "fallback_desc": "Dock flotante en esquina inferior izquierda y HUD táctico",
         "icon": "view-grid-symbolic",
@@ -60,8 +61,8 @@ CANONICAL_INTERFACES = [
     },
     {
         "id": "top-command",
-        "name_key": "more.interfaces.top_command_name",
-        "desc_key": "more.interfaces.top_command_desc",
+        "name_key": "more.interfaces.top_command.name",
+        "desc_key": "more.interfaces.top_command.desc",
         "fallback_name": "Barra Superior Compacta",
         "fallback_desc": "Pestañas horizontales arriba para máximo ancho libre",
         "icon": "tab-new-symbolic",
@@ -69,8 +70,8 @@ CANONICAL_INTERFACES = [
     },
     {
         "id": "right-modular",
-        "name_key": "more.interfaces.right_modular_name",
-        "desc_key": "more.interfaces.right_modular_desc",
+        "name_key": "more.interfaces.right_modular.name",
+        "desc_key": "more.interfaces.right_modular.desc",
         "fallback_name": "Vista Dividida Modular",
         "fallback_desc": "Contenido principal a la izquierda y rail de navegación a la derecha",
         "icon": "sidebar-show-right-symbolic",
@@ -78,8 +79,8 @@ CANONICAL_INTERFACES = [
     },
     {
         "id": "kiosk-dense",
-        "name_key": "more.interfaces.kiosk_dense_name",
-        "desc_key": "more.interfaces.kiosk_dense_desc",
+        "name_key": "more.interfaces.kiosk_dense.name",
+        "desc_key": "more.interfaces.kiosk_dense.desc",
         "fallback_name": "Modo Kiosco · Cuadrícula Densa",
         "fallback_desc": "Cabecera mínima y tarjetas compactas con máxima densidad de datos",
         "icon": "view-fullscreen-symbolic",
@@ -208,6 +209,35 @@ def get_interface_meta(interface_id):
     return CANONICAL_INTERFACES[0]
 
 
+def resolve_localized_text(value, locale=None, fallback=""):
+    """Resuelve campos multi-idioma (dict o JSON serializado o cadena) al idioma activo."""
+    if value is None:
+        return str(fallback or "")
+    obj = value
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    obj = parsed
+            except Exception:
+                return s or str(fallback or "")
+        else:
+            return s or str(fallback or "")
+    if isinstance(obj, dict):
+        lang = str(locale or get_active_locale() or "es").strip().lower().split("-")[0]
+        for cand in (lang, "es", "en"):
+            v = obj.get(cand)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        for v in obj.values():
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return str(fallback or "")
+    return str(obj or fallback or "")
+
+
 def get_interface_display_name(interface_id):
     meta = get_interface_meta(interface_id)
     return i18n_t(meta["name_key"], fallback=meta["fallback_name"])
@@ -284,11 +314,11 @@ def _extract_theme_palette(theme_dict, dark=False):
             return _sanitize_palette_dict(
                 {
                     **base,
-                    "canvas": pm.get("bg", base["canvas"]),
-                    "surface": pm.get("surface", base["surface"]),
-                    "accent": pm.get("accent", base["accent"]),
-                    "chart_primary": pm.get("accent", base["chart_primary"]),
-                    "text_primary": pm.get("text", base["text_primary"]),
+                    "canvas": pm.get("bg") or pm.get("canvas") or base["canvas"],
+                    "surface": pm.get("surface") or base["surface"],
+                    "accent": pm.get("accent") or base["accent"],
+                    "chart_primary": pm.get("accent") or base["chart_primary"],
+                    "text_primary": pm.get("text") or base["text_primary"],
                 },
                 dark=dark,
             )
@@ -345,7 +375,36 @@ class NativeThemeEngine:
         self.color_mode = "system"  # system | light | dark
         self._css_provider = None
         self._provider_installed = False
+        self._system_dark_handler_id = 0
+        self._system_dark_callback = None
         self.load_catalog(load_local_bundled_themes())
+
+    def connect_system_theme_watcher(self, on_changed):
+        """Observa cambios claro/oscuro de GNOME (notify::dark) cuando color_mode == 'system'."""
+        self._system_dark_callback = on_changed
+        try:
+            import gi
+
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw
+
+            sm = Adw.StyleManager.get_default()
+            if self._system_dark_handler_id:
+                try:
+                    sm.disconnect(self._system_dark_handler_id)
+                except Exception:
+                    pass
+                self._system_dark_handler_id = 0
+
+            def _on_dark_notify(_sm, _pspec):
+                theme = self.get_active_theme()
+                policy = str(theme.get("colorModePolicy") or "dual").strip().lower()
+                if policy == "dual" and self.color_mode == "system" and callable(self._system_dark_callback):
+                    self._system_dark_callback()
+
+            self._system_dark_handler_id = sm.connect("notify::dark", _on_dark_notify)
+        except Exception:
+            pass
 
     def load_catalog(self, themes_list):
         if not isinstance(themes_list, list) or not themes_list:
@@ -564,7 +623,7 @@ window.cockpit-dense button.cockpit-nav-btn {{
 
         if theme_id:
             tid = str(theme_id).strip().lower()
-            if tid in self._themes_by_id or tid:
+            if tid:
                 self.active_theme_id = tid
         if interface_id:
             self.active_interface_id = normalize_interface_id(interface_id)

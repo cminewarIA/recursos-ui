@@ -113,6 +113,14 @@ def _semantic_rgb(level="nominal", dark=False):
     return (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26)
 
 
+def _safe_finite_float(val, default=0.0):
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else default
+    except Exception:
+        return default
+
+
 def _fg_muted_rgb(dark=False):
     if callable(_get_theme_cairo_palette):
         try:
@@ -721,7 +729,7 @@ class StackedAreaChartWidget(Gtk.DrawingArea):
         self._series = [
             {
                 "name": str(s.get("name") or s.get("label") or "?"),
-                "data": [float(v or 0.0) for v in (s.get("data") or [])],
+                "data": [_safe_finite_float(v, 0.0) for v in (s.get("data") or [])],
             }
             for s in raw_series[:7]
             if isinstance(s, dict)
@@ -1102,7 +1110,7 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
             dirs = {str(m.get("direction") or "outgoing").lower() for m in members}
             if "blocked" in dirs:
                 level = "critical"
-            elif "incoming" in dirs:
+            elif "incoming" in dirs or "in" in dirs:
                 level = "warning"
             else:
                 level = "info"

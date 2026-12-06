@@ -3,7 +3,6 @@ import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   Activity,
   ArrowDownUp,
-  Bell,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -20,7 +19,6 @@ import {
   RefreshCw,
   Router,
   Search,
-  Send,
   Server,
   Shield,
   ShieldAlert,
@@ -46,7 +44,6 @@ import {
   SpeedTestHistoryResponse,
   SpeedTestStatus,
   TelemetryHistoryResponse,
-  TelegramBotStatusPayload,
   ThemeMode,
   WifiClient,
 } from '../types/telemetry';
@@ -649,11 +646,12 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
   const renderPopupHtmlForClusterRef = useRef<(cluster: DynamicGeoCluster, selectedConnKey: string | null) => string>(() => '');
   const [donutTooltip, setDonutTooltip] = useState<FloatingTooltipData | null>(null);
 
-  // Fail2ban & Telegram
+  // Fail2ban
   const [banIpInput, setBanIpInput] = useState('');
   const [banJailInput, setBanJailInput] = useState('sshd');
-  const [telegramData, setTelegramData] = useState<TelegramBotStatusPayload | null>(null);
-  const [telegramMsg, setTelegramMsg] = useState('');
+  const speedtestPollInFlightRef = useRef(false);
+  const speedtestCompletedHandledRef = useRef(false);
+  const focusMapCleanupRef = useRef<(() => void) | null>(null);
 
   // DuckDNS
   const [duckDns, setDuckDns] = useState<DuckDnsStatusPayload | null>(null);
@@ -1558,7 +1556,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     bannedDetails.length,
   ]);
 
-  // Load Speedtest, Traffic Analytics, Telegram & DuckDNS on tab switch
+  // Load Speedtest, Traffic Analytics & DuckDNS on tab switch
   useEffect(() => {
     if (subTab === 'speedtest') {
       void loadSpeedtestData(true);
@@ -1570,10 +1568,6 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         }
       }, 15000);
       return () => window.clearInterval(id);
-    } else if (subTab === 'security') {
-      void apiFetchJson<TelegramBotStatusPayload>('/api/telegram_bot').then((r) => {
-        if (r.ok && r.data) setTelegramData(r.data);
-      });
     } else if (subTab === 'dns') {
       void apiFetchJson<DuckDnsStatusPayload>('/api/dns/duckdns').then((r) => {
         if (r.ok && r.data) setDuckDns(r.data);
@@ -1592,27 +1586,41 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
   // Poll speedtest status smoothly while test is active
   useEffect(() => {
     if (!speedtestStatus?.running) return;
+    speedtestCompletedHandledRef.current = false;
     const id = window.setInterval(() => {
-      void apiFetchJson<SpeedTestStatus>('/api/net/speedtest/status').then((r) => {
-        if (!r.ok || !r.data) return;
-        setSpeedtestStatus(r.data);
-        if (!r.data.running) {
-          void apiFetchJson<SpeedTestHistoryResponse>('/api/net/speedtest/history?limit=100').then((hr) => {
-            if (hr.ok && hr.data) setSpeedtestHistory(hr.data);
-          });
-          if (r.data.phase === 'done') {
-            onNotify(t('network.speedtest_completed'));
-          } else if (r.data.phase === 'error' && r.data.error) {
-            onNotify(r.data.error, true);
+      if ((typeof document !== 'undefined' && document.hidden) || speedtestPollInFlightRef.current) {
+        return;
+      }
+      speedtestPollInFlightRef.current = true;
+      void apiFetchJson<SpeedTestStatus>('/api/net/speedtest/status')
+        .then((r) => {
+          if (!r.ok || !r.data) return;
+          setSpeedtestStatus(r.data);
+          if (!r.data.running && !speedtestCompletedHandledRef.current) {
+            speedtestCompletedHandledRef.current = true;
+            void apiFetchJson<SpeedTestHistoryResponse>('/api/net/speedtest/history?limit=100').then((hr) => {
+              if (hr.ok && hr.data) setSpeedtestHistory(hr.data);
+            });
+            if (r.data.phase === 'done') {
+              onNotify(t('network.speedtest_completed'));
+            } else if (r.data.phase === 'error' && r.data.error) {
+              onNotify(r.data.error, true);
+            }
           }
-        }
-      });
+        })
+        .finally(() => {
+          speedtestPollInFlightRef.current = false;
+        });
     }, 450);
-    return () => window.clearInterval(id);
+    return () => {
+      speedtestPollInFlightRef.current = false;
+      window.clearInterval(id);
+    };
   }, [speedtestStatus?.running, onNotify, t]);
 
   const handleStartSpeedtest = async () => {
     if (speedtestStatus?.running) return;
+    speedtestCompletedHandledRef.current = false;
     const res = await apiFetchJson<{ ok?: boolean; running?: boolean; status?: SpeedTestStatus }>('/api/net/speedtest/run', { method: 'POST' });
     if (res.ok && res.data?.status) {
       setSpeedtestStatus(res.data.status);
@@ -1992,7 +2000,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         ev.preventDefault();
         ev.stopPropagation();
         const popupRoot = banBtn?.closest?.('.leaflet-popup-content');
-        const jailSel = popupRoot?.querySelector?.(`[data-jail-select="${ip}"]`) as HTMLSelectElement | null;
+        const safeIpSel = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(ip) : ip.replace(/"/g, '\\"');
+        const jailSel = popupRoot?.querySelector?.(`[data-jail-select="${safeIpSel}"]`) as HTMLSelectElement | null;
         const chosenJail = jailSel?.value || undefined;
         void handleBanIpRef.current(ip, chosenJail);
       }
@@ -2488,24 +2497,42 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     };
 
     if (typeof targetLat === 'number' && typeof targetLng === 'number') {
+      focusMapCleanupRef.current?.();
       let opened = false;
       const fireOnce = () => {
         if (opened) return;
         opened = true;
+        focusMapCleanupRef.current = null;
         window.clearTimeout(fallbackTimer);
+        map.off('moveend', fireOnce);
         openTargetPopup();
       };
       const fallbackTimer = window.setTimeout(fireOnce, 520);
       map.once('moveend', fireOnce);
+      focusMapCleanupRef.current = () => {
+        opened = true;
+        window.clearTimeout(fallbackTimer);
+        map.off('moveend', fireOnce);
+      };
       map.flyTo([targetLat, targetLng], Math.max(map.getZoom(), 6), { duration: 0.45 });
     } else {
       openTargetPopup();
     }
   };
 
+  useEffect(() => {
+    return () => {
+      focusMapCleanupRef.current?.();
+      focusMapCleanupRef.current = null;
+    };
+  }, []);
+
   // Logo picker search
   useEffect(() => {
-    if (!logoModalClient) return;
+    if (!logoModalClient) {
+      setLogoResults([]);
+      return;
+    }
     const timer = setTimeout(() => {
       void apiFetchJson<{ results?: LogoSearchResult[] }>(
         `/api/logos/search?q=${encodeURIComponent(logoSearchQ)}`
@@ -2568,27 +2595,6 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
     }
   };
   handleUnbanIpRef.current = handleUnbanIp;
-
-  const handleTelegramTest = async () => {
-    const res = await apiFetchJson<{ message?: string }>('/api/telegram_bot/test', { method: 'POST' });
-    if (res.ok) onNotify(res.data?.message || t('network.test_sent'));
-    else onNotify(res.error || t('network.test_err'), true);
-  };
-
-  const handleTelegramSend = async () => {
-    if (!telegramMsg.trim()) return;
-    const res = await apiFetchJson<{ message?: string }>('/api/telegram_bot/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: telegramMsg.trim() }),
-    });
-    if (res.ok) {
-      onNotify(res.data?.message || t('network.msg_sent'));
-      setTelegramMsg('');
-    } else {
-      onNotify(res.error || t('network.msg_err'), true);
-    }
-  };
 
   const handleForceDuckDns = async () => {
     setDuckUpdating(true);
@@ -2724,13 +2730,21 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
                       <div className="flex items-baseline justify-between gap-2 font-mono text-[11px] tabular-nums">
                         <span className="text-slate-400 dark:text-slate-500 truncate">{tgt.ip}</span>
                         <span className="font-bold text-slate-900 dark:text-white">
-                          {tgt.last_ms !== null ? `${tgt.last_ms.toFixed(1)} ms` : t('network.ping_unreachable')}
+                          {tgt.last_ms !== null && tgt.last_ms !== undefined && Number.isFinite(Number(tgt.last_ms))
+                            ? `${Number(tgt.last_ms).toFixed(1)} ms`
+                            : t('network.ping_unreachable')}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                        <span>{t('network.ping_avg_short', { val: tgt.avg_ms !== null ? `${tgt.avg_ms.toFixed(1)}` : '--' })}</span>
-                        <span>{t('network.ping_jitter_short', { val: `${tgt.jitter_ms.toFixed(1)}` })}</span>
-                        <span>{t('network.ping_loss_short', { val: `${tgt.loss_pct.toFixed(0)}` })}</span>
+                        <span>
+                          {t('network.ping_avg_short', {
+                            val: tgt.avg_ms !== null && tgt.avg_ms !== undefined && Number.isFinite(Number(tgt.avg_ms))
+                              ? Number(tgt.avg_ms).toFixed(1)
+                              : '--',
+                          })}
+                        </span>
+                        <span>{t('network.ping_jitter_short', { val: `${Number(tgt.jitter_ms ?? 0).toFixed(1)}` })}</span>
+                        <span>{t('network.ping_loss_short', { val: `${Number(tgt.loss_pct ?? 0).toFixed(0)}` })}</span>
                       </div>
                     </div>
                   );
@@ -4228,8 +4242,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
                 </span>
                 <span className="font-mono font-bold tabular-nums text-sky-600 dark:text-sky-400">
                   {Math.round(speedtestStatus?.progress_pct ?? 0)}%
-                  {(speedtestStatus?.running && speedtestStatus.current_mbps > 0)
-                    ? ` · ${speedtestStatus.current_mbps.toFixed(1)} Mbps`
+                  {(speedtestStatus?.running && Number(speedtestStatus.current_mbps ?? 0) > 0)
+                    ? ` · ${Number(speedtestStatus.current_mbps ?? 0).toFixed(1)} Mbps`
                     : ''}
                 </span>
               </div>
@@ -4446,9 +4460,9 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         </div>
       )}
 
-      {/* 3. Protección y avisos (Fail2ban + Telegram) */}
+      {/* 3. Protección Fail2ban (el Bot de Telegram reside en /programas/bots) */}
       {subTab === 'security' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4">
           <section className="cockpit-bento p-5">
             <div className="flex items-center gap-2.5 pb-4 border-b border-slate-200/70 dark:border-slate-800">
               <span className="cockpit-pill-red inline-flex h-8 w-8 items-center justify-center rounded-xl">
@@ -4517,64 +4531,6 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
                   </div>
                 ))
               )}
-            </div>
-          </section>
-
-          <section className="cockpit-bento p-5">
-            <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-200/70 dark:border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <span className="cockpit-pill-cyan inline-flex h-8 w-8 items-center justify-center rounded-xl">
-                  <Bell className="h-4 w-4" />
-                </span>
-                <div>
-                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                    {t('network.telegram_title')}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {telegramData?.bot_status?.online ? t('network.telegram_listening') : t('network.telegram_bg')}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleTelegramTest}
-                className="cockpit-subtile min-h-[40px] px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                {t('network.telegram_send_test')}
-              </button>
-            </div>
-
-            <div className="mt-4 flex gap-2">
-              <input
-                type="text"
-                value={telegramMsg}
-                onChange={(e) => setTelegramMsg(e.target.value)}
-                placeholder={t('network.telegram_placeholder')}
-                className="cockpit-subtile min-h-[44px] flex-1 px-3 text-xs text-slate-900 outline-none focus:border-sky-500 dark:text-white"
-              />
-              <button
-                type="button"
-                onClick={handleTelegramSend}
-                className="cockpit-btn-accent inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-all"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>{t('network.send')}</span>
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-2">
-              {(telegramData?.activity ?? []).slice(0, 6).map((act, i) => {
-                const timeLabel = act.timestamp || (act as unknown as { time_str?: string }).time_str || '';
-                return (
-                  <div key={i} className="cockpit-subtile p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-white">
-                      <span>{act.title || t('network.notice_fallback')}</span>
-                      <span className="font-mono text-[11px] font-normal text-slate-400">{timeLabel}</span>
-                    </div>
-                    <p className="mt-0.5 text-slate-600 dark:text-slate-300">{act.content}</p>
-                  </div>
-                );
-              })}
             </div>
           </section>
         </div>

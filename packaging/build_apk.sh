@@ -49,10 +49,10 @@ mkdir -p "$OUTPUT_DIR"
 rm -f "$OUTPUT_DIR"/${PKG_NAME}_*.apk "$OUTPUT_DIR"/${PKG_NAME}.apk
 
 pushd "$ANDROID_DIR" >/dev/null
-if command -v gradle >/dev/null 2>&1; then
-    gradle --no-daemon assembleRelease
-elif [ -f "$ANDROID_DIR/gradlew" ]; then
+if [ -f "$ANDROID_DIR/gradlew" ]; then
     bash "$ANDROID_DIR/gradlew" --no-daemon assembleRelease
+elif command -v gradle >/dev/null 2>&1; then
+    gradle --no-daemon assembleRelease
 else
     echo "❌ No se encontró ni 'gradle' ni 'gradlew' en $ANDROID_DIR" >&2
     popd >/dev/null

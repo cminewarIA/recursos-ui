@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ThemeMode,
   VideoFaceGroupDetailPayload,
   VideoFaceGroupItem,
   VideoFacePersonItem,
@@ -34,9 +35,11 @@ import {
 } from '../types/telemetry';
 import { apiFetchJson, buildApiHeaders } from '../utils/api';
 import { useI18n } from '../i18n';
+import { RadialKpiGauge } from './DataVizPrimitives';
 
 interface VideoFacePanelProps {
   summary?: VideoFaceSummary;
+  theme?: ThemeMode;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
@@ -61,18 +64,47 @@ function formatVideoDuration(durationMs?: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-function formatTakenAt(raw?: string): string {
+function formatTakenAt(raw?: string, locale?: string): string {
   const s = String(raw || '').trim();
   if (!s) return '';
   const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return s.slice(0, 16);
-  return d.toLocaleString(undefined, {
+  const ts = d.getTime();
+  if (!Number.isFinite(ts)) return s.slice(0, 16);
+  return d.toLocaleString(locale || undefined, {
     year: 'numeric',
     month: 'short',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatScanElapsed(secRaw?: number | null): string {
+  const sec = Number(secRaw ?? 0);
+  if (!Number.isFinite(sec) || sec <= 0) return '0s';
+  const total = Math.floor(sec);
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatMemMb(mbRaw?: number | null): string {
+  const mb = Number(mbRaw ?? 0);
+  if (!Number.isFinite(mb) || mb <= 0) return '0 MB';
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  return `${Math.round(mb)} MB`;
+}
+
+function resBarClass(pct?: number | null): string {
+  const v = Number(pct ?? 0);
+  if (v >= 90) return 'bg-rose-500 dark:bg-rose-400';
+  if (v >= 70) return 'bg-amber-500 dark:bg-amber-400';
+  return 'bg-[#1e6b38] dark:bg-[#c6f19d]';
 }
 
 const AuthThumb: React.FC<{
@@ -121,11 +153,13 @@ const AuthThumb: React.FC<{
 };
 
 const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
+  const { t } = useI18n();
   const directUrl = `/api/videoface/asset-video?asset_id=${encodeURIComponent(assetId)}`;
   const [src, setSrc] = useState<string>(directUrl);
   const [loadingFallback, setLoadingFallback] = useState<boolean>(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState<number>(0);
+  const [openingExternal, setOpeningExternal] = useState<boolean>(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const triedBlobRef = useRef(false);
   const blobUrlRef = useRef<string>('');
@@ -168,7 +202,6 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
     const el = videoRef.current;
     if (!el || playbackError) return;
     try {
-      el.load();
       void el.play().catch(() => {
         // El usuario puede pulsar Play si el navegador bloquea la reproducción automática
       });
@@ -180,7 +213,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
   const handleVideoError = () => {
     if (triedBlobRef.current) {
       setLoadingFallback(false);
-      setPlaybackError('No se pudo reproducir el vídeo en este navegador.');
+      setPlaybackError(t('apps.videoface.video_err_browser'));
       return;
     }
     triedBlobRef.current = true;
@@ -199,7 +232,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
         if (!mountedRef.current || ctrl.signal.aborted || activeAssetRef.current !== requestedId) return;
         if (!res.ok) {
           setLoadingFallback(false);
-          setPlaybackError(`No se pudo cargar el vídeo (HTTP ${res.status}).`);
+          setPlaybackError(t('apps.videoface.video_err_http', { code: res.status }));
           return;
         }
         const blob = await res.blob();
@@ -214,9 +247,39 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
       } catch {
         if (!mountedRef.current || ctrl.signal.aborted || activeAssetRef.current !== requestedId) return;
         setLoadingFallback(false);
-        setPlaybackError('Error de red al descargar el vídeo.');
+        setPlaybackError(t('apps.videoface.video_err_network'));
       }
     })();
+  };
+
+  const handleOpenInTab = async () => {
+    if (blobUrlRef.current) {
+      window.open(blobUrlRef.current, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (openingExternal) return;
+    setOpeningExternal(true);
+    try {
+      const res = await fetch(directUrl, {
+        headers: buildApiHeaders(),
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+        }
+        blobUrlRef.current = objUrl;
+        window.open(objUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+    } catch {
+      // Fallback abajo
+    } finally {
+      if (mountedRef.current) setOpeningExternal(false);
+    }
+    window.open(directUrl, '_blank', 'noopener,noreferrer');
   };
 
   return (
@@ -239,7 +302,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
       {loadingFallback && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/75 px-3 text-center text-xs text-slate-200">
           <Loader2 className="h-5 w-5 animate-spin text-white" />
-          <span>Cargando vídeo...</span>
+          <span>{t('apps.videoface.modal_loading')}</span>
         </div>
       )}
       {playbackError && !loadingFallback && (
@@ -252,17 +315,17 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
               className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
             >
               <RotateCw className="h-3 w-3" />
-              <span>Reintentar</span>
+              <span>{t('common.retry')}</span>
             </button>
-            <a
-              href={directUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
+            <button
+              type="button"
+              disabled={openingExternal}
+              onClick={() => void handleOpenInTab()}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
             >
               <ExternalLink className="h-3 w-3" />
-              <span>Abrir vídeo</span>
-            </a>
+              <span>{t('apps.videoface.video_open_new')}</span>
+            </button>
           </div>
         </div>
       )}
@@ -377,6 +440,7 @@ const ImmichPersonAutocomplete: React.FC<{
         if (finalName) onSubmit?.(finalName);
       }
     } else if (e.key === 'Escape') {
+      e.stopPropagation();
       setOpen(false);
     }
   };
@@ -498,7 +562,7 @@ const VideoFaceGroupModal: React.FC<{
   onNotify,
   onClose,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [detail, setDetail] = useState<VideoFaceGroupDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -730,7 +794,10 @@ const VideoFaceGroupModal: React.FC<{
         </div>
 
         {/* Contenido desplazable: todas las caras agrupadas + vídeos */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-5">
+        <div
+          data-cockpit-scroll-contain="true"
+          className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-5"
+        >
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500 dark:text-slate-400">
               <RefreshCw className="h-4 w-4 animate-spin" />
@@ -905,7 +972,7 @@ const VideoFaceGroupModal: React.FC<{
                     const isHighlighted = highlightedAssetId === v.asset_id;
                     const isPlaying = Boolean(playingVideos[v.asset_id]);
                     const durLabel = formatVideoDuration(v.duration_ms);
-                    const dateLabel = formatTakenAt(v.taken_at);
+                    const dateLabel = formatTakenAt(v.taken_at, locale);
                     const allVideoFacesSelected =
                       v.clusters.length > 0 &&
                       v.clusters.every((vc) => selectedClusterIds.has(vc.cluster_id));
@@ -1178,7 +1245,7 @@ const VideoFaceGroupModal: React.FC<{
   );
 };
 
-export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotify }) => {
+export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme = 'light', onNotify }) => {
   const { t } = useI18n();
   const [statusData, setStatusData] = useState<VideoFaceStatusPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1187,28 +1254,86 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
   const [assignInputs, setAssignInputs] = useState<Record<number, string>>({});
   const [createNewFlags, setCreateNewFlags] = useState<Record<number, boolean>>({});
   const [inspectGroupNo, setInspectGroupNo] = useState<number | null>(null);
+  const [elapsedDriftSec, setElapsedDriftSec] = useState(0);
 
-  const loadFullStatus = useCallback(async () => {
-    setLoading(true);
+  const statusSeqRef = useRef(0);
+  const statusAbortRef = useRef<AbortController | null>(null);
+  const prevBatchRunningRef = useRef<boolean>(false);
+
+  const loadFullStatus = useCallback(async (opts?: { silent?: boolean }) => {
+    const seq = ++statusSeqRef.current;
+    statusAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    statusAbortRef.current = ctrl;
+    if (!opts?.silent) setLoading(true);
     try {
-      const res = await apiFetchJson<VideoFaceStatusPayload>('/api/videoface/status');
+      const res = await apiFetchJson<VideoFaceStatusPayload>('/api/videoface/status', {
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted || seq !== statusSeqRef.current) return;
       if (res.ok && res.data) {
         setStatusData(res.data);
       }
     } finally {
-      setLoading(false);
+      if (!opts?.silent && seq === statusSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadFullStatus();
+    return () => {
+      statusAbortRef.current?.abort();
+    };
   }, [loadFullStatus]);
 
-  const effectiveSummary: VideoFaceSummary = statusData?.summary ?? summary ?? { installed: false };
+  const effectiveSummary: VideoFaceSummary = {
+    installed: false,
+    ...(statusData?.summary ?? {}),
+    ...(summary ?? {}),
+    scan_progress: summary?.scan_progress ?? statusData?.summary?.scan_progress ?? null,
+    resource_usage: summary?.resource_usage ?? statusData?.summary?.resource_usage ?? null,
+  };
   const installed = Boolean(effectiveSummary.installed);
   const serviceActive = Boolean(effectiveSummary.service_active);
   const batchRunning = Boolean(effectiveSummary.batch_running || statusData?.batch_state?.running);
   const immichRecalcCount = Number(effectiveSummary.immich_face_jobs_pending ?? 0);
+  const scanProgress = effectiveSummary.scan_progress ?? null;
+  const resourceUsage = effectiveSummary.resource_usage ?? null;
+  const scanActive = Boolean(scanProgress?.active || batchRunning || serviceActive);
+
+  useEffect(() => {
+    if (!scanActive) {
+      setElapsedDriftSec(0);
+      return;
+    }
+    setElapsedDriftSec(0);
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        setElapsedDriftSec((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [scanActive, scanProgress?.updated_at]);
+
+  useEffect(() => {
+    if (!installed || !scanActive) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadFullStatus({ silent: true });
+      }
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [installed, scanActive, loadFullStatus]);
+
+  useEffect(() => {
+    const wasRunning = prevBatchRunningRef.current;
+    prevBatchRunningRef.current = batchRunning;
+    if (wasRunning && !batchRunning) {
+      void loadFullStatus({ silent: true });
+    }
+  }, [batchRunning, loadFullStatus]);
 
   const runAction = async (
     actionKey: string,
@@ -1389,6 +1514,278 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, onNotif
               {t('apps.videoface.immich_recalculating', { count: immichRecalcCount })}
             </div>
           )}
+
+          {(scanProgress || resourceUsage) && (() => {
+            const sp = scanProgress;
+            const totalVids = sp?.total_videos ?? effectiveSummary.total_videos ?? null;
+            const processedVids = sp?.processed_videos ?? effectiveSummary.scanned_videos ?? 0;
+            const remainingVids = sp?.remaining_videos ?? effectiveSummary.remaining_videos ?? null;
+            const pctVal = sp?.progress_pct ?? effectiveSummary.progress_pct ?? null;
+            const pctClamped = pctVal !== null && pctVal !== undefined
+              ? Math.max(0, Math.min(100, Number(pctVal)))
+              : 0;
+            const failedCount = sp?.failed_videos ?? effectiveSummary.failed_videos ?? 0;
+            const elapsedBase = Number(sp?.elapsed_sec ?? 0);
+            const liveElapsedSec = sp?.active ? elapsedBase + elapsedDriftSec : elapsedBase;
+            const etaLabel = remainingVids === 0 && totalVids !== null
+              ? t('apps.videoface.progress_eta_done')
+              : sp?.eta_sec !== null && sp?.eta_sec !== undefined && sp.eta_sec > 0
+                ? formatScanElapsed(sp.eta_sec)
+                : t('apps.videoface.progress_eta_calculating');
+
+            const vpm = sp?.videos_per_min;
+            const spv = sp?.sec_per_video;
+            const fps = sp?.frames_per_sec;
+            const speedPrimary =
+              vpm !== null && vpm !== undefined && vpm >= 1
+                ? t('apps.videoface.progress_speed_vpm', { val: vpm.toFixed(1) })
+                : spv !== null && spv !== undefined && spv > 0
+                  ? t('apps.videoface.progress_speed_spv', { val: spv.toFixed(1) })
+                  : vpm !== null && vpm !== undefined && vpm > 0
+                    ? t('apps.videoface.progress_speed_vpm', { val: vpm.toFixed(2) })
+                    : '—';
+            const speedSub = fps !== null && fps !== undefined && fps > 0 ? `${fps.toFixed(1)} fps` : '';
+
+            const stateLabel =
+              remainingVids === 0 && totalVids !== null
+                ? t('apps.videoface.progress_state_done')
+                : sp?.active
+                  ? t('apps.videoface.progress_state_scanning')
+                  : t('apps.videoface.progress_state_paused');
+            const modeLabel =
+              sp?.mode === 'batch'
+                ? t('apps.videoface.progress_mode_batch')
+                : sp?.mode === 'daemon'
+                  ? t('apps.videoface.progress_mode_daemon')
+                  : '';
+
+            const resActive = Boolean(resourceUsage?.active);
+            const cpuPctRaw = resourceUsage?.cpu_pct ?? 0;
+            const cpuNormPct = resourceUsage?.cpu_norm_pct ?? 0;
+            const ramMb = resourceUsage?.ram_mb ?? 0;
+            const ramLimitMb = resourceUsage?.ram_limit_mb ?? resourceUsage?.ram_total_mb ?? null;
+            const ramPct = resourceUsage?.ram_pct ?? 0;
+            const gpuAvail = Boolean(resourceUsage?.gpu_available || resourceUsage?.gpu_util_pct != null);
+            const gpuUtilPct = resourceUsage?.gpu_util_pct ?? 0;
+            const gpuMemPct = resourceUsage?.gpu_mem_util_pct;
+            const vramMb = resourceUsage?.vram_mb ?? 0;
+            const vramTotalMb = resourceUsage?.vram_total_mb ?? null;
+            const vramPct = resourceUsage?.vram_pct ?? 0;
+
+            return (
+              <div className="cockpit-subtile mt-4 space-y-3 p-3.5 sm:p-4">
+                {sp && (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {t('apps.videoface.progress_title')}
+                          </span>
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              sp.active
+                                ? 'bg-emerald-500/15 text-[#1e6b38] dark:text-[#c6f19d]'
+                                : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {stateLabel}
+                          </span>
+                          {modeLabel && (
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              {modeLabel}
+                            </span>
+                          )}
+                        </div>
+                        {sp.current_filename && (
+                          <p
+                            className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+                            title={sp.current_filename}
+                          >
+                            {t('apps.videoface.progress_current_file', { name: sp.current_filename })}
+                          </p>
+                        )}
+                      </div>
+                      {pctVal !== null && pctVal !== undefined && (
+                        <RadialKpiGauge
+                          value={pctClamped}
+                          size={52}
+                          strokeWidth={4.5}
+                          theme={theme}
+                        />
+                      )}
+                    </div>
+
+                    {pctVal !== null && pctVal !== undefined && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-[#1e6b38] transition-all duration-500 dark:bg-[#c6f19d]"
+                          style={{ width: `${pctClamped}%` }}
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.progress_done')}
+                        </p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                          {totalVids !== null ? `${processedVids} / ${totalVids}` : processedVids}
+                        </p>
+                        {failedCount > 0 && (
+                          <p className="text-[10px] text-amber-600 dark:text-amber-300">
+                            {t('apps.videoface.progress_failed_sub', { count: failedCount })}
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.progress_remaining')}
+                        </p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                          {remainingVids !== null ? remainingVids : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.progress_elapsed')}
+                        </p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                          {sp.active || liveElapsedSec > 0 ? formatScanElapsed(liveElapsedSec) : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.progress_eta')}
+                        </p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-[#1e6b38] dark:text-[#c6f19d]">
+                          {etaLabel}
+                        </p>
+                      </div>
+                      <div className="col-span-2 rounded-xl bg-white/60 px-2.5 py-2 sm:col-span-1 dark:bg-black/20">
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.progress_speed')}
+                        </p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                          {speedPrimary}
+                        </p>
+                        {speedSub && (
+                          <p className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                            {speedSub}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {resourceUsage && (
+                  <div className={sp ? 'border-t border-slate-200/70 pt-3 dark:border-slate-700/60' : ''}>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        {t('apps.videoface.res_title')}
+                      </span>
+                      <span className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                        {resActive
+                          ? t('apps.videoface.res_tasks', {
+                              procs: resourceUsage.pids_count ?? 0,
+                              tasks: resourceUsage.tasks_count ?? 0,
+                            })
+                          : t('apps.videoface.res_idle')}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {t('apps.videoface.res_cpu')}
+                          </span>
+                          <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                            {cpuNormPct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${resBarClass(cpuNormPct)}`}
+                            style={{ width: `${Math.max(0, Math.min(100, cpuNormPct))}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 truncate font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {t('apps.videoface.res_of_host', { raw: cpuPctRaw.toFixed(0) })}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {t('apps.videoface.res_ram')}
+                          </span>
+                          <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                            {formatMemMb(ramMb)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${resBarClass(ramPct)}`}
+                            style={{ width: `${Math.max(0, Math.min(100, ramPct))}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 truncate font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {ramLimitMb ? `/ ${formatMemMb(ramLimitMb)} (${ramPct.toFixed(0)}%)` : `${ramPct.toFixed(0)}%`}
+                        </p>
+                      </div>
+
+                      {gpuAvail && (
+                        <>
+                          <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {t('apps.videoface.res_gpu')}
+                              </span>
+                              <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                                {gpuUtilPct.toFixed(0)}%
+                              </span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${resBarClass(gpuUtilPct)}`}
+                                style={{ width: `${Math.max(0, Math.min(100, gpuUtilPct))}%` }}
+                              />
+                            </div>
+                            <p className="mt-1 truncate font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {gpuMemPct !== null && gpuMemPct !== undefined ? `MEM ${gpuMemPct.toFixed(0)}%` : 'CUDA'}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-white/60 px-2.5 py-2 dark:bg-black/20">
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {t('apps.videoface.res_vram')}
+                              </span>
+                              <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                                {formatMemMb(vramMb)}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${resBarClass(vramPct)}`}
+                                style={{ width: `${Math.max(0, Math.min(100, vramPct))}%` }}
+                              />
+                            </div>
+                            <p className="mt-1 truncate font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {vramTotalMb ? `/ ${formatMemMb(vramTotalMb)} (${vramPct.toFixed(0)}%)` : `${vramPct.toFixed(0)}%`}
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="cockpit-subtile rounded-xl px-3 py-2.5 text-center">

@@ -595,9 +595,6 @@ def _clear_router_credentials_vault():
     with METRICS_LOCK:
         _invalidate_metrics_bytes_cache()
     return True
-# Hash criptográfico con sal (PBKDF2-HMAC-SHA256) para clave maestra secundaria de respaldo
-_DEFAULT_SECONDARY_KEY_HASH = "pbkdf2_sha256$200000$d5d02ed57d1232f3da8f212fb615ad59$c1f752cd0c3ffe58203801901e98f7263401f847c74e815d375a8a3e5227ae3f"
-
 def _verify_pbkdf2_secret(plain_candidate, encoded_hash):
     try:
         parts = str(encoded_hash or "").split("$")
@@ -621,8 +618,10 @@ def verify_master_key(entered_key):
         return False
     if ADMIN_MASTER_KEY and hmac.compare_digest(entered_key, ADMIN_MASTER_KEY):
         return True
-    secondary_hash = os.environ.get("RECURSOS_ADMIN_SECRET_HASH", "").strip() or _DEFAULT_SECONDARY_KEY_HASH
-    return _verify_pbkdf2_secret(entered_key, secondary_hash)
+    secondary_hash = os.environ.get("RECURSOS_ADMIN_SECRET_HASH", "").strip()
+    if secondary_hash:
+        return _verify_pbkdf2_secret(entered_key, secondary_hash)
+    return False
 
 CUSTOM_LOGOS_CACHE = {"mtime": -1.0, "data": {}}
 
@@ -644,19 +643,32 @@ def load_custom_logos():
     except Exception:
         return dict(CUSTOM_LOGOS_CACHE.get("data") or {})
 
-def save_custom_logos(logos_dict):
-    global METRICS_CACHE_BYTES
+def save_custom_logos(logos_dict, invalidate_cache=True):
     try:
         clean = logos_dict if isinstance(logos_dict, dict) else {}
-        with open(CUSTOM_LOGOS_FILE, "w", encoding="utf-8") as f:
-            json.dump(clean, f, indent=2, ensure_ascii=False)
+        target_dir = os.path.dirname(os.path.abspath(CUSTOM_LOGOS_FILE)) or BASE_DIR
+        os.makedirs(target_dir, exist_ok=True)
+        import tempfile
+        fd, tmp_path = tempfile.mkstemp(prefix="logos_", suffix=".tmp", dir=target_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(clean, f, indent=2, ensure_ascii=False)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, CUSTOM_LOGOS_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
         try:
             CUSTOM_LOGOS_CACHE["mtime"] = os.path.getmtime(CUSTOM_LOGOS_FILE)
         except Exception:
             CUSTOM_LOGOS_CACHE["mtime"] = time.time()
         CUSTOM_LOGOS_CACHE["data"] = dict(clean)
-        with METRICS_LOCK:
-            _invalidate_metrics_bytes_cache()
+        if invalidate_cache:
+            with METRICS_LOCK:
+                _invalidate_metrics_bytes_cache()
         return True
     except Exception:
         return False
@@ -1377,15 +1389,12 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_API_URL = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_BOT_TOKEN else ""
 TELEGRAM_FILE_URL = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_BOT_TOKEN else ""
 
-QBIT_API_URL = os.environ.get("QBIT_API_URL", "http://127.0.0.1:8082/api/v2").strip()
+QBIT_API_URL = os.environ.get("QBIT_API_URL", "http://127.0.0.1:8082/api/v2").strip().rstrip("/")
 def _resolve_default_qbit_save_path():
     env_p = os.environ.get("QBIT_SAVE_PATH", "").strip()
     if env_p:
         return env_p
-    rel_dl = os.path.join(BASE_DIR, "downloads")
-    if os.path.exists("/mnt/almacenamiento/descargas"):
-        return "/mnt/almacenamiento/descargas"
-    return rel_dl
+    return os.path.join(BASE_DIR, "downloads")
 
 QBIT_SAVE_PATH = _resolve_default_qbit_save_path()
 
@@ -3281,7 +3290,7 @@ def init_geoip_history_db():
                     pass
 
 
-_UI_APPEARANCE_LOCK = threading.Lock()
+_UI_APPEARANCE_LOCK = threading.RLock()
 _UI_APPEARANCE_CACHE = None
 
 
@@ -3291,106 +3300,105 @@ def get_ui_appearance_pref():
     with _UI_APPEARANCE_LOCK:
         if _UI_APPEARANCE_CACHE is not None:
             return dict(_UI_APPEARANCE_CACHE)
-    init_geoip_history_db()
-    default_pref = {
-        "theme_id": "alethia-matrix",
-        "interface_id": DEFAULT_INTERFACE_ID,
-        "color_mode": "system",
-        "updated_at": 0,
-    }
-    conn = None
-    try:
-        conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
-        row = conn.execute(
-            "SELECT theme_id, interface_id, color_mode, updated_at FROM ui_appearance_prefs WHERE id = 1"
-        ).fetchone()
-        if row:
-            tid = str(row[0] or "alethia-matrix").strip().lower()
-            iid = str(row[1] or DEFAULT_INTERFACE_ID).strip().lower()
-            cm = str(row[2] or "system").strip().lower()
-            pref = {
-                "theme_id": tid if is_valid_theme_id(tid) else "alethia-matrix",
-                "interface_id": iid if is_valid_interface_id(iid) else DEFAULT_INTERFACE_ID,
-                "color_mode": cm if cm in ("system", "light", "dark") else "system",
-                "updated_at": int(row[3] or 0),
-            }
-        else:
+        init_geoip_history_db()
+        default_pref = {
+            "theme_id": "alethia-matrix",
+            "interface_id": DEFAULT_INTERFACE_ID,
+            "color_mode": "system",
+            "updated_at": 0,
+        }
+        conn = None
+        try:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            row = conn.execute(
+                "SELECT theme_id, interface_id, color_mode, updated_at FROM ui_appearance_prefs WHERE id = 1"
+            ).fetchone()
+            if row:
+                tid = str(row[0] or "alethia-matrix").strip().lower()
+                iid = str(row[1] or DEFAULT_INTERFACE_ID).strip().lower()
+                cm = str(row[2] or "system").strip().lower()
+                pref = {
+                    "theme_id": tid if is_valid_theme_id(tid) else "alethia-matrix",
+                    "interface_id": iid if is_valid_interface_id(iid) else DEFAULT_INTERFACE_ID,
+                    "color_mode": cm if cm in ("system", "light", "dark") else "system",
+                    "updated_at": int(row[3] or 0),
+                }
+            else:
+                pref = default_pref
+        except Exception:
             pref = default_pref
-    except Exception:
-        pref = default_pref
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    with _UI_APPEARANCE_LOCK:
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         _UI_APPEARANCE_CACHE = dict(pref)
-    return dict(pref)
+        return dict(pref)
 
 
 def set_ui_appearance_pref(theme_id=None, interface_id=None, color_mode=None):
     """Actualiza y persiste la apariencia global sincronizada en recursos_history.db."""
     global _UI_APPEARANCE_CACHE
-    current = get_ui_appearance_pref()
-    next_theme = current["theme_id"]
-    next_iface = current["interface_id"]
-    next_mode = current["color_mode"]
-
-    if theme_id is not None:
-        cand_t = str(theme_id).strip().lower()
-        if not is_valid_theme_id(cand_t):
-            return False, "Identificador de tema inválido.", current
-        next_theme = cand_t
-    if interface_id is not None:
-        cand_i = str(interface_id).strip().lower()
-        if not is_valid_interface_id(cand_i):
-            return False, "Identificador de interfaz inválido.", current
-        next_iface = cand_i
-    if color_mode is not None:
-        cand_m = str(color_mode).strip().lower()
-        if cand_m not in ("system", "light", "dark"):
-            return False, "Modo de color inválido.", current
-        next_mode = cand_m
-
-    now_ms = int(time.time() * 1000)
-    if now_ms <= int(current.get("updated_at") or 0):
-        now_ms = int(current.get("updated_at") or 0) + 1
-
-    new_pref = {
-        "theme_id": next_theme,
-        "interface_id": next_iface,
-        "color_mode": next_mode,
-        "updated_at": now_ms,
-    }
-    init_geoip_history_db()
-    conn = None
-    try:
-        conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
-        conn.execute(
-            """
-            INSERT INTO ui_appearance_prefs (id, theme_id, interface_id, color_mode, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                theme_id = excluded.theme_id,
-                interface_id = excluded.interface_id,
-                color_mode = excluded.color_mode,
-                updated_at = excluded.updated_at
-            """,
-            (next_theme, next_iface, next_mode, now_ms),
-        )
-        conn.commit()
-    except Exception as e:
-        return False, f"Error guardando apariencia: {e}", current
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
     with _UI_APPEARANCE_LOCK:
+        current = get_ui_appearance_pref()
+        next_theme = current["theme_id"]
+        next_iface = current["interface_id"]
+        next_mode = current["color_mode"]
+
+        if theme_id is not None:
+            cand_t = str(theme_id).strip().lower()
+            if not is_valid_theme_id(cand_t):
+                return False, "Identificador de tema inválido.", current
+            next_theme = cand_t
+        if interface_id is not None:
+            cand_i = str(interface_id).strip().lower()
+            if not is_valid_interface_id(cand_i):
+                return False, "Identificador de interfaz inválido.", current
+            next_iface = cand_i
+        if color_mode is not None:
+            cand_m = str(color_mode).strip().lower()
+            if cand_m not in ("system", "light", "dark"):
+                return False, "Modo de color inválido.", current
+            next_mode = cand_m
+
+        now_ms = int(time.time() * 1000)
+        if now_ms <= int(current.get("updated_at") or 0):
+            now_ms = int(current.get("updated_at") or 0) + 1
+
+        new_pref = {
+            "theme_id": next_theme,
+            "interface_id": next_iface,
+            "color_mode": next_mode,
+            "updated_at": now_ms,
+        }
+        init_geoip_history_db()
+        conn = None
+        try:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            conn.execute(
+                """
+                INSERT INTO ui_appearance_prefs (id, theme_id, interface_id, color_mode, updated_at)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    theme_id = excluded.theme_id,
+                    interface_id = excluded.interface_id,
+                    color_mode = excluded.color_mode,
+                    updated_at = excluded.updated_at
+                """,
+                (next_theme, next_iface, next_mode, now_ms),
+            )
+            conn.commit()
+        except Exception as e:
+            return False, f"Error guardando apariencia: {e}", current
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         _UI_APPEARANCE_CACHE = dict(new_pref)
-    return True, "Apariencia sincronizada.", new_pref
+        return True, "Apariencia sincronizada.", new_pref
 
 
 SERVICE_CONSOLE_RETENTION_SECONDS = 86400  # 24 horas máximo en recursos_history.db
@@ -3592,6 +3600,7 @@ class _ServiceConsoleStreamTee:
         self._source = source_name
         self._default_level = default_level
         self._buf = ""
+        self._buf_lock = threading.Lock()
 
     def write(self, data):
         try:
@@ -3601,13 +3610,17 @@ class _ServiceConsoleStreamTee:
         try:
             if not data:
                 return written
-            self._buf += str(data)
-            while "\n" in self._buf:
-                line, self._buf = self._buf.split("\n", 1)
-                clean = line.strip()
-                if clean:
-                    lvl = "ERROR" if self._source == "stderr" else _infer_console_level(clean, self._default_level)
-                    record_service_console_log(clean, level=lvl, source=self._source)
+            ready_lines = []
+            with self._buf_lock:
+                self._buf += str(data)
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    clean = line.strip()
+                    if clean:
+                        ready_lines.append(clean)
+            for clean in ready_lines:
+                lvl = "ERROR" if self._source == "stderr" else _infer_console_level(clean, self._default_level)
+                record_service_console_log(clean, level=lvl, source=self._source)
         except Exception:
             pass
         return written
@@ -3827,7 +3840,8 @@ def get_github_native_releases_info(force_refresh=False):
         "version": deb_ver,
         "local_version": local_ubuntu_ver,
         "asset_name": (deb_asset or {}).get("asset_name") or f"recursos-cockpit_{deb_ver}_amd64.deb",
-        "download_url": (deb_asset or {}).get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/ubuntu-v{deb_ver}",
+        "download_url": (deb_asset or {}).get("download_url") or "",
+        "release_page_url": release_url if not deb_asset else "",
         "size_bytes": int((deb_asset or {}).get("size_bytes") or 0),
         "published_at": (deb_asset or {}).get("published_at") or published_at,
         "tag_name": (deb_asset or {}).get("tag_name") or f"ubuntu-v{deb_ver}",
@@ -3838,7 +3852,8 @@ def get_github_native_releases_info(force_refresh=False):
         "version": apk_ver,
         "local_version": local_android_ver,
         "asset_name": (apk_asset or {}).get("asset_name") or f"recursos-cockpit_{apk_ver}.apk",
-        "download_url": (apk_asset or {}).get("download_url") or f"https://github.com/{GITHUB_REPO}/releases/tag/android-v{apk_ver}",
+        "download_url": (apk_asset or {}).get("download_url") or "",
+        "release_page_url": release_url if not apk_asset else "",
         "size_bytes": int((apk_asset or {}).get("size_bytes") or 0),
         "published_at": (apk_asset or {}).get("published_at") or published_at,
         "tag_name": (apk_asset or {}).get("tag_name") or f"android-v{apk_ver}",
@@ -5652,6 +5667,9 @@ def _run_ookla_cli_speedtest():
     final_result = None
     last_ping = 0.0
     last_jitter = 0.0
+    kill_timer = threading.Timer(55.0, proc.kill)
+    kill_timer.daemon = True
+    kill_timer.start()
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
@@ -5741,6 +5759,7 @@ def _run_ookla_cli_speedtest():
         except Exception:
             pass
     finally:
+        kill_timer.cancel()
         if proc.stdout is not None:
             try:
                 proc.stdout.close()
@@ -6021,19 +6040,21 @@ def _run_speedtest_worker():
                 try_urls = [raw_up]
                 if raw_up.startswith("http://") and srv.get("https_functional"):
                     try_urls.insert(0, "https://" + raw_up[7:])
-                for up_cand in try_urls:
-                    base_cand = up_cand.rsplit("/", 1)[0]
-                    lat_url = f"{base_cand}/latency.txt?x={int(time.time() * 1000)}"
-                    try:
-                        # 2 peticiones consecutivas en Keep-Alive para medir RTT real sin penalización DNS/TLS
-                        ctl_session.get(lat_url, timeout=1.8)
-                        p0 = time.perf_counter()
-                        r2 = ctl_session.get(f"{base_cand}/latency.txt?x={int(time.time() * 1000)}_2", timeout=1.8)
-                        if r2.status_code < 400:
-                            ms = (time.perf_counter() - p0) * 1000.0
-                            return (ms, srv, base_cand, up_cand)
-                    except Exception:
-                        continue
+                with requests.Session() as probe_sess:
+                    probe_sess.headers.update(st_headers)
+                    for up_cand in try_urls:
+                        base_cand = up_cand.rsplit("/", 1)[0]
+                        lat_url = f"{base_cand}/latency.txt?x={int(time.time() * 1000)}"
+                        try:
+                            # 2 peticiones consecutivas en Keep-Alive para medir RTT real sin penalización DNS/TLS
+                            probe_sess.get(lat_url, timeout=1.8)
+                            p0 = time.perf_counter()
+                            r2 = probe_sess.get(f"{base_cand}/latency.txt?x={int(time.time() * 1000)}_2", timeout=1.8)
+                            if r2.status_code < 400:
+                                ms = (time.perf_counter() - p0) * 1000.0
+                                return (ms, srv, base_cand, up_cand)
+                        except Exception:
+                            continue
                 return None
 
             best_probe = None
@@ -7800,17 +7821,23 @@ def resolve_geoip_batch_from_ip_api(ip_list):
                         GEOIP_NEGATIVE_CACHE[f_ip] = time.time()
                         record_geoip_worker_error("GEOIP_WORKER", "ip-api.com/batch", f_ip, "GEOIP_FAIL", f"Fallo al geolocalizar IP {f_ip}: {fail_msg}")
     except urllib.error.HTTPError as he:
-        with GEOIP_LOCK:
-            if he.code == 429:
-                GEOIP_WORKER_STATS["rate_limit_remaining"] = 0
-                GEOIP_WORKER_STATS["rate_limit_reset_ts"] = time.time() + 62.0
-        record_geoip_worker_error(
-            "GEOIP_WORKER",
-            "ip-api.com/batch",
-            f"Lote ({len(batch_slice)} IPs)",
-            f"HTTP {he.code}",
-            f"Error HTTP {he.code} ({getattr(he, 'reason', 'HTTPError')}) al consultar ip-api.com/batch"
-        )
+        try:
+            with GEOIP_LOCK:
+                if he.code == 429:
+                    GEOIP_WORKER_STATS["rate_limit_remaining"] = 0
+                    GEOIP_WORKER_STATS["rate_limit_reset_ts"] = time.time() + 62.0
+            record_geoip_worker_error(
+                "GEOIP_WORKER",
+                "ip-api.com/batch",
+                f"Lote ({len(batch_slice)} IPs)",
+                f"HTTP {he.code}",
+                f"Error HTTP {he.code} ({getattr(he, 'reason', 'HTTPError')}) al consultar ip-api.com/batch"
+            )
+        finally:
+            try:
+                he.close()
+            except Exception:
+                pass
     except Exception as ex:
         record_geoip_worker_error(
             "GEOIP_WORKER",
@@ -8875,13 +8902,12 @@ def get_version_info_cached_async():
 def detect_local_server_ip():
     """Detecta automáticamente la IP privada LAN del servidor instalado sin valores fijos."""
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        s.connect(("1.1.1.1", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        if ip and not ip.startswith("127."):
-            return ip
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            s.connect(("192.0.2.1", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
     except Exception:
         pass
     try:
@@ -9177,13 +9203,15 @@ def ensure_local_deb_built_and_installed(target_version=None, force_rebuild=Fals
     if (force_rebuild or not os.path.isfile(deb_abs)) and os.path.isfile(build_script):
         logs.append(f"[+] Compilando paquete de Ubuntu para v{get_display_version(ver)} ({ver})...")
         try:
-            p_build = subprocess.run(
-                ["bash", build_script],
-                cwd=BASE_DIR, capture_output=True, text=True, timeout=180
-            )
-            b_out = ((p_build.stdout or "") + "\n" + (p_build.stderr or "")).strip()
-            if b_out:
-                logs.append(b_out)
+            with _DEB_BUILD_LOCK:
+                if force_rebuild or not os.path.isfile(deb_abs):
+                    p_build = subprocess.run(
+                        ["bash", build_script],
+                        cwd=BASE_DIR, capture_output=True, text=True, timeout=180
+                    )
+                    b_out = ((p_build.stdout or "") + "\n" + (p_build.stderr or "")).strip()
+                    if b_out:
+                        logs.append(b_out)
         except Exception as e:
             logs.append(f"[-] Error compilando paquete .deb: {e}")
 
@@ -9240,7 +9268,7 @@ _SAFE_GIT_Configured = False
 _GENERATED_ARTIFACT_PREFIXES = (
     "static/index.html",
     "dist/",
-    "packaging/",
+    "packaging/keys/recursos-cockpit-signing-key.asc",
     "nic_history_2h.json",
     "auto_install_config.json",
     "recursos_history.db",
@@ -9314,12 +9342,19 @@ def _download_and_apply_github_tarball(out_lines):
         "geoip_history.db",
         "geoip_history.db-wal",
         "geoip_history.db-shm",
+        "geoip_cache.json",
         "nic_history_2h.json",
         "auto_install_config.json",
         "trusted_devices.json",
         "custom_logos.json",
-        "telegram_bot_config.json",
+        "telegram_bot_allowed_users.json",
+        "telegram_bot_settings.json",
+        "telegram_notified_torrents.json",
+        "network_monitor_devices.json",
+        "device_friendly_names.json",
         "parental_control.json",
+        ".auth_secret",
+        ".system_logs_ack.json",
         ".env",
         ".router_credentials.json",
         ".admin_master_key",
@@ -9733,10 +9768,10 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
             pass
 
     remote_sha = local_sha
-    remote_full_sha = local_full_sha
+    remote_full_sha = ""
     remote_msg = local_msg
     remote_date = local_date
-    remote_author = "cminewarIA"
+    remote_author = os.environ.get("RECURSOS_REPO_OWNER", GITHUB_REPO.split("/")[0])
     remote_version = pkg_version
     recent_commits = []
     github_reachable = False
@@ -9745,7 +9780,7 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
     raw_ver_fetched = False
     try:
         raw_ver_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/VERSION"
-        req_rv = urllib.request.Request(raw_ver_url, headers={"User-Agent": "Recursos-Server-Monitor/12.0"})
+        req_rv = urllib.request.Request(raw_ver_url, headers={"User-Agent": f"Recursos-Server-Monitor/{pkg_version}"})
         with urllib.request.urlopen(req_rv, timeout=3.0) as rv_resp:
             if rv_resp.status == 200:
                 rv_txt = rv_resp.read().decode("utf-8", errors="ignore").strip().lstrip("vV")
@@ -9767,12 +9802,22 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
             pass
 
     # 2. Consultar commits REST API solo bajo demanda o cada 5 min para no agotar cuota de GitHub
-    commits_cache_age = now - _GITHUB_COMMITS_CACHE.get("timestamp", 0.0)
+    with VERSION_LOCK:
+        cache_ts = float(_GITHUB_COMMITS_CACHE.get("timestamp", 0.0) or 0.0)
+        cache_ver = _GITHUB_COMMITS_CACHE.get("version")
+        cached_commits_snapshot = list(_GITHUB_COMMITS_CACHE.get("recent_commits") or [])
+        cached_remote_full_sha = _GITHUB_COMMITS_CACHE.get("remote_full_sha") or ""
+        cached_remote_sha = _GITHUB_COMMITS_CACHE.get("remote_sha") or ""
+        cached_remote_msg = _GITHUB_COMMITS_CACHE.get("remote_msg") or ""
+        cached_remote_date = _GITHUB_COMMITS_CACHE.get("remote_date") or ""
+        cached_remote_author = _GITHUB_COMMITS_CACHE.get("remote_author") or remote_author
+
+    commits_cache_age = now - cache_ts
     should_query_commits_api = bool(
         force_refresh
-        or _GITHUB_COMMITS_CACHE.get("timestamp", 0.0) == 0.0
+        or cache_ts == 0.0
         or commits_cache_age >= 300.0
-        or (raw_ver_fetched and remote_version != _GITHUB_COMMITS_CACHE.get("version"))
+        or (raw_ver_fetched and remote_version != cache_ver)
     )
 
     if should_query_commits_api:
@@ -9781,7 +9826,7 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
             req = urllib.request.Request(
                 api_url,
                 headers={
-                    "User-Agent": "Recursos-Server-Monitor/12.0",
+                    "User-Agent": f"Recursos-Server-Monitor/{pkg_version}",
                     "Accept": "application/vnd.github.v3+json"
                 }
             )
@@ -9798,7 +9843,7 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
                         raw_date = commit_obj.get("committer", {}).get("date", "")
                         if raw_date:
                             remote_date = raw_date.replace("T", " ").replace("Z", "")[:16]
-                        remote_author = commit_obj.get("author", {}).get("name", "cminewarIA")
+                        remote_author = commit_obj.get("author", {}).get("name", remote_author)
 
                         for c in commits_data:
                             c_sha = (c.get("sha") or "")[:7]
@@ -9811,30 +9856,31 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
                                 "date": c_dt,
                                 "is_local_head": (c_sha == local_sha)
                             })
-                        _GITHUB_COMMITS_CACHE.update({
-                            "recent_commits": list(recent_commits),
-                            "remote_full_sha": remote_full_sha,
-                            "remote_sha": remote_sha,
-                            "remote_msg": remote_msg,
-                            "remote_date": remote_date,
-                            "remote_author": remote_author,
-                            "version": remote_version,
-                            "timestamp": now,
-                        })
+                        with VERSION_LOCK:
+                            _GITHUB_COMMITS_CACHE.update({
+                                "recent_commits": list(recent_commits),
+                                "remote_full_sha": remote_full_sha,
+                                "remote_sha": remote_sha,
+                                "remote_msg": remote_msg,
+                                "remote_date": remote_date,
+                                "remote_author": remote_author,
+                                "version": remote_version,
+                                "timestamp": now,
+                            })
         except Exception:
             pass
 
-    if not recent_commits and _GITHUB_COMMITS_CACHE.get("recent_commits"):
+    if not recent_commits and cached_commits_snapshot:
         recent_commits = [
             {**rc, "is_local_head": (rc.get("sha") == local_sha)}
-            for rc in _GITHUB_COMMITS_CACHE["recent_commits"]
+            for rc in cached_commits_snapshot
         ]
-        if not remote_full_sha and _GITHUB_COMMITS_CACHE.get("remote_full_sha"):
-            remote_full_sha = _GITHUB_COMMITS_CACHE["remote_full_sha"]
-            remote_sha = _GITHUB_COMMITS_CACHE["remote_sha"] or remote_full_sha[:7]
-            remote_msg = _GITHUB_COMMITS_CACHE["remote_msg"] or remote_msg
-            remote_date = _GITHUB_COMMITS_CACHE["remote_date"] or remote_date
-            remote_author = _GITHUB_COMMITS_CACHE["remote_author"] or remote_author
+        if not remote_full_sha and cached_remote_full_sha:
+            remote_full_sha = cached_remote_full_sha
+            remote_sha = cached_remote_sha or remote_full_sha[:7]
+            remote_msg = cached_remote_msg or remote_msg
+            remote_date = cached_remote_date or remote_date
+            remote_author = cached_remote_author or remote_author
 
     if (not remote_full_sha or remote_full_sha == local_full_sha) and has_git and (force_refresh or not raw_ver_fetched):
         try:
@@ -9848,6 +9894,10 @@ def get_version_info(force_refresh=False, allow_auto_trigger=True):
                 remote_sha = remote_full_sha[:7]
         except Exception:
             pass
+
+    if not remote_full_sha:
+        remote_full_sha = local_full_sha
+        remote_sha = local_sha
 
     if not recent_commits and local_recent_commits:
         recent_commits = local_recent_commits
@@ -10027,7 +10077,7 @@ def get_auth_secret():
             ):
                 return _AUTH_SECRET_CACHE["secret"]
             with open(target_path, 'rb') as f:
-                sec = f.read().strip()
+                sec = f.read()
                 if len(sec) >= 32:
                     _AUTH_SECRET_CACHE.update({
                         "path": target_path,
@@ -10401,11 +10451,11 @@ def extract_client_descriptor(ua, tel=None, client_ip="", is_local=True, now_iso
     if c_type == "ubuntu_native":
         c_key = "ubuntu_native"
         c_label = "App Nativa Ubuntu (.deb)"
-        browser = "GTK3 + WebKit2"
+        browser = "GTK 4 + Libadwaita"
     elif c_type == "android_native":
         c_key = "android_native"
         c_label = str(t.get("client_label") or "App Nativa Android (.apk)")
-        browser = "Kotlin + WebView"
+        browser = "Kotlin + Jetpack Compose"
     else:
         if browser == "Web":
             if "edg/" in ua_lower or "edga/" in ua_lower or "edgios/" in ua_lower:
@@ -10784,8 +10834,10 @@ def save_trusted_devices(devices):
     """Guarda de forma atómica el registro de dispositivos de confianza y actualiza el índice en memoria."""
     try:
         temp_file = TRUSTED_FILE + ".tmp"
-        with open(temp_file, 'w', encoding='utf-8') as f:
+        fd = os.open(temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(devices, f, indent=2, ensure_ascii=False)
+        os.chmod(temp_file, 0o600)
         os.replace(temp_file, TRUSTED_FILE)
         _refresh_device_identity_cache(devices)
     except Exception as e:
@@ -10839,6 +10891,40 @@ def get_clear_cookie_header_value(handler):
         return "_sysmon_trust=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax; Secure"
     return "_sysmon_trust=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax"
 
+_TRUSTED_PROXY_CACHE = {"ts": 0.0, "nets": []}
+
+def _get_local_docker_bridge_nets():
+    now_m = time.monotonic()
+    if (now_m - _TRUSTED_PROXY_CACHE["ts"]) < 60.0:
+        return _TRUSTED_PROXY_CACHE["nets"]
+    nets = []
+    try:
+        for iface, addrs in psutil.net_if_addrs().items():
+            low_if = str(iface or "").lower()
+            if not (low_if.startswith("docker") or low_if.startswith("br-")):
+                continue
+            for a in addrs:
+                if a.family == socket.AF_INET and a.address and a.netmask:
+                    try:
+                        nets.append(ipaddress.ip_network(f"{a.address}/{a.netmask}", strict=False))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    env_proxies = os.environ.get("RECURSOS_TRUSTED_PROXIES", "").strip()
+    if env_proxies:
+        for tok in env_proxies.split(","):
+            t = tok.strip()
+            if not t:
+                continue
+            try:
+                nets.append(ipaddress.ip_network(t, strict=False))
+            except Exception:
+                pass
+    _TRUSTED_PROXY_CACHE["ts"] = now_m
+    _TRUSTED_PROXY_CACHE["nets"] = nets
+    return nets
+
 def _is_trusted_proxy_ip(ip_str):
     norm_ip = _normalize_ip_str(ip_str)
     if not norm_ip:
@@ -10848,7 +10934,9 @@ def _is_trusted_proxy_ip(ip_str):
         return True
     try:
         ip_obj = ipaddress.ip_address(norm_ip)
-        return ip_obj.is_loopback or (ip_obj in ipaddress.ip_network('172.16.0.0/12'))
+        if ip_obj.is_loopback:
+            return True
+        return any(ip_obj in net for net in _get_local_docker_bridge_nets())
     except Exception:
         return False
 
@@ -13174,28 +13262,55 @@ def fetch_disks_worker():
             pass
         time.sleep(4)
 
-SYSTEMD_MONITORED_UNITS = [
-    ("emby-server.service", "Emby Media Server", "🎬 Multimedia NVENC"),
-    ("pihole-FTL.service", "Pi-hole FTL DNS & DHCP", "🛡️ DNS Sinkhole"),
-    ("qbittorrent-nox.service", "qBittorrent-nox", "📥 Gestor Torrents"),
-    ("control-acceso-s10.service", "Control Parental (Galaxy A8)", "🔒 Portal Cautivo TV, Xiaomi TV Stick y Xbox"),
-    ("network-monitor.service", "Monitor de Red LAN", "🌐 Escáner ARP"),
-    ("network-watchdog.service", "Watchdog Conectividad", "📡 Vigilancia LAN/WAN"),
-    ("services-monitor.service", "Monitor de Salud Telegram", "🤖 Alertas 24/7")
-]
+def _load_monitored_systemd_units():
+    env_units = os.environ.get("RECURSOS_SYSTEMD_UNITS", "").strip()
+    if env_units:
+        parsed = []
+        for item in env_units.split(","):
+            u = item.strip()
+            if u:
+                parsed.append((u if u.endswith(".service") else f"{u}.service", u.replace(".service", ""), ""))
+        if parsed:
+            return parsed
+    return [
+        ("emby-server.service", "Emby Media Server", "🎬 Multimedia NVENC"),
+        ("pihole-FTL.service", "Pi-hole FTL DNS & DHCP", "🛡️ DNS Sinkhole"),
+        ("qbittorrent-nox.service", "qBittorrent-nox", "📥 Gestor Torrents"),
+        ("control-acceso-s10.service", "Control Parental", "🔒 Portal Cautivo TV y Consolas"),
+        ("network-monitor.service", "Monitor de Red LAN", "🌐 Escáner ARP"),
+        ("network-watchdog.service", "Watchdog Conectividad", "📡 Vigilancia LAN/WAN"),
+        ("services-monitor.service", "Monitor de Salud Telegram", "🤖 Alertas 24/7")
+    ]
+
+SYSTEMD_MONITORED_UNITS = _load_monitored_systemd_units()
 
 VIDEOFACE_BATCH_LOCK = threading.Lock()
 VIDEOFACE_BATCH_STATE = {
     "running": False,
+    "pid": None,
     "last_started_at": 0.0,
     "last_finished_at": 0.0,
     "last_ok": None,
     "last_message": "",
 }
+_VIDEOFACE_META_LOCK = threading.Lock()
 _VIDEOFACE_PEOPLE_CACHE = {"ts": 0.0, "items": []}
 _VIDEOFACE_UNIT_EXISTS_CACHE = {"ts": 0.0, "unit": "", "exists": False}
 _VIDEOFACE_JOBS_CACHE = {"ts": 0.0, "pending": 0}
+_VIDEOFACE_TOTAL_VIDEOS_CACHE = {"ts": 0.0, "total": None}
 _VIDEOFACE_LAST_SNAPSHOT = {"ts": 0.0, "sig": None}
+_VIDEOFACE_RES_CACHE = {
+    "ts": 0.0,
+    "cgroup_dir": "",
+    "cgroup_ts": 0.0,
+    "cpu_ts": 0.0,
+    "cpu_usage_usec": None,
+    "last_cpu_pct": 0.0,
+    "pmon_ts": 0.0,
+    "pmon_map": {},
+    "gpu_total_mb": None,
+    "data": None,
+}
 _VIDEOFACE_ASSET_META_CACHE = {}
 _VIDEOFACE_ASSET_META_LOCK = threading.Lock()
 
@@ -13511,6 +13626,539 @@ def _sync_videoface_to_history_db(summary, runs=None, groups=None, assigned_grou
         pass
 
 
+def _get_immich_total_videos_cached(cfg):
+    now_mono = time.monotonic()
+    with _VIDEOFACE_META_LOCK:
+        if _VIDEOFACE_TOTAL_VIDEOS_CACHE["total"] is not None and (now_mono - _VIDEOFACE_TOTAL_VIDEOS_CACHE["ts"]) < 60.0:
+            return _VIDEOFACE_TOTAL_VIDEOS_CACHE["total"]
+    api_key = cfg.get("immich_api_key", "")
+    base_url = cfg.get("immich_url", "")
+    if not api_key or not base_url:
+        return None
+    total_v = None
+    for ep in ("/api/assets/statistics?type=VIDEO", "/api/server/statistics"):
+        try:
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}{ep}",
+                headers={"x-api-key": api_key, "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as res:
+                data = json.loads(res.read().decode("utf-8"))
+            if isinstance(data, dict) and data.get("videos") is not None:
+                total_v = int(data.get("videos") or 0)
+                if total_v > 0:
+                    break
+        except Exception:
+            continue
+    if total_v is not None:
+        with _VIDEOFACE_META_LOCK:
+            _VIDEOFACE_TOTAL_VIDEOS_CACHE.update({"ts": now_mono, "total": total_v})
+    return total_v
+
+
+def _get_videoface_service_started_at(unit_name, cfg):
+    """Obtiene el timestamp UNIX de inicio de la sesión actual del escáner ImmichVideoFace."""
+    try:
+        data_dir = os.path.dirname(str(cfg.get("state_db") or "")) or cfg.get("service_dir") or ""
+        pid_file = os.path.join(data_dir, "scanner.pid") if data_dir else ""
+        if pid_file and os.path.isfile(pid_file):
+            with open(pid_file, "r", encoding="utf-8") as pf:
+                pid_val = int((pf.read() or "").strip())
+            if pid_val > 0 and psutil.pid_exists(pid_val):
+                return float(psutil.Process(pid_val).create_time())
+    except Exception:
+        pass
+    if unit_name:
+        try:
+            p = subprocess.run(
+                ["systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "--value", unit_name],
+                capture_output=True, text=True, timeout=1.5,
+            )
+            mono_us = int((p.stdout or "").strip() or 0)
+            if mono_us > 0:
+                uptime_s = time.monotonic()
+                started_ago = max(0.0, uptime_s - (mono_us / 1_000_000.0))
+                return time.time() - started_ago
+        except Exception:
+            pass
+    return None
+
+
+def _get_videoface_active_filename(last_log_line=""):
+    """Extrae únicamente el nombre base del vídeo actualmente en análisis sin exponer rutas del sistema."""
+    try:
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            pname = str(proc.info.get("name") or "").lower()
+            if "ffmpeg" not in pname:
+                continue
+            cmd = proc.info.get("cmdline") or []
+            if not cmd:
+                continue
+            for idx, tok in enumerate(cmd):
+                if tok == "-i" and idx + 1 < len(cmd):
+                    inp = str(cmd[idx + 1] or "").strip().strip('"').strip("'")
+                    base = os.path.basename(inp)
+                    low_b = base.lower()
+                    if base and any(low_b.endswith(ext) for ext in (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".3gp", ".mts")):
+                        return base
+    except Exception:
+        pass
+    if last_log_line and ("Scanning " in last_log_line or ".mp4" in last_log_line.lower() or ".mov" in last_log_line.lower()):
+        m = re.search(r"([^\s/\\]+\.(?:mp4|mov|mkv|avi|webm|m4v|3gp|mts))", last_log_line, re.IGNORECASE)
+        if m:
+            return os.path.basename(m.group(1))
+    return ""
+
+
+def _compute_videoface_scan_progress(cur, cfg, svc_active, unit_name, immich_ok, scanned_videos, failed_videos, last_log_line=""):
+    """Calcula progreso detallado: hechos, faltantes, transcurrido, velocidad real intra-run y ETA restante."""
+    now_ts = time.time()
+    batch_running = bool(VIDEOFACE_BATCH_STATE.get("running"))
+    batch_started_at = float(VIDEOFACE_BATCH_STATE.get("last_started_at") or 0.0) if batch_running else 0.0
+
+    active_fp = ""
+    active_run_started_at = None
+    processed_videos = int(scanned_videos or 0)
+    failed_current = int(failed_videos or 0)
+    avg_sec_per_video = None
+    videos_per_min = None
+    videos_per_hour = None
+    frames_per_sec = None
+    sample_count = 0
+
+    if cur is not None:
+        try:
+            r_fp = cur.execute(
+                "SELECT fingerprint, started_at, finished_at FROM runs WHERE mode = 'scan' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if r_fp and r_fp[0]:
+                active_fp = str(r_fp[0])
+                if r_fp[2] is None and r_fp[1] is not None:
+                    active_run_started_at = float(r_fp[1])
+            if not active_fp:
+                r_fp2 = cur.execute(
+                    "SELECT fingerprint FROM scanned_assets ORDER BY scanned_at DESC LIMIT 1"
+                ).fetchone()
+                if r_fp2 and r_fp2[0]:
+                    active_fp = str(r_fp2[0])
+
+            if active_fp:
+                cnt_row = cur.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END), 0) "
+                    "FROM scanned_assets WHERE fingerprint = ?",
+                    (active_fp,),
+                ).fetchone()
+                if cnt_row:
+                    processed_videos = int(cnt_row[0] or 0)
+                    failed_current = int(cnt_row[1] or 0)
+
+                sample_rows = cur.execute(
+                    """
+                    SELECT sa.run_id, sa.scanned_at, sa.frames, r.started_at
+                    FROM scanned_assets sa
+                    LEFT JOIN runs r ON r.id = sa.run_id
+                    WHERE sa.fingerprint = ? AND sa.status = 'ok' AND sa.scanned_at IS NOT NULL
+                    ORDER BY sa.scanned_at DESC
+                    LIMIT 90
+                    """,
+                    (active_fp,),
+                ).fetchall()
+                by_run = {}
+                for s_row in sample_rows:
+                    rid = s_row[0]
+                    sc_at = float(s_row[1] or 0.0)
+                    fr = int(s_row[2] or 0)
+                    r_start = float(s_row[3]) if s_row[3] is not None else None
+                    by_run.setdefault(rid, {"run_start": r_start, "items": []})["items"].append((sc_at, fr))
+
+                deltas = []
+                frame_pairs = []
+                for _rid, info in by_run.items():
+                    items = sorted(info["items"], key=lambda it: it[0])
+                    prev_ts = info["run_start"]
+                    for sc_at, fr in items:
+                        if prev_ts is not None and sc_at > prev_ts:
+                            dt = sc_at - prev_ts
+                            if 0.2 <= dt <= 7200.0:
+                                deltas.append(dt)
+                                if fr > 0:
+                                    frame_pairs.append((dt, fr))
+                        prev_ts = sc_at
+
+                if deltas:
+                    recent_dts = deltas[-40:]
+                    sample_count = len(recent_dts)
+                    avg_sec = sum(recent_dts) / float(sample_count)
+                    if avg_sec > 0:
+                        avg_sec_per_video = round(avg_sec, 1)
+                        videos_per_min = round(60.0 / avg_sec, 2)
+                        videos_per_hour = round(3600.0 / avg_sec, 1)
+                if frame_pairs:
+                    rec_fp = frame_pairs[-40:]
+                    tot_dt_fp = sum(x[0] for x in rec_fp)
+                    tot_fr_fp = sum(x[1] for x in rec_fp)
+                    if tot_dt_fp > 0 and tot_fr_fp > 0:
+                        frames_per_sec = round(tot_fr_fp / tot_dt_fp, 1)
+        except Exception:
+            pass
+
+    total_videos = _get_immich_total_videos_cached(cfg) if immich_ok else None
+    if total_videos is not None and total_videos < processed_videos:
+        total_videos = processed_videos
+    remaining_videos = max(0, total_videos - processed_videos) if total_videos is not None else None
+    progress_pct = round((processed_videos / float(total_videos)) * 100.0, 1) if (total_videos and total_videos > 0) else None
+
+    session_started_at = None
+    if svc_active:
+        session_started_at = _get_videoface_service_started_at(unit_name, cfg)
+    elif batch_running and batch_started_at > 0.0:
+        session_started_at = batch_started_at
+
+    elapsed_sec = 0.0
+    if session_started_at and now_ts >= session_started_at:
+        elapsed_sec = round(now_ts - session_started_at, 1)
+    elif (svc_active or batch_running) and active_run_started_at and now_ts >= active_run_started_at:
+        elapsed_sec = round(now_ts - active_run_started_at, 1)
+        session_started_at = active_run_started_at
+
+    eta_sec = None
+    if remaining_videos == 0 and total_videos is not None:
+        eta_sec = 0.0
+    elif remaining_videos and remaining_videos > 0 and avg_sec_per_video and avg_sec_per_video > 0:
+        eta_sec = round(remaining_videos * avg_sec_per_video, 1)
+
+    is_active = bool(batch_running or (svc_active and (remaining_videos is None or remaining_videos > 0)))
+    mode = "batch" if batch_running else ("daemon" if svc_active else "idle")
+    current_filename = _get_videoface_active_filename(last_log_line) if is_active else ""
+
+    return {
+        "active": is_active,
+        "mode": mode,
+        "started_at": session_started_at,
+        "updated_at": now_ts,
+        "elapsed_sec": elapsed_sec,
+        "eta_sec": eta_sec,
+        "total_videos": total_videos,
+        "processed_videos": processed_videos,
+        "remaining_videos": remaining_videos,
+        "failed_videos": failed_current,
+        "progress_pct": progress_pct,
+        "videos_per_min": videos_per_min,
+        "videos_per_hour": videos_per_hour,
+        "sec_per_video": avg_sec_per_video,
+        "frames_per_sec": frames_per_sec,
+        "sample_count": sample_count,
+        "current_filename": current_filename,
+    }
+
+
+def _read_cgroup_cpu_usage_usec(cg_path):
+    try:
+        with open(os.path.join(cg_path, "cpu.stat"), "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("usage_usec "):
+                    return int(line.split()[1])
+    except Exception:
+        pass
+    return None
+
+
+def _read_cgroup_int(cg_path, filename):
+    try:
+        with open(os.path.join(cg_path, filename), "r", encoding="utf-8", errors="ignore") as f:
+            val = f.read().strip()
+        if not val or val == "max":
+            return None
+        return int(val)
+    except Exception:
+        return None
+
+
+def _get_videoface_resource_usage(unit_name, cfg, svc_active, batch_running):
+    """Mide en tiempo real CPU, RAM, GPU, VRAM e hilos/procesos consumidos por ImmichVideoFace."""
+    now_mono = time.monotonic()
+    with _VIDEOFACE_META_LOCK:
+        cached = _VIDEOFACE_RES_CACHE.get("data")
+        if cached is not None and (now_mono - _VIDEOFACE_RES_CACHE.get("ts", 0.0)) < 1.5:
+            return dict(cached)
+        cg_dir = _VIDEOFACE_RES_CACHE.get("cgroup_dir", "")
+        cg_ts = _VIDEOFACE_RES_CACHE.get("cgroup_ts", 0.0)
+
+    if unit_name and ((now_mono - cg_ts) >= 15.0 or not cg_dir or not os.path.isdir(cg_dir)):
+        resolved_cg = ""
+        try:
+            res = subprocess.run(
+                ["systemctl", "show", "-p", "ControlGroup", "--value", unit_name],
+                capture_output=True, text=True, timeout=2,
+            )
+            rel = (res.stdout or "").strip()
+            if rel.startswith("/"):
+                cand = os.path.join("/sys/fs/cgroup", rel.lstrip("/"))
+                if os.path.isdir(cand):
+                    resolved_cg = cand
+        except Exception:
+            resolved_cg = ""
+        with _VIDEOFACE_META_LOCK:
+            _VIDEOFACE_RES_CACHE["cgroup_dir"] = resolved_cg
+            _VIDEOFACE_RES_CACHE["cgroup_ts"] = now_mono
+        cg_dir = resolved_cg
+
+    pids = set()
+    if cg_dir:
+        try:
+            with open(os.path.join(cg_dir, "cgroup.procs"), "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.isdigit():
+                        pids.add(int(s))
+        except Exception:
+            pass
+
+    batch_pid = VIDEOFACE_BATCH_STATE.get("pid") if batch_running else None
+    if batch_pid:
+        try:
+            bpid = int(batch_pid)
+            pids.add(bpid)
+            for child in psutil.Process(bpid).children(recursive=True):
+                pids.add(int(child.pid))
+        except Exception:
+            pass
+
+    if not pids and (svc_active or batch_running):
+        svc_dir_norm = os.path.abspath(cfg.get("service_dir") or "") if cfg.get("service_dir") else ""
+        try:
+            for proc in psutil.process_iter(["pid", "cmdline", "cwd"]):
+                info = proc.info
+                cmd_str = " ".join(info.get("cmdline") or [])
+                cwd_str = str(info.get("cwd") or "")
+                if (
+                    (svc_dir_norm and (svc_dir_norm in cmd_str or cwd_str.startswith(svc_dir_norm)))
+                    or "scan_worker.py" in cmd_str
+                    or "immich-videoface" in cmd_str
+                ):
+                    pids.add(int(info["pid"]))
+        except Exception:
+            pass
+
+    with GPU_LOCK:
+        gpu_avail = bool(GPU_CACHE.get("available"))
+        vram_total_mb = GPU_CACHE.get("vram_total_mb")
+        gpu_procs_map = dict(GPU_CACHE.get("gpu_procs_map") or {})
+
+    if pids and not gpu_procs_map and shutil.which("nvidia-smi"):
+        with _VIDEOFACE_META_LOCK:
+            pmon_ts = _VIDEOFACE_RES_CACHE.get("pmon_ts", 0.0)
+            pmon_cached = dict(_VIDEOFACE_RES_CACHE.get("pmon_map") or {})
+            cached_gpu_total = _VIDEOFACE_RES_CACHE.get("gpu_total_mb")
+        if (now_mono - pmon_ts) >= 3.0:
+            raw_pmon = _nvidia_pmon_snapshot()
+            built_map = {}
+            for p_id, info in (raw_pmon or {}).items():
+                built_map[int(p_id)] = {
+                    "vram_mb": float(info.get("vram_mb") or 0.0),
+                    "gpu_util_percent": info.get("gpu_util"),
+                    "mem_util_percent": info.get("mem_util"),
+                }
+            if cached_gpu_total is None:
+                try:
+                    tout = subprocess.check_output(
+                        ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                        timeout=2,
+                    ).decode("utf-8", errors="ignore").strip().splitlines()
+                    if tout:
+                        cached_gpu_total = float(tout[0].strip())
+                except Exception:
+                    cached_gpu_total = None
+            with _VIDEOFACE_META_LOCK:
+                _VIDEOFACE_RES_CACHE["pmon_ts"] = now_mono
+                _VIDEOFACE_RES_CACHE["pmon_map"] = built_map
+                if cached_gpu_total:
+                    _VIDEOFACE_RES_CACHE["gpu_total_mb"] = cached_gpu_total
+            gpu_procs_map = built_map
+        else:
+            gpu_procs_map = pmon_cached
+        if gpu_procs_map:
+            gpu_avail = True
+        if not vram_total_mb and cached_gpu_total:
+            vram_total_mb = cached_gpu_total
+            gpu_avail = True
+
+    cpu_cores = max(1, int(os.cpu_count() or 1))
+    try:
+        ram_total_mb = round(psutil.virtual_memory().total / 1048576.0, 1)
+    except Exception:
+        ram_total_mb = None
+
+    if not pids and not svc_active and not batch_running:
+        idle_payload = {
+            "active": False,
+            "cpu_pct": 0.0,
+            "cpu_norm_pct": 0.0,
+            "cpu_cores": cpu_cores,
+            "ram_mb": 0.0,
+            "ram_limit_mb": None,
+            "ram_total_mb": ram_total_mb,
+            "ram_pct": 0.0 if ram_total_mb else None,
+            "gpu_available": gpu_avail,
+            "gpu_util_pct": 0.0 if gpu_avail else None,
+            "gpu_mem_util_pct": 0.0 if gpu_avail else None,
+            "vram_mb": 0.0,
+            "vram_total_mb": round(float(vram_total_mb), 1) if vram_total_mb else None,
+            "vram_pct": 0.0 if vram_total_mb else None,
+            "pids_count": 0,
+            "tasks_count": 0,
+        }
+        with _VIDEOFACE_META_LOCK:
+            _VIDEOFACE_RES_CACHE["cpu_usage_usec"] = None
+            _VIDEOFACE_RES_CACHE["last_cpu_pct"] = 0.0
+            _VIDEOFACE_RES_CACHE["ts"] = now_mono
+            _VIDEOFACE_RES_CACHE["data"] = dict(idle_payload)
+        return idle_payload
+
+    # CPU %: preferimos cgroup v2 cpu.stat usage_usec delta
+    cpu_pct = 0.0
+    used_cg_cpu = False
+    if cg_dir and os.path.isfile(os.path.join(cg_dir, "cpu.stat")):
+        u1 = _read_cgroup_cpu_usage_usec(cg_dir)
+        t1 = time.monotonic()
+        if u1 is not None:
+            used_cg_cpu = True
+            with _VIDEOFACE_META_LOCK:
+                prev_u = _VIDEOFACE_RES_CACHE.get("cpu_usage_usec")
+                prev_t = _VIDEOFACE_RES_CACHE.get("cpu_ts", 0.0)
+                prev_pct = float(_VIDEOFACE_RES_CACHE.get("last_cpu_pct") or 0.0)
+            if prev_u is None or prev_t <= 0.0 or u1 < prev_u:
+                time.sleep(0.12)
+                u2 = _read_cgroup_cpu_usage_usec(cg_dir)
+                t2 = time.monotonic()
+                dt = max(0.01, t2 - t1)
+                if u2 is not None and u2 >= u1:
+                    cpu_pct = round(max(0.0, ((u2 - u1) / (dt * 1_000_000.0)) * 100.0), 1)
+                    u1, t1 = u2, t2
+                with _VIDEOFACE_META_LOCK:
+                    _VIDEOFACE_RES_CACHE["cpu_usage_usec"] = u1
+                    _VIDEOFACE_RES_CACHE["cpu_ts"] = t1
+                    _VIDEOFACE_RES_CACHE["last_cpu_pct"] = cpu_pct
+            else:
+                dt = t1 - prev_t
+                if dt >= 0.2:
+                    cpu_pct = round(max(0.0, ((u1 - prev_u) / (dt * 1_000_000.0)) * 100.0), 1)
+                    with _VIDEOFACE_META_LOCK:
+                        _VIDEOFACE_RES_CACHE["cpu_usage_usec"] = u1
+                        _VIDEOFACE_RES_CACHE["cpu_ts"] = t1
+                        _VIDEOFACE_RES_CACHE["last_cpu_pct"] = cpu_pct
+                else:
+                    cpu_pct = prev_pct
+
+    if not used_cg_cpu and pids:
+        proc_cpu_map = {}
+        try:
+            with METRICS_LOCK:
+                for p in (METRICS_CACHE.get("system_processes") or []):
+                    pid_k = p.get("pid")
+                    if pid_k is not None:
+                        proc_cpu_map[int(pid_k)] = float(p.get("cpu_percent") or 0.0)
+        except Exception:
+            proc_cpu_map = {}
+        for pid in pids:
+            if pid in proc_cpu_map:
+                cpu_pct += proc_cpu_map[pid]
+            else:
+                try:
+                    cpu_pct += float(psutil.Process(pid).cpu_percent(interval=None) or 0.0)
+                except Exception:
+                    pass
+        cpu_pct = round(max(0.0, cpu_pct), 1)
+
+    cpu_norm_pct = round(min(100.0, cpu_pct / float(cpu_cores)), 1)
+
+    # RAM MB y límite cgroup
+    ram_mb = 0.0
+    ram_bytes = _read_cgroup_int(cg_dir, "memory.current") if cg_dir else None
+    if ram_bytes is not None:
+        ram_mb = round(ram_bytes / 1048576.0, 1)
+    elif pids:
+        rss_sum = 0
+        for pid in pids:
+            try:
+                rss_sum += int(psutil.Process(pid).memory_info().rss)
+            except Exception:
+                pass
+        ram_mb = round(rss_sum / 1048576.0, 1)
+
+    ram_limit_bytes = None
+    if cg_dir:
+        ram_limit_bytes = _read_cgroup_int(cg_dir, "memory.max")
+        if not ram_limit_bytes or ram_limit_bytes <= 0:
+            ram_limit_bytes = _read_cgroup_int(cg_dir, "memory.high")
+    ram_limit_mb = round(ram_limit_bytes / 1048576.0, 1) if (ram_limit_bytes and ram_limit_bytes > 0) else None
+    ram_denom = ram_limit_mb if (ram_limit_mb and ram_limit_mb > 0) else ram_total_mb
+    ram_pct = round(min(100.0, (ram_mb / float(ram_denom)) * 100.0), 1) if (ram_denom and ram_denom > 0) else None
+
+    # Procesos e hilos
+    pids_count = len(pids)
+    tasks_count = _read_cgroup_int(cg_dir, "pids.current") if cg_dir else None
+    if tasks_count is None:
+        t_sum = 0
+        for pid in pids:
+            try:
+                t_sum += int(psutil.Process(pid).num_threads())
+            except Exception:
+                t_sum += 1
+        tasks_count = max(pids_count, t_sum)
+
+    # GPU / VRAM filtrado estrictamente a los PIDs de VideoFace
+    vram_mb = 0.0
+    gpu_util_vals = []
+    gpu_mem_vals = []
+    matched_gpu_proc = False
+    for pid in pids:
+        ginfo = gpu_procs_map.get(pid) or gpu_procs_map.get(int(pid))
+        if ginfo:
+            matched_gpu_proc = True
+            vram_mb += float(ginfo.get("vram_mb") or 0.0)
+            if ginfo.get("gpu_util_percent") is not None:
+                gpu_util_vals.append(float(ginfo["gpu_util_percent"]))
+            if ginfo.get("mem_util_percent") is not None:
+                gpu_mem_vals.append(float(ginfo["mem_util_percent"]))
+
+    gpu_util_pct = (
+        round(min(100.0, sum(gpu_util_vals)), 1)
+        if gpu_util_vals
+        else (0.0 if (matched_gpu_proc or gpu_avail) else None)
+    )
+    gpu_mem_util_pct = (
+        round(min(100.0, sum(gpu_mem_vals)), 1)
+        if gpu_mem_vals
+        else (0.0 if (matched_gpu_proc or gpu_avail) else None)
+    )
+    vram_total_clean = round(float(vram_total_mb), 1) if vram_total_mb else None
+    vram_pct = round(min(100.0, (vram_mb / float(vram_total_clean)) * 100.0), 1) if (vram_total_clean and vram_total_clean > 0) else None
+
+    payload = {
+        "active": bool(pids_count > 0 or svc_active or batch_running),
+        "cpu_pct": cpu_pct,
+        "cpu_norm_pct": cpu_norm_pct,
+        "cpu_cores": cpu_cores,
+        "ram_mb": ram_mb,
+        "ram_limit_mb": ram_limit_mb,
+        "ram_total_mb": ram_total_mb,
+        "ram_pct": ram_pct,
+        "gpu_available": gpu_avail,
+        "gpu_util_pct": gpu_util_pct,
+        "gpu_mem_util_pct": gpu_mem_util_pct,
+        "vram_mb": round(vram_mb, 1),
+        "vram_total_mb": vram_total_clean,
+        "vram_pct": vram_pct,
+        "pids_count": pids_count,
+        "tasks_count": int(tasks_count or 0),
+    }
+    with _VIDEOFACE_META_LOCK:
+        _VIDEOFACE_RES_CACHE["ts"] = now_mono
+        _VIDEOFACE_RES_CACHE["data"] = dict(payload)
+    return payload
+
+
 def get_videoface_summary():
     """Resumen ligero de ImmichVideoFace para /api/metrics."""
     cfg = _discover_videoface_config()
@@ -13535,6 +14183,11 @@ def get_videoface_summary():
             "last_run_at": None,
             "batch_running": False,
             "last_log_line": "",
+            "total_videos": None,
+            "remaining_videos": None,
+            "progress_pct": None,
+            "scan_progress": None,
+            "resource_usage": None,
         }
 
     unit_name = cfg["unit_name"]
@@ -13555,6 +14208,12 @@ def get_videoface_summary():
     unmatched_groups = 0
     total_runs = 0
     last_run_at = None
+
+    tail = _tail_text_lines(cfg["log_file"], max_lines=1)
+    last_log_line = tail[-1] if tail else ""
+    immich_ok = _check_immich_online(cfg["immich_url"])
+    face_jobs_pending = _get_immich_face_jobs_pending(cfg) if immich_ok else 0
+    scan_progress = None
 
     db_path = cfg["state_db"]
     if db_path and os.path.isfile(db_path):
@@ -13583,6 +14242,9 @@ def get_videoface_summary():
             if row:
                 total_runs = int(row[0] or 0)
                 last_run_at = float(row[1]) if row[1] is not None else None
+            scan_progress = _compute_videoface_scan_progress(
+                cur, cfg, svc_active, unit_name, immich_ok, scanned_videos, failed_videos, last_log_line
+            )
         except Exception:
             pass
         finally:
@@ -13591,10 +14253,12 @@ def get_videoface_summary():
                     conn.close()
                 except Exception:
                     pass
+    if scan_progress is None:
+        scan_progress = _compute_videoface_scan_progress(
+            None, cfg, svc_active, unit_name, immich_ok, scanned_videos, failed_videos, last_log_line
+        )
+    resource_usage = _get_videoface_resource_usage(unit_name, cfg, svc_active, bool(VIDEOFACE_BATCH_STATE.get("running")))
 
-    tail = _tail_text_lines(cfg["log_file"], max_lines=1)
-    immich_ok = _check_immich_online(cfg["immich_url"])
-    face_jobs_pending = _get_immich_face_jobs_pending(cfg) if immich_ok else 0
     summary = {
         "installed": True,
         "service_unit": unit_name,
@@ -13614,7 +14278,12 @@ def get_videoface_summary():
         "total_runs": total_runs,
         "last_run_at": last_run_at,
         "batch_running": bool(VIDEOFACE_BATCH_STATE.get("running")),
-        "last_log_line": tail[-1] if tail else "",
+        "last_log_line": last_log_line,
+        "total_videos": scan_progress.get("total_videos"),
+        "remaining_videos": scan_progress.get("remaining_videos"),
+        "progress_pct": scan_progress.get("progress_pct"),
+        "scan_progress": scan_progress,
+        "resource_usage": resource_usage,
     }
     _sync_videoface_to_history_db(summary)
     return summary
@@ -14301,9 +14970,15 @@ def execute_videoface_action(action, params):
         unit = cfg.get("unit_name", "")
         if not unit:
             return False, "No se encontró unidad systemd para ImmichVideoFace."
-        res = subprocess.run(["sudo", "-n", "systemctl", action, unit], capture_output=True, text=True, timeout=25)
-        ok = (res.returncode == 0)
-        msg = f"Servicio {unit}: {action}" if ok else (res.stderr.strip() or res.stdout.strip() or "Error systemctl")
+        try:
+            cmd = (["systemctl", action, unit] if (hasattr(os, "geteuid") and os.geteuid() == 0)
+                   else ["sudo", "-n", "systemctl", action, unit])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            ok = (res.returncode == 0)
+            msg = f"Servicio {unit}: {action}" if ok else (res.stderr.strip() or res.stdout.strip() or "Error systemctl")
+        except Exception as exc:
+            ok = False
+            msg = f"Error ejecutando systemctl {action}: {str(exc)[:200]}"
         record_videoface_event(action, unit, ok, msg)
         return ok, msg
 
@@ -14328,21 +15003,39 @@ def execute_videoface_action(action, params):
             ok_b = False
             msg_b = ""
             try:
-                res_scan = subprocess.run(
+                proc_scan = subprocess.Popen(
                     [ivf_bin, "scan", "--limit", str(limit), "--no-report"],
                     cwd=cfg["service_dir"],
-                    capture_output=True, text=True, timeout=1800,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
                 )
-                out_scan = (res_scan.stdout or "") + "\n" + (res_scan.stderr or "")
-                if res_scan.returncode == 0:
+                VIDEOFACE_BATCH_STATE["pid"] = proc_scan.pid
+                try:
+                    stdout_scan, stderr_scan = proc_scan.communicate(timeout=1800)
+                except subprocess.TimeoutExpired:
+                    proc_scan.kill()
+                    proc_scan.communicate()
+                    raise
+                out_scan = (stdout_scan or "") + "\n" + (stderr_scan or "")
+                if proc_scan.returncode == 0:
                     if "staged 0 " not in out_scan and "staged " in out_scan:
-                        res_com = subprocess.run(
+                        proc_com = subprocess.Popen(
                             [ivf_bin, "commit", "--yes"],
                             cwd=cfg["service_dir"],
-                            capture_output=True, text=True, timeout=120,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
                         )
-                        ok_b = (res_com.returncode == 0)
-                        msg_b = (res_com.stdout or res_com.stderr or "Lote escaneado y aplicado").strip()[-300:]
+                        VIDEOFACE_BATCH_STATE["pid"] = proc_com.pid
+                        try:
+                            stdout_com, stderr_com = proc_com.communicate(timeout=120)
+                        except subprocess.TimeoutExpired:
+                            proc_com.kill()
+                            proc_com.communicate()
+                            raise
+                        ok_b = (proc_com.returncode == 0)
+                        msg_b = (stdout_com or stderr_com or "Lote escaneado y aplicado").strip()[-300:]
                     else:
                         ok_b = True
                         msg_b = "Lote completado sin nuevas caras pendientes."
@@ -14353,6 +15046,7 @@ def execute_videoface_action(action, params):
             finally:
                 VIDEOFACE_BATCH_STATE.update({
                     "running": False,
+                    "pid": None,
                     "last_finished_at": time.time(),
                     "last_ok": ok_b,
                     "last_message": msg_b,
@@ -14364,24 +15058,30 @@ def execute_videoface_action(action, params):
         return True, f"Escaneo manual de lote ({limit} vídeos) iniciado en segundo plano."
 
     if action == "commit":
-        res = subprocess.run(
-            [ivf_bin, "commit", "--yes"],
-            cwd=cfg["service_dir"],
-            capture_output=True, text=True, timeout=120,
-        )
-        ok = (res.returncode == 0)
-        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:] or ("Cambios aplicados" if ok else "Error en commit")
+        try:
+            res = subprocess.run(
+                [ivf_bin, "commit", "--yes"],
+                cwd=cfg["service_dir"],
+                capture_output=True, text=True, timeout=120,
+            )
+            ok = (res.returncode == 0)
+            msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:] or ("Cambios aplicados" if ok else "Error en commit")
+        except Exception as exc:
+            ok, msg = False, str(exc)[:250]
         record_videoface_event("commit", "", ok, msg)
         return ok, msg
 
     if action == "check":
-        res = subprocess.run(
-            [ivf_bin, "check"],
-            cwd=cfg["service_dir"],
-            capture_output=True, text=True, timeout=30,
-        )
-        ok = (res.returncode == 0)
-        msg = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()[-800:]
+        try:
+            res = subprocess.run(
+                [ivf_bin, "check"],
+                cwd=cfg["service_dir"],
+                capture_output=True, text=True, timeout=30,
+            )
+            ok = (res.returncode == 0)
+            msg = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()[-800:]
+        except Exception as exc:
+            ok, msg = False, str(exc)[:250]
         record_videoface_event("check", "", ok, "Diagnóstico ejecutado" if ok else msg[:200])
         return ok, msg
 
@@ -14401,16 +15101,22 @@ def execute_videoface_action(action, params):
             if matched:
                 cmd.append(f"--into={matched['id']}")
             elif create_new:
-                new_id = _create_immich_person(cfg, person_name)
+                try:
+                    new_id = _create_immich_person(cfg, person_name)
+                except Exception as exc:
+                    return False, f"Error creando persona en Immich: {str(exc)[:200]}"
                 if not new_id:
                     return False, f"No se pudo crear la persona '{person_name}' en Immich."
                 _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
                 cmd.append(f"--into={new_id}")
             else:
                 cmd.append(f"--into={person_name}")
-        res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=120)
-        ok = (res.returncode == 0)
-        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        try:
+            res = subprocess.run(cmd, cwd=cfg["service_dir"], capture_output=True, text=True, timeout=120)
+            ok = (res.returncode == 0)
+            msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        except Exception as exc:
+            ok, msg = False, str(exc)[:250]
         if ok:
             _sync_videoface_to_history_db(get_videoface_summary(), assigned_group=(group_no, person_name or "nuevo"))
         record_videoface_event("promote", f"group={group_no} person={person_name or 'nuevo'}", ok, msg)
@@ -14430,13 +15136,16 @@ def execute_videoface_action(action, params):
                 raise ValueError()
         except Exception:
             return False, "ID de ejecución inválido."
-        res = subprocess.run(
-            [ivf_bin, "undo", "--run", str(run_id), "--yes"],
-            cwd=cfg["service_dir"],
-            capture_output=True, text=True, timeout=120,
-        )
-        ok = (res.returncode == 0)
-        msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        try:
+            res = subprocess.run(
+                [ivf_bin, "undo", "--run", str(run_id), "--yes"],
+                cwd=cfg["service_dir"],
+                capture_output=True, text=True, timeout=120,
+            )
+            ok = (res.returncode == 0)
+            msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:]
+        except Exception as exc:
+            ok, msg = False, str(exc)[:250]
         record_videoface_event("undo", f"run={run_id}", ok, msg)
         return ok, msg or ("Ejecución revertida" if ok else "Error al revertir")
 
@@ -14446,104 +15155,108 @@ def fetch_docker_worker():
     global DOCKER_CACHE
     while True:
         try:
-            # 1. Obtener estado de TODOS los contenedores (incluso detenidos)
-            ps_out = subprocess.check_output(
-                ['docker', 'ps', '-a', '--format', '{{json .}}'],
-                timeout=5
-            ).decode('utf-8', errors='ignore')
-            all_meta = {}
-            for line in ps_out.strip().split('\n'):
-                if not line.strip():
-                    continue
-                try:
-                    d = json.loads(line)
-                    all_meta[d.get("Names", "")] = {
-                        "id": d.get("ID", ""),
-                        "state": d.get("State", "unknown"),
-                        "status": d.get("Status", ""),
-                        "image": d.get("Image", "")
-                    }
-                except Exception:
-                    pass
+            sorted_c = []
+            try:
+                # 1. Obtener estado de TODOS los contenedores (incluso detenidos)
+                ps_out = subprocess.check_output(
+                    ['docker', 'ps', '-a', '--format', '{{json .}}'],
+                    timeout=5
+                ).decode('utf-8', errors='ignore')
+                all_meta = {}
+                for line in ps_out.strip().split('\n'):
+                    if not line.strip():
+                        continue
+                    try:
+                        d = json.loads(line)
+                        all_meta[d.get("Names", "")] = {
+                            "id": d.get("ID", ""),
+                            "state": d.get("State", "unknown"),
+                            "status": d.get("Status", ""),
+                            "image": d.get("Image", "")
+                        }
+                    except Exception:
+                        pass
 
-            # 2. Obtener estadísticas en vivo de los contenedores en ejecución
-            out = subprocess.check_output(
-                ['docker', 'stats', '--no-stream', '--format', '{{json .}}'],
-                timeout=5
-            ).decode('utf-8', errors='ignore')
-            
-            containers = []
-            seen_names = set()
-            for line in out.strip().split('\n'):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    cname = data.get("Name", "")
-                    seen_names.add(cname)
-                    cpu_raw = data.get("CPUPerc", "0%")
-                    cpu_val = float(cpu_raw.replace('%', '').strip() or 0.0)
-                    
-                    mem_raw = data.get("MemPerc", "0%")
-                    mem_pct_val = float(mem_raw.replace('%', '').strip() or 0.0)
-                    
-                    mem_use_str = data.get("MemUsage", "").split('/')[0].strip()
-                    mem_mb = 0.0
-                    clean_str = mem_use_str.strip()
-                    if "GiB" in clean_str or "GB" in clean_str:
-                        num = float(clean_str.replace("GiB", "").replace("GB", "").strip() or 0)
-                        mem_mb = num * 1024
-                    elif "MiB" in clean_str or "MB" in clean_str:
-                        mem_mb = float(clean_str.replace("MiB", "").replace("MB", "").strip() or 0)
-                    elif "KiB" in clean_str or "kB" in clean_str or "KB" in clean_str:
-                        mem_mb = float(clean_str.replace("KiB", "").replace("kB", "").replace("KB", "").strip() or 0) / 1024
-                    elif "B" in clean_str:
-                        mem_mb = float(clean_str.replace("B", "").strip() or 0) / (1024 * 1024)
-                    
-                    meta = all_meta.get(cname, {})
-                    containers.append({
-                        "name": cname,
-                        "id": data.get("ID", ""),
-                        "image": meta.get("image", ""),
-                        "state": meta.get("state", "running"),
-                        "status": meta.get("status", "Up"),
-                        "cpu_percent": round(cpu_val, 2),
-                        "cpu_val": cpu_val,
-                        "cpu_norm_percent": round(cpu_val / max(1, CORES_LOGICAL), 1),
-                        "mem_usage": data.get("MemUsage", ""),
-                        "mem_mb": round(mem_mb, 1),
-                        "mem_percent": round(mem_pct_val, 2),
-                        "mem_pct_val": mem_pct_val,
-                        "net_io": data.get("NetIO", ""),
-                        "block_io": data.get("BlockIO", ""),
-                        "pids": data.get("PIDs", "")
-                    })
-                except Exception:
-                    continue
+                # 2. Obtener estadísticas en vivo de los contenedores en ejecución
+                out = subprocess.check_output(
+                    ['docker', 'stats', '--no-stream', '--format', '{{json .}}'],
+                    timeout=5
+                ).decode('utf-8', errors='ignore')
 
-            # Añadir contenedores detenidos para que sean visibles y se puedan arrancar
-            for cname, meta in all_meta.items():
-                if cname not in seen_names:
-                    containers.append({
-                        "name": cname,
-                        "id": meta.get("id", ""),
-                        "image": meta.get("image", ""),
-                        "state": meta.get("state", "exited"),
-                        "status": meta.get("status", "Detenido"),
-                        "cpu_percent": 0.0,
-                        "cpu_val": 0.0,
-                        "cpu_norm_percent": 0.0,
-                        "mem_usage": "0MiB / --",
-                        "mem_mb": 0.0,
-                        "mem_percent": 0.0,
-                        "mem_pct_val": 0.0,
-                        "net_io": "0B / 0B",
-                        "block_io": "0B / 0B",
-                        "pids": "0"
-                    })
+                containers = []
+                seen_names = set()
+                for line in out.strip().split('\n'):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                        cname = data.get("Name", "")
+                        seen_names.add(cname)
+                        cpu_raw = data.get("CPUPerc", "0%")
+                        cpu_val = float(cpu_raw.replace('%', '').strip() or 0.0)
 
-            sorted_c = sorted(containers, key=lambda x: (0 if x.get("state") != "running" else 1, -x.get('cpu_val', 0.0)))
+                        mem_raw = data.get("MemPerc", "0%")
+                        mem_pct_val = float(mem_raw.replace('%', '').strip() or 0.0)
+
+                        mem_use_str = data.get("MemUsage", "").split('/')[0].strip()
+                        mem_mb = 0.0
+                        clean_str = mem_use_str.strip()
+                        if "GiB" in clean_str or "GB" in clean_str:
+                            num = float(clean_str.replace("GiB", "").replace("GB", "").strip() or 0)
+                            mem_mb = num * 1024
+                        elif "MiB" in clean_str or "MB" in clean_str:
+                            mem_mb = float(clean_str.replace("MiB", "").replace("MB", "").strip() or 0)
+                        elif "KiB" in clean_str or "kB" in clean_str or "KB" in clean_str:
+                            mem_mb = float(clean_str.replace("KiB", "").replace("kB", "").replace("KB", "").strip() or 0) / 1024
+                        elif "B" in clean_str:
+                            mem_mb = float(clean_str.replace("B", "").strip() or 0) / (1024 * 1024)
+
+                        meta = all_meta.get(cname, {})
+                        containers.append({
+                            "name": cname,
+                            "id": data.get("ID", ""),
+                            "image": meta.get("image", ""),
+                            "state": meta.get("state", "running"),
+                            "status": meta.get("status", "Up"),
+                            "cpu_percent": round(cpu_val, 2),
+                            "cpu_val": cpu_val,
+                            "cpu_norm_percent": round(cpu_val / max(1, CORES_LOGICAL), 1),
+                            "mem_usage": data.get("MemUsage", ""),
+                            "mem_mb": round(mem_mb, 1),
+                            "mem_percent": round(mem_pct_val, 2),
+                            "mem_pct_val": mem_pct_val,
+                            "net_io": data.get("NetIO", ""),
+                            "block_io": data.get("BlockIO", ""),
+                            "pids": data.get("PIDs", "")
+                        })
+                    except Exception:
+                        continue
+
+                # Añadir contenedores detenidos para que sean visibles y se puedan arrancar
+                for cname, meta in all_meta.items():
+                    if cname not in seen_names:
+                        containers.append({
+                            "name": cname,
+                            "id": meta.get("id", ""),
+                            "image": meta.get("image", ""),
+                            "state": meta.get("state", "exited"),
+                            "status": meta.get("status", "Detenido"),
+                            "cpu_percent": 0.0,
+                            "cpu_val": 0.0,
+                            "cpu_norm_percent": 0.0,
+                            "mem_usage": "0MiB / --",
+                            "mem_mb": 0.0,
+                            "mem_percent": 0.0,
+                            "mem_pct_val": 0.0,
+                            "net_io": "0B / 0B",
+                            "block_io": "0B / 0B",
+                            "pids": "0"
+                        })
+
+                sorted_c = sorted(containers, key=lambda x: (0 if x.get("state") != "running" else 1, -x.get('cpu_val', 0.0)))
+            except Exception:
+                sorted_c = []
 
             # 3. Estado de servicios Systemd principales (consulta única ultraligera)
             sysd_list = []
@@ -14589,7 +15302,7 @@ def fetch_docker_worker():
                 "seeding_count": 0
             }
             try:
-                req_tr = urllib.request.Request("http://127.0.0.1:8082/api/v2/transfer/info")
+                req_tr = urllib.request.Request(f"{QBIT_API_URL}/transfer/info")
                 with urllib.request.urlopen(req_tr, timeout=1.2) as resp_tr:
                     tr_data = json.loads(resp_tr.read().decode("utf-8"))
                     torrent_stats["dl_info_speed"] = tr_data.get("dl_info_speed", 0)
@@ -14601,7 +15314,7 @@ def fetch_docker_worker():
                 pass
 
             try:
-                req = urllib.request.Request("http://127.0.0.1:8082/api/v2/torrents/info")
+                req = urllib.request.Request(f"{QBIT_API_URL}/torrents/info")
                 with urllib.request.urlopen(req, timeout=1.5) as resp:
                     t_data = json.loads(resp.read().decode("utf-8"))
                     dl_cnt = 0
@@ -14893,7 +15606,7 @@ def get_duckdns_script_file():
 DUCKDNS_SCRIPT = get_duckdns_script_file()
 
 def get_duckdns_log_file():
-    for p in _build_duckdns_candidates("duck.log", [os.path.join(BASE_DIR, "logs", "duck.log"), "/mnt/almacenamiento/logs/duckdns/duck.log"]):
+    for p in _build_duckdns_candidates("duck.log", [os.path.join(BASE_DIR, "logs", "duck.log")]):
         if os.path.isfile(p):
             return p
     return os.path.join(BASE_DIR, "duck.log")
@@ -16972,7 +17685,7 @@ def fetch_security_worker():
                 if os.path.exists(db_path):
                     conn = None
                     try:
-                        conn = sqlite3.connect(db_path, timeout=1.5)
+                        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
                         cur = conn.cursor()
                         cur.execute("""
                             SELECT ip, jail, timeofban, bantime, bancount
@@ -18084,16 +18797,32 @@ VALID_WEB_ROUTES = {
 
 VALID_WEB_PREFIXES = (
     "/inicio",
+    "/overview",
     "/equipo",
     "/hardware",
+    "/disco",
     "/red",
     "/network",
+    "/wifi",
+    "/lan",
+    "/interfaces",
     "/programas",
     "/apps",
     "/software",
     "/workloads",
+    "/emby",
+    "/torrents",
+    "/immich",
+    "/caras",
+    "/faces",
+    "/bot",
     "/mas",
     "/more",
+    "/apariencia",
+    "/appearance",
+    "/ayuda",
+    "/help",
+    "/docs",
     "/resumen",
     "/procesador",
     "/cpu",
@@ -18444,9 +19173,15 @@ def send_device_shutdown_signal(ip_str="", mac_str="", name_str=""):
     rpc_user = os.environ.get("RECURSOS_RPC_USER", "").strip()
     rpc_pass = os.environ.get("RECURSOS_RPC_PASS", "").strip()
     if valid_ip and rpc_user and rpc_pass and shutil.which("net"):
+        auth_tmp = ""
         try:
+            import tempfile
+            fd, auth_tmp = tempfile.mkstemp(prefix="rpc_auth_", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as af:
+                af.write(f"username = {rpc_user}\npassword = {rpc_pass}\n")
+            os.chmod(auth_tmp, 0o600)
             p = subprocess.run(
-                ["net", "rpc", "shutdown", "-I", valid_ip, "-U", f"{rpc_user}%{rpc_pass}", "-f", "-t", "0"],
+                ["net", "rpc", "shutdown", "-I", valid_ip, "-A", auth_tmp, "-f", "-t", "0"],
                 capture_output=True,
                 text=True,
                 timeout=4,
@@ -18455,6 +19190,12 @@ def send_device_shutdown_signal(ip_str="", mac_str="", name_str=""):
                 channels_ok.append("rpc")
         except Exception:
             pass
+        finally:
+            if auth_tmp and os.path.exists(auth_tmp):
+                try:
+                    os.unlink(auth_tmp)
+                except OSError:
+                    pass
 
     # 4. Paquete mágico Sleep-on-LAN (MAC invertida vía UDP puerto 9/7 por NIC física y unicast)
     if len(mac_clean) == 12 and mac_clean not in ("000000000000", "ffffffffffff"):
@@ -18589,13 +19330,26 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             entry_id = None
+            has_id_param = False
             if "?" in self.path:
-                try:
-                    q_params = urllib.parse.parse_qs(self.path.split("?", 1)[1])
-                    if "id" in q_params:
+                q_params = urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                if "id" in q_params:
+                    has_id_param = True
+                    try:
                         entry_id = int(q_params["id"][0])
-                except Exception:
-                    entry_id = None
+                        if entry_id <= 0:
+                            entry_id = -1
+                    except Exception:
+                        entry_id = -1
+            if has_id_param and (entry_id is None or entry_id <= 0):
+                resp = json.dumps({"ok": False, "success": False, "error": "ID de historial inválido"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             ok, deleted = delete_speedtest_history_from_sqlite(entry_id)
             resp = json.dumps({"ok": ok, "success": ok, "deleted": deleted}).encode('utf-8')
             self.send_response(200)
@@ -18663,10 +19417,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:
+            print(f"[-] Error loading document {html_path}: {e}")
             self.send_response(500)
             self.send_security_headers()
             self.end_headers()
-            self.wfile.write(f"Error loading document: {e}".encode('utf-8'))
+            self.wfile.write(b"Error interno cargando el documento")
 
     def do_GET(self):
         auth = check_trust_status(self)
@@ -18717,6 +19472,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             }
 
             ui_appearance_obj = get_ui_appearance_pref()
+            with CUSTOM_LOGOS_LOCK:
+                custom_logos_fallback = load_custom_logos()
             accept_enc = (self.headers.get('Accept-Encoding') or '').lower()
             wants_gzip = 'gzip' in accept_enc
             auth_cache_key = f"{auth_status_obj['client_ip']}|{req_domain}|{auth_status_obj['is_trusted']}|{auth_status_obj['token']}|{ui_appearance_obj['updated_at']}"
@@ -18774,8 +19531,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     if "system_errors_summary" not in base_payload:
                         base_payload["system_errors_summary"] = get_effective_system_errors_summary()
                     if "custom_logos" not in base_payload:
-                        with CUSTOM_LOGOS_LOCK:
-                            base_payload["custom_logos"] = load_custom_logos()
+                        base_payload["custom_logos"] = custom_logos_fallback
                     base_bytes = json.dumps(base_payload).encode('utf-8')
                     raw_v = (
                         base_bytes[:-1]
@@ -19941,15 +20697,38 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             ua_str = (self.headers.get('User-Agent') or '').lower()
-            env_hdr = (self.headers.get('X-Recursos-Env') or '').strip().lower()
+            client_hdr = (self.headers.get('X-Recursos-Client') or '').strip().lower()
+            is_ubuntu_native = (client_hdr == "ubuntu_native") or ("recursoscockpit-linux" in ua_str)
+            is_local_req = bool(auth.get("is_local", False))
             is_mobile_ua = any(k in ua_str for k in ('android', 'iphone', 'ipad', 'ipod', 'mobile', 'samsungbrowser', 'dex'))
-            is_native_ua = any(k in ua_str for k in ('recursosnative', 'electron', 'webkitgtk', 'pywebview', '; wv)'))
-            detected_env = env_hdr if env_hdr in ('native', 'mobile', 'web') else ('native' if is_native_ua else ('mobile' if is_mobile_ua else 'web'))
+            detected_env = 'ubuntu_native' if is_ubuntu_native else ('mobile' if is_mobile_ua else 'web')
+            if not is_ubuntu_native or not is_local_req:
+                dex_payload = {
+                    "success": False,
+                    "allowed": False,
+                    "detected_env": detected_env,
+                    "is_native_or_mobile": False,
+                    "hide_device_tab": True,
+                    "usb_listening": False,
+                    "session_running": False,
+                    "devices": [],
+                    "dependencies": {"adb": False, "scrcpy": False, "ready": False},
+                    "message": "Esperando dispositivo para conectarse en su versión nativa",
+                }
+                resp = json.dumps(dex_payload).encode('utf-8')
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             dex_payload = {
                 "success": True,
+                "allowed": True,
                 "detected_env": detected_env,
-                "is_native_or_mobile": detected_env in ("native", "mobile"),
-                "hide_device_tab": True,
+                "is_native_or_mobile": True,
+                "hide_device_tab": False,
                 "usb_listening": True,
                 "session_running": False,
                 "devices": [],
@@ -20014,77 +20793,6 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             if not os.path.isfile(index_path):
                 index_path = os.path.join(BASE_DIR, "index.html")
             self._serve_html_with_bootstrap(auth, index_path, is_dashboard=True)
-            return
-
-        # 4. ARCHIVOS ESTÁTICOS / DESCARGAS RDP CON DNS AUTODETECTADO
-        elif clean_path in ["/visipics.rdp", "/visipics_externo.rdp", "/Asus_Router_CA.crt"]:
-            if not auth["is_trusted"]:
-                self.send_response(403)
-                self.send_security_headers()
-                self.end_headers()
-                return
-            filename = clean_path.lstrip("/")
-            file_path = os.path.join(STATIC_DIR, filename)
-            try:
-                rdp_user = (os.environ.get("RECURSOS_RDP_USER") or os.environ.get("USER") or "").strip()
-                rdp_user_line = f"username:s:{rdp_user}\n" if rdp_user else ""
-                if filename == "visipics_externo.rdp":
-                    rdp_text = (
-                        f"full address:s:{req_domain}:3389\n"
-                        f"{rdp_user_line}"
-                        "prompt for credentials:i:0\n"
-                        "administrative session:i:1\n"
-                        "screen mode id:i:2\n"
-                        "use multimon:i:0\n"
-                        "desktopwidth:i:1920\n"
-                        "desktopheight:i:1080\n"
-                        "smart sizing:i:1\n"
-                        "dynamic resolution:i:1\n"
-                        "redirectclipboard:i:1\n"
-                        "autoreconnection enabled:i:1\n"
-                        "authentication level:i:0\n"
-                        "enableworkspacereconnect:i:1\n"
-                        "drivestoredirect:s:*\n"
-                    )
-                    content = rdp_text.encode('utf-8')
-                elif filename == "visipics.rdp":
-                    rdp_text = (
-                        f"full address:s:{SERVER_LOCAL_IP}:3389\n"
-                        f"{rdp_user_line}"
-                        "prompt for credentials:i:0\n"
-                        "administrative session:i:1\n"
-                        "screen mode id:i:2\n"
-                        "use multimon:i:0\n"
-                        "desktopwidth:i:1920\n"
-                        "desktopheight:i:1080\n"
-                        "smart sizing:i:1\n"
-                        "dynamic resolution:i:1\n"
-                        "redirectclipboard:i:1\n"
-                        "autoreconnection enabled:i:1\n"
-                        "authentication level:i:0\n"
-                        "enableworkspacereconnect:i:1\n"
-                        "drivestoredirect:s:*\n"
-                    )
-                    content = rdp_text.encode('utf-8')
-                else:
-                    with open(file_path, 'rb') as f:
-                        content = f.read()
-
-                self.send_response(200)
-                if filename.endswith(".crt"):
-                    self.send_header('Content-Type', 'application/x-x509-ca-cert')
-                else:
-                    self.send_header('Content-Type', 'application/x-rdp')
-                self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
-                self.send_security_headers()
-                self.send_header('Content-Length', str(len(content)))
-                self.end_headers()
-                self.wfile.write(content)
-            except Exception:
-                self.send_response(404)
-                self.send_security_headers()
-                self.end_headers()
-                self.wfile.write(b"Not Found")
             return
 
         # 4a. ARCHIVOS ESTÁTICOS DE IDENTIDAD VISUAL & FAVICONS
@@ -20878,18 +21586,21 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             else:
                 cmd = ["sudo", "fail2ban-client", "unban", target_ip]
 
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-            if p.returncode == 0:
-                # Actualizar inmediatamente SECURITY_CACHE para reflejar el desbloqueo
-                with SECURITY_LOCK:
-                    f2b_d = SECURITY_CACHE.get("fail2ban", {})
-                    if "banned_details" in f2b_d:
-                        f2b_d["banned_details"] = [b for b in f2b_d["banned_details"] if b.get("ip") != target_ip]
-                    if "banned_ips" in f2b_d:
-                        f2b_d["banned_ips"] = [ip for ip in f2b_d["banned_ips"] if ip != target_ip]
-                resp = json.dumps({"success": True, "message": f"IP {target_ip} desbloqueada exitosamente", "ip": target_ip, "output": p.stdout.strip()}).encode('utf-8')
-            else:
-                resp = json.dumps({"success": False, "error": p.stderr.strip() or p.stdout.strip() or "Error al desbloquear IP"}).encode('utf-8')
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                if p.returncode == 0:
+                    # Actualizar inmediatamente SECURITY_CACHE para reflejar el desbloqueo
+                    with SECURITY_LOCK:
+                        f2b_d = SECURITY_CACHE.get("fail2ban", {})
+                        if "banned_details" in f2b_d:
+                            f2b_d["banned_details"] = [b for b in f2b_d["banned_details"] if b.get("ip") != target_ip]
+                        if "banned_ips" in f2b_d:
+                            f2b_d["banned_ips"] = [ip for ip in f2b_d["banned_ips"] if ip != target_ip]
+                    resp = json.dumps({"success": True, "message": f"IP {target_ip} desbloqueada exitosamente", "ip": target_ip, "output": p.stdout.strip()}).encode('utf-8')
+                else:
+                    resp = json.dumps({"success": False, "error": p.stderr.strip() or p.stdout.strip() or "Error al desbloquear IP"}).encode('utf-8')
+            except Exception as exc:
+                resp = json.dumps({"success": False, "error": f"Error ejecutando fail2ban-client: {str(exc)[:180]}"}).encode('utf-8')
 
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -20918,7 +21629,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             jail = str((body or {}).get('jail', 'caddy-scan')).strip()
 
             try:
-                ipaddress.ip_address(target_ip)
+                ip_obj_ban = ipaddress.ip_address(target_ip)
             except ValueError:
                 resp = json.dumps({"success": False, "error": "Dirección IP no válida"}).encode('utf-8')
                 self.send_response(400)
@@ -20929,7 +21640,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.wfile.write(resp)
                 return
 
-            if target_ip in ["127.0.0.1", "::1", SERVER_LOCAL_IP]:
+            if ip_obj_ban.is_loopback or ip_obj_ban.is_unspecified or str(ip_obj_ban) == _normalize_ip_str(SERVER_LOCAL_IP):
                 resp = json.dumps({"success": False, "error": "No se puede bloquear la IP local o del servidor"}).encode('utf-8')
                 self.send_response(400)
                 self.send_header('Content-Type', 'application/json')
@@ -20940,7 +21651,9 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 return
 
             if not jail or jail == 'auto':
-                jail = 'caddy-scan'
+                with SECURITY_LOCK:
+                    dyn_jails = list((SECURITY_CACHE.get("fail2ban") or {}).get("jails") or [])
+                jail = str(dyn_jails[0]) if dyn_jails else 'caddy-scan'
             elif jail != 'all' and not (re.match(r"^[a-zA-Z0-9_.-]{1,64}$", jail) and not jail.startswith("-")):
                 resp = json.dumps({"success": False, "error": "Nombre de jail no válido"}).encode('utf-8')
                 self.send_response(400)
@@ -20954,19 +21667,28 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             success = False
             last_err = ""
             if jail == 'all':
-                active_jails = ['caddy-scan', 'sshd', 'nextcloud', 'recidive']
+                with SECURITY_LOCK:
+                    dyn_jails = list((SECURITY_CACHE.get("fail2ban") or {}).get("jails") or [])
+                active_jails = [str(j) for j in dyn_jails if j] or ['sshd']
                 for j in active_jails:
                     cmd = ["sudo", "fail2ban-client", "set", j, "banip", target_ip]
-                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-                    if p.returncode == 0:
-                        success = True
-                    else:
-                        last_err = p.stderr.strip() or p.stdout.strip()
+                    try:
+                        p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                        if p.returncode == 0:
+                            success = True
+                        else:
+                            last_err = p.stderr.strip() or p.stdout.strip()
+                    except Exception as exc:
+                        last_err = str(exc)[:180]
             else:
                 cmd = ["sudo", "fail2ban-client", "set", jail, "banip", target_ip]
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-                success = (p.returncode == 0)
-                last_err = p.stderr.strip() or p.stdout.strip()
+                try:
+                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                    success = (p.returncode == 0)
+                    last_err = p.stderr.strip() or p.stdout.strip()
+                except Exception as exc:
+                    success = False
+                    last_err = str(exc)[:180]
 
             if success:
                 # Actualizar inmediatamente SECURITY_CACHE para reflejar el bloqueo
@@ -21098,12 +21820,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
 
-            # Aplicar en fail2ban-client por lotes o llamadas
-            for vip in valid_ips:
-                cmd = ["sudo", "fail2ban-client", "set", jail, "banip", vip]
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
-                if p.returncode == 0:
-                    banned_success += 1
+            # Aplicar en fail2ban-client por lotes para no saturar ni colgar el servidor HTTP
+            for i in range(0, len(valid_ips), 50):
+                chunk = valid_ips[i:i + 50]
+                cmd = ["sudo", "fail2ban-client", "set", jail, "banip"] + chunk
+                try:
+                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                    if p.returncode == 0:
+                        banned_success += len(chunk)
+                except Exception:
+                    continue
 
             resp = json.dumps({
                 "success": True,
@@ -21321,46 +22047,47 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.wfile.write(resp)
                 return
 
-            wl = load_tg_whitelist()
-            if clean_path == "/api/telegram_bot/whitelist/add":
-                if user_id not in wl:
-                    wl.add(user_id)
-                    save_tg_whitelist(wl)
-                    record_tg_activity(
-                        direction="out",
-                        msg_type="whitelist_update",
-                        target=user_id,
-                        user_name="Ajustes Dashboard",
-                        title="Usuario añadido a lista blanca",
-                        content=f"Se ha autorizado al usuario con Chat ID {user_id}.",
-                        status="ok"
-                    )
-                resp = json.dumps({"success": True, "message": f"Usuario {user_id} autorizado en la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
-            else:
-                if user_id in wl:
-                    if len(wl) <= 1:
-                        resp = json.dumps({"success": False, "error": "No puedes eliminar el único administrador registrado"}).encode('utf-8')
-                        self.send_response(400)
-                        self.send_header('Content-Type', 'application/json')
-                        self.send_security_headers()
-                        self.send_header('Content-Length', str(len(resp)))
-                        self.end_headers()
-                        self.wfile.write(resp)
-                        return
-                    wl.remove(user_id)
-                    save_tg_whitelist(wl)
-                    record_tg_activity(
-                        direction="out",
-                        msg_type="whitelist_update",
-                        target=user_id,
-                        user_name="Ajustes Dashboard",
-                        title="Usuario revocado de lista blanca",
-                        content=f"Se han revocado los permisos al usuario con Chat ID {user_id}.",
-                        status="ok"
-                    )
-                    resp = json.dumps({"success": True, "message": f"Usuario {user_id} eliminado de la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
+            with TELEGRAM_STORAGE_LOCK:
+                wl = load_tg_whitelist()
+                if clean_path == "/api/telegram_bot/whitelist/add":
+                    if user_id not in wl:
+                        wl.add(user_id)
+                        save_tg_whitelist(wl)
+                        record_tg_activity(
+                            direction="out",
+                            msg_type="whitelist_update",
+                            target=user_id,
+                            user_name="Ajustes Dashboard",
+                            title="Usuario añadido a lista blanca",
+                            content=f"Se ha autorizado al usuario con Chat ID {user_id}.",
+                            status="ok"
+                        )
+                    resp = json.dumps({"success": True, "message": f"Usuario {user_id} autorizado en la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
                 else:
-                    resp = json.dumps({"success": False, "error": f"El usuario {user_id} no está en la lista blanca"}).encode('utf-8')
+                    if user_id in wl:
+                        if len(wl) <= 1:
+                            resp = json.dumps({"success": False, "error": "No puedes eliminar el único administrador registrado"}).encode('utf-8')
+                            self.send_response(400)
+                            self.send_header('Content-Type', 'application/json')
+                            self.send_security_headers()
+                            self.send_header('Content-Length', str(len(resp)))
+                            self.end_headers()
+                            self.wfile.write(resp)
+                            return
+                        wl.remove(user_id)
+                        save_tg_whitelist(wl)
+                        record_tg_activity(
+                            direction="out",
+                            msg_type="whitelist_update",
+                            target=user_id,
+                            user_name="Ajustes Dashboard",
+                            title="Usuario revocado de lista blanca",
+                            content=f"Se han revocado los permisos al usuario con Chat ID {user_id}.",
+                            status="ok"
+                        )
+                        resp = json.dumps({"success": True, "message": f"Usuario {user_id} eliminado de la lista blanca", "allowed_users": sorted(list(wl))}).encode('utf-8')
+                    else:
+                        resp = json.dumps({"success": False, "error": f"El usuario {user_id} no está en la lista blanca"}).encode('utf-8')
 
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -21387,13 +22114,14 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 return
             body = body or {}
 
-            cfg = load_tg_config()
-            if "notify_completed_torrents" in body:
-                cfg["notify_completed_torrents"] = bool(body["notify_completed_torrents"])
-            if "notify_network_changes" in body:
-                cfg["notify_network_changes"] = bool(body["notify_network_changes"])
+            with TELEGRAM_STORAGE_LOCK:
+                cfg = load_tg_config()
+                if "notify_completed_torrents" in body:
+                    cfg["notify_completed_torrents"] = bool(body["notify_completed_torrents"])
+                if "notify_network_changes" in body:
+                    cfg["notify_network_changes"] = bool(body["notify_network_changes"])
 
-            save_tg_config(cfg)
+                save_tg_config(cfg)
             record_tg_activity(
                 direction="out",
                 msg_type="config_update",
@@ -21698,12 +22426,21 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.send_security_headers()
                 self.end_headers()
                 return
-            body, _ = self._read_json_body(max_bytes=2048)
-            entry_id = (body or {}).get("id")
+            body, err_code = self._read_json_body(max_bytes=2048)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body = body or {}
+            entry_id = body.get("id")
+            clear_all = bool(body.get("all", False))
             parsed_id = None
             if entry_id is not None:
                 try:
                     parsed_id = int(entry_id)
+                    if parsed_id <= 0:
+                        raise ValueError()
                 except (ValueError, TypeError):
                     resp = json.dumps({"ok": False, "success": False, "error": "ID de historial inválido"}).encode('utf-8')
                     self.send_response(400)
@@ -21713,6 +22450,15 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(resp)
                     return
+            elif not clear_all:
+                resp = json.dumps({"ok": False, "success": False, "error": "Debes especificar un id válido o confirmar all=true"}).encode('utf-8')
+                self.send_response(400)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             ok, deleted = delete_speedtest_history_from_sqlite(parsed_id)
             resp = json.dumps({"ok": ok, "success": ok, "deleted": deleted}).encode('utf-8')
             self.send_response(200)
@@ -21768,7 +22514,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             target = str((body or {}).get('target', '')).strip()
             action = str((body or {}).get('action', 'restart')).strip()
 
-            if stype not in ('docker', 'systemd') or action not in ('start', 'restart', 'stop') or not re.match(r'^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$', target):
+            if stype not in ('docker', 'systemd') or action not in ('start', 'restart', 'stop') or not re.match(r'^[a-zA-Z0-9_.][a-zA-Z0-9_.@-]*$', target) or '..' in target:
                 resp = json.dumps({"success": False, "error": "Parámetros inválidos"}).encode('utf-8')
             else:
                 def run_svc_action():
@@ -21915,11 +22661,20 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     abs_target = os.path.abspath(os.path.join(BASE_DIR, clean_rel))
                     if not abs_target.startswith(os.path.abspath(BASE_DIR) + os.sep):
                         raise ValueError(f"Ruta fuera del directorio base: {clean_rel}")
-                    os.makedirs(os.path.dirname(abs_target), exist_ok=True)
-                    tmp_target = abs_target + ".sync_tmp"
-                    with open(tmp_target, "wb") as tf:
-                        tf.write(raw_bytes)
-                    os.replace(tmp_target, abs_target)
+                    import tempfile
+                    target_dir = os.path.dirname(abs_target) or BASE_DIR
+                    os.makedirs(target_dir, exist_ok=True)
+                    fd, tmp_target = tempfile.mkstemp(prefix=".sync_", suffix=".tmp", dir=target_dir)
+                    try:
+                        with os.fdopen(fd, "wb") as tf:
+                            tf.write(raw_bytes)
+                        os.replace(tmp_target, abs_target)
+                    except Exception:
+                        try:
+                            os.unlink(tmp_target)
+                        except OSError:
+                            pass
+                        raise
                     written_files.append(clean_rel)
             except Exception as io_err:
                 resp = json.dumps({"success": False, "error": f"Error escribiendo archivos web: {io_err}"}).encode('utf-8')
@@ -22039,8 +22794,15 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             target_key = str((body or {}).get('key') or '').strip()
             logo_val = str((body or {}).get('logo') or '').strip()
 
-            if not target_key or len(target_key) > 120:
-                resp = json.dumps({"success": False, "error": "Identificador de elemento inválido"}).encode('utf-8')
+            valid_logo = True
+            if logo_val:
+                low_lv = logo_val.lower()
+                is_https = low_lv.startswith("https://")
+                is_safe_data = bool(re.match(r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$", logo_val))
+                valid_logo = (is_https or is_safe_data) and ("javascript:" not in low_lv)
+
+            if not target_key or len(target_key) > 120 or not valid_logo:
+                resp = json.dumps({"success": False, "error": "Identificador o formato de logotipo inválido"}).encode('utf-8')
                 self.send_response(400)
             else:
                 with CUSTOM_LOGOS_LOCK:
@@ -22049,7 +22811,9 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         logos[target_key] = logo_val
                     elif target_key in logos:
                         del logos[target_key]
-                    save_custom_logos(logos)
+                    save_custom_logos(logos, invalidate_cache=False)
+                with METRICS_LOCK:
+                    _invalidate_metrics_bytes_cache()
                 resp = json.dumps({"success": True, "key": target_key, "logos": logos}).encode('utf-8')
                 self.send_response(200)
 
@@ -22164,13 +22928,29 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
-        # 11. Control de Proyección USB (Samsung DeX / Android Desktop) para Entorno Nativo/Móvil
+        # 11. Control de Proyección USB (DeX / Android Desktop) exclusivo para Ubuntu nativo local (§5.4)
         elif clean_path in ("/api/dex/start", "/api/dex/stop"):
             auth = check_trust_status(self)
             if not auth["is_trusted"]:
                 self.send_response(403)
                 self.send_security_headers()
                 self.end_headers()
+                return
+            ua_str = (self.headers.get('User-Agent') or '').lower()
+            client_hdr = (self.headers.get('X-Recursos-Client') or '').strip().lower()
+            is_ubuntu_native = (client_hdr == "ubuntu_native") or ("recursoscockpit-linux" in ua_str)
+            if not is_ubuntu_native or not auth.get("is_local", False):
+                resp = json.dumps({
+                    "success": False,
+                    "error": "Esperando dispositivo para conectarse en su versión nativa",
+                    "session_running": False,
+                }).encode('utf-8')
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
                 return
             body, err_code = self._read_json_body(max_bytes=8192)
             if err_code:
@@ -22188,21 +22968,34 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 if clean_path == "/api/dex/stop":
                     ok = ctrl.stop_dex_session()
                     resp = json.dumps({"success": bool(ok), "session_running": ctrl.is_session_running()}).encode('utf-8')
+                    self.send_response(200)
                 else:
                     serial = str(body.get("serial") or body.get("device_id") or "").strip()
+                    if serial and not re.match(r"^[a-zA-Z0-9.:_-]{1,64}$", serial):
+                        raise ValueError("Número de serie inválido")
                     res_str = str(body.get("resolution") or "1920x1080").strip()
+                    if not re.match(r"^\d{3,4}x\d{3,4}$", res_str):
+                        raise ValueError("Resolución inválida")
+                    try:
+                        fps_val = max(15, min(120, int(body.get("max_fps", 60))))
+                    except Exception:
+                        fps_val = 60
                     ok = ctrl.start_dex_session(
                         device_id=serial or None,
                         resolution=res_str,
                         fullscreen=bool(body.get("fullscreen", False)),
-                        max_fps=int(body.get("max_fps", 60)),
+                        max_fps=fps_val,
                         use_uhid=True,
                         turn_screen_off=False
                     )
                     resp = json.dumps({"success": bool(ok), "session_running": ctrl.is_session_running()}).encode('utf-8')
+                    self.send_response(200)
+            except ValueError as ve:
+                resp = json.dumps({"success": False, "error": str(ve)}).encode('utf-8')
+                self.send_response(400)
             except Exception as e:
                 resp = json.dumps({"success": False, "error": str(e)}).encode('utf-8')
-            self.send_response(200)
+                self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_security_headers()
             self.send_header('Content-Length', str(len(resp)))

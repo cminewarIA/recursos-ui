@@ -3,7 +3,7 @@ package com.cminewar.recursoscockpit.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -295,8 +295,8 @@ fun NativeAreaChart(
                         }
                     }
                     .pointerInput(primaryValues) {
-                        detectDragGestures(
-                            onDrag = { change, _ ->
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, _ ->
                                 change.consume()
                                 if (primaryValues.isNotEmpty()) {
                                     val idx = ((change.position.x / size.width.coerceAtLeast(1)) * (primaryValues.size - 1))
@@ -800,16 +800,18 @@ fun NativeGeoMapCanvas(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = { panOffset = Offset(panOffset.x + 60f, panOffset.y) }, modifier = Modifier.size(28.dp)) {
+                    val maxPanX = (mapSize.width * (zoom - 1f) * 0.55f + 60f).coerceAtLeast(60f)
+                    val maxPanY = (mapSize.height * (zoom - 1f) * 0.55f + 40f).coerceAtLeast(40f)
+                    IconButton(onClick = { panOffset = Offset((panOffset.x + 60f).coerceIn(-maxPanX, maxPanX), panOffset.y.coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Izquierda", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset(panOffset.x, panOffset.y + 45f) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panOffset = Offset(panOffset.x.coerceIn(-maxPanX, maxPanX), (panOffset.y + 45f).coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Arriba", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset(panOffset.x, panOffset.y - 45f) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panOffset = Offset(panOffset.x.coerceIn(-maxPanX, maxPanX), (panOffset.y - 45f).coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Abajo", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset(panOffset.x - 60f, panOffset.y) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panOffset = Offset((panOffset.x - 60f).coerceIn(-maxPanX, maxPanX), panOffset.y.coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Derecha", modifier = Modifier.size(16.dp))
                     }
                 }
@@ -821,7 +823,7 @@ fun NativeGeoMapCanvas(
                     .height(225.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .onSizeChanged { mapSize = it }
-                    .pointerInput(zoom) {
+                    .pointerInput(Unit) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
                             val newZ = (zoom * gestureZoom).coerceIn(1f, 5f)
                             zoom = newZ

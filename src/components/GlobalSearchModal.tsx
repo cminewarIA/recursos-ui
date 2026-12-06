@@ -16,6 +16,7 @@ import {
   MapPin,
   Network,
   Palette,
+  ScanFace,
   Search,
   Server,
   Shield,
@@ -60,13 +61,22 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setSelectedIndex(0);
-      const timer = setTimeout(() => inputRef.current?.focus(), 40);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    setQuery('');
+    setSelectedIndex(0);
+    const timer = setTimeout(() => inputRef.current?.focus(), 40);
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onGlobalKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   const baseItems: SearchItem[] = useMemo(
     () => [
@@ -149,6 +159,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         subTab: 'media',
         icon: <Download className="h-4 w-4 text-teal-500" />,
         hint: 'Emby · qBittorrent',
+      },
+      {
+        id: 'nav-videoface',
+        title: t('apps.videoface.title'),
+        category: t('nav.programas'),
+        tab: 'programas',
+        subTab: 'media',
+        icon: <ScanFace className="h-4 w-4 text-[#1e6b38] dark:text-[#c6f19d]" />,
+        hint: 'Immich · IA · Vídeos',
       },
       {
         id: 'nav-bots',
@@ -434,7 +453,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   const routeUrl = formatCanonicalRoute(item.tab, item.subTab);
                   return (
                     <div
-                      key={item.id}
+                      key={`${item.id}-${idx}`}
                       onClick={() => handleSelectItem(item)}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${

@@ -70,6 +70,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._poll_timer_id = None
         self._is_fetching = False
         self._is_authenticated = False
+        self._closing = False
+        self._appearance_lock_until = 0.0
         self._active_page = "dex" if self._start_in_dex else "inicio"
         self._last_metrics = None
         self._consecutive_net_failures = 0
@@ -94,6 +96,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             interface_id=self._active_interface_id,
             color_mode=self.conn.ui_theme,
         )
+        self.theme_engine.connect_system_theme_watcher(self._on_system_theme_changed)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
@@ -124,12 +127,17 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self._start_discovery_async(background_only=False)
 
     def _on_close_request(self, *_args):
+        self._closing = True
         if self._poll_timer_id is not None:
             try:
                 GLib.source_remove(self._poll_timer_id)
             except Exception:
                 pass
             self._poll_timer_id = None
+        try:
+            self.view_network.set_page_active(False)
+        except Exception:
+            pass
         try:
             self.dex.stop_dex_session()
         except Exception:
@@ -139,6 +147,14 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         return False
+
+    def _on_system_theme_changed(self):
+        if self._closing:
+            return
+        self.theme_engine.apply_to_gtk(window=self)
+        if hasattr(self, "view_system"):
+            self.view_system.refresh_appearance_selectors()
+        self.queue_draw()
 
     def _apply_theme_mode(self, mode):
         self._on_appearance_change(color_mode=mode)
@@ -164,6 +180,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.queue_draw()
 
         if push_remote and self._is_authenticated:
+            self._appearance_lock_until = time.monotonic() + 3.5
+
             def _push():
                 self.conn.push_ui_appearance(theme_id=new_tid, interface_id=new_iid, color_mode=new_mode)
 
@@ -178,6 +196,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             return data if code == 200 else None, app_data if app_code == 200 else None
 
         def _done(res):
+            if self._closing:
+                return False
             cat_data, app_data = res
             if isinstance(cat_data, dict) and isinstance(cat_data.get("themes"), list):
                 self.theme_engine.load_catalog(cat_data["themes"])
@@ -185,7 +205,13 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
                 if hasattr(self, "view_system"):
                     self.view_system.refresh_appearance_selectors()
                 if force_ota:
-                    self.show_toast(i18n_t("more.themes.synced_ok", fallback="Catálogo de temas sincronizado"))
+                    self.show_toast(
+                        i18n_t(
+                            "themes.synced_ok",
+                            {"count": len(cat_data["themes"])},
+                            fallback="Catálogo de temas sincronizado",
+                        )
+                    )
             if isinstance(app_data, dict):
                 self._apply_remote_appearance_if_newer(app_data)
             return False
@@ -193,7 +219,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
 
     def _apply_remote_appearance_if_newer(self, app_data):
-        if not isinstance(app_data, dict):
+        if not isinstance(app_data, dict) or time.monotonic() < self._appearance_lock_until:
             return
         try:
             remote_ts = int(app_data.get("updated_at") or 0)
@@ -478,6 +504,12 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self._split_view = split_view
             self._nav_list = nav_list
             self.main_shell_host.append(split_view)
+            try:
+                bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
+                bp.add_setter(split_view, "collapsed", True)
+                self.add_breakpoint(bp)
+            except Exception:
+                pass
 
         elif iid == "editorial-dock":
             tb = Adw.ToolbarView()
@@ -602,6 +634,10 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.view_programs.set_search_filter(search_query)
 
     def _select_nav_page(self, nav_id):
+        if not self._is_authenticated and nav_id != "dex":
+            self._sync_nav_selection(self._active_page)
+            self.root_stack.set_visible_child_name("gate")
+            return
         self._active_page = nav_id
         self._sync_nav_selection(nav_id)
         self.content_stack.set_visible_child_name(nav_id)
@@ -682,6 +718,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("Programas · Contenedores Docker", "Iniciar, reiniciar y detener contenedores", "programas", "docker", None),
             ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services", None),
             ("Programas · Multimedia", "Emby, últimos añadidos y torrents", "programas", "media", None),
+            ("Programas · ImmichVideoFace", "Reconocimiento facial de vídeos IA, progreso y recursos", "programas", "media", None),
             ("Programas · Bot de Telegram", "Mensajes, switches, lista blanca y actividad", "programas", "bots", None),
             ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates", None),
             ("Sistema · Certificados", "Dispositivos autorizados, detalles, renombrar y revocar", "sistema", "devices", None),
@@ -942,6 +979,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
         def _done(res):
             self._is_fetching = False
+            if self._closing:
+                return False
             data, code = res
             if code == 403 or self.conn.is_revoked:
                 self._show_gate_state("REVOKED")

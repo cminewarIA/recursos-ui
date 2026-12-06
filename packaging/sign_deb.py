@@ -160,10 +160,22 @@ def _gpg_detach_sign(payload: bytes, env: dict, key_fpr: str, passphrase: str = 
     ]
     if armor:
         cmd.append("--armor")
-    if passphrase:
-        cmd.extend(["--passphrase", passphrase])
-    proc = subprocess.run(cmd, input=payload, env=env, check=True, capture_output=True)
-    return proc.stdout
+    pass_tmp = ""
+    try:
+        if passphrase:
+            fd, pass_tmp = tempfile.mkstemp(prefix="gpg_pass_", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as pf:
+                pf.write(passphrase)
+            os.chmod(pass_tmp, 0o600)
+            cmd.extend(["--passphrase-file", pass_tmp])
+        proc = subprocess.run(cmd, input=payload, env=env, check=True, capture_output=True, timeout=60)
+        return proc.stdout
+    finally:
+        if pass_tmp and os.path.exists(pass_tmp):
+            try:
+                os.unlink(pass_tmp)
+            except OSError:
+                pass
 
 
 def sign_deb_package(deb_path: str, project_root: str):
@@ -191,12 +203,14 @@ def sign_deb_package(deb_path: str, project_root: str):
             env=env,
             check=True,
             capture_output=True,
+            timeout=60,
         ).stdout
         keyring_asc = subprocess.run(
             ["gpg", "--batch", "--yes", "--armor", "--export", key_fpr],
             env=env,
             check=True,
             capture_output=True,
+            timeout=60,
         ).stdout
 
         dist_keyring = os.path.join(dist_dir, "recursos-cockpit-archive-keyring.gpg")
@@ -208,8 +222,10 @@ def sign_deb_package(deb_path: str, project_root: str):
 
         repo_keys_dir = os.path.join(project_root, "packaging", "keys")
         os.makedirs(repo_keys_dir, exist_ok=True)
-        with open(os.path.join(repo_keys_dir, "recursos-cockpit-signing-key.asc"), "wb") as f:
-            f.write(keyring_asc)
+        repo_pub_asc = os.path.join(repo_keys_dir, "recursos-cockpit-signing-key.asc")
+        if os.environ.get("RECURSOS_UPDATE_REPO_KEY") == "1" or not os.path.isfile(repo_pub_asc):
+            with open(repo_pub_asc, "wb") as f:
+                f.write(keyring_asc)
 
         # 2. Leer miembros estándar del archivo .deb e insertar firma _gpgorigin (estándar debsigs)
         with open(deb_path, "rb") as f:

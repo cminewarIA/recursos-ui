@@ -64,6 +64,7 @@ export const ServiceConsoleView: React.FC<ServiceConsoleViewProps> = ({ onNotify
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const abortCtrlRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
     return () => {
@@ -73,73 +74,84 @@ export const ServiceConsoleView: React.FC<ServiceConsoleViewProps> = ({ onNotify
 
   const fetchLogs = useCallback(
     async (incremental: boolean) => {
+      if (incremental && inFlightRef.current) {
+        return;
+      }
+      const useAfterId = incremental && lastIdRef.current > 0;
       if (!incremental) {
         abortCtrlRef.current?.abort();
       }
       const ctrl = new AbortController();
       abortCtrlRef.current = ctrl;
       const reqSeq = ++reqSeqRef.current;
+      inFlightRef.current = true;
 
-      const params = new URLSearchParams();
-      params.set('window', windowRange);
-      params.set('level', levelFilter);
-      params.set('limit', '350');
-      if (searchQuery.trim()) {
-        params.set('q', searchQuery.trim());
-      }
-      if (incremental && lastIdRef.current > 0) {
-        params.set('after_id', String(lastIdRef.current));
-      } else {
-        setRefreshing(true);
-      }
-
-      const res = await apiFetchJson<ServiceConsoleLogsResponse>(
-        `/api/system/console-logs?${params.toString()}`,
-        { signal: ctrl.signal }
-      );
-      if (ctrl.signal.aborted || reqSeq !== reqSeqRef.current) {
-        return;
-      }
-      setLoading(false);
-      setRefreshing(false);
-
-      if (!res.ok || !res.data || res.data.ok === false) {
-        setErrorMsg(res.data?.error || res.error || t('console.load_error'));
-        return;
-      }
-
-      setErrorMsg('');
-      const payload = res.data;
-      setTotal24h(Number(payload.total_24h || 0));
-      setRetentionHours(Number(payload.retention_hours || 24));
-      const incoming = Array.isArray(payload.entries) ? payload.entries : [];
-
-      if (incremental && lastIdRef.current > 0) {
-        if (incoming.length > 0) {
-          setEntries((prev) => {
-            const seen = new Set(prev.map((e) => e.id));
-            const merged = [...prev];
-            for (const row of incoming) {
-              if (!seen.has(row.id)) {
-                merged.push(row);
-                seen.add(row.id);
-              }
-            }
-            return merged.length > MAX_VISIBLE_LINES
-              ? merged.slice(merged.length - MAX_VISIBLE_LINES)
-              : merged;
-          });
+      try {
+        const params = new URLSearchParams();
+        params.set('window', windowRange);
+        params.set('level', levelFilter);
+        params.set('limit', '350');
+        if (searchQuery.trim()) {
+          params.set('q', searchQuery.trim());
         }
-        if (payload.last_id > lastIdRef.current) {
-          lastIdRef.current = payload.last_id;
+        if (useAfterId) {
+          params.set('after_id', String(lastIdRef.current));
+        } else {
+          setRefreshing(true);
         }
-      } else {
-        setEntries(
-          incoming.length > MAX_VISIBLE_LINES
-            ? incoming.slice(incoming.length - MAX_VISIBLE_LINES)
-            : incoming
+
+        const res = await apiFetchJson<ServiceConsoleLogsResponse>(
+          `/api/system/console-logs?${params.toString()}`,
+          { signal: ctrl.signal }
         );
-        lastIdRef.current = Number(payload.last_id || 0);
+        if (ctrl.signal.aborted || reqSeq !== reqSeqRef.current) {
+          return;
+        }
+        setLoading(false);
+        setRefreshing(false);
+
+        if (!res.ok || !res.data || res.data.ok === false) {
+          setErrorMsg(res.data?.error || res.error || t('console.load_error'));
+          return;
+        }
+
+        setErrorMsg('');
+        const payload = res.data;
+        setTotal24h(Number(payload.total_24h || 0));
+        setRetentionHours(Number(payload.retention_hours || 24));
+        const incoming = Array.isArray(payload.entries) ? payload.entries : [];
+
+        if (useAfterId) {
+          if (incoming.length > 0) {
+            setEntries((prev) => {
+              const seen = new Set(prev.map((e) => e.id));
+              const merged = [...prev];
+              for (const row of incoming) {
+                if (!seen.has(row.id)) {
+                  merged.push(row);
+                  seen.add(row.id);
+                }
+              }
+              return merged.length > MAX_VISIBLE_LINES
+                ? merged.slice(merged.length - MAX_VISIBLE_LINES)
+                : merged;
+            });
+          }
+          if (payload.last_id > lastIdRef.current) {
+            lastIdRef.current = payload.last_id;
+          }
+        } else {
+          setEntries(
+            incoming.length > MAX_VISIBLE_LINES
+              ? incoming.slice(incoming.length - MAX_VISIBLE_LINES)
+              : incoming
+          );
+          lastIdRef.current = Number(payload.last_id || 0);
+        }
+      } finally {
+        if (reqSeq === reqSeqRef.current) {
+          inFlightRef.current = false;
+        }
       }
     },
     [levelFilter, searchQuery, t, windowRange]

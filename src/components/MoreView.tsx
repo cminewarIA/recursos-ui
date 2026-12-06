@@ -180,7 +180,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
   useEffect(() => {
     try {
-      manualIframeRef.current?.contentWindow?.postMessage({ type: 'RECURSOS_THEME', theme, locale }, '*');
+      manualIframeRef.current?.contentWindow?.postMessage(
+        { type: 'RECURSOS_THEME', theme, locale },
+        window.location.origin
+      );
     } catch {
       // ignore cross-origin frame message errors
     }
@@ -202,6 +205,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [aiFaultHistory, setAiFaultHistory] = useState<AiSystemFaultInsight[]>(
     () => metrics?.system_errors_summary?.ai_fault_history ?? []
   );
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokingAll, setRevokingAll] = useState(false);
   const pendingTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
@@ -518,6 +523,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
     if (subTab !== 'updates' || !running) return;
     const pollId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadVersion(false);
     }, 2500);
     return () => window.clearInterval(pollId);
@@ -637,22 +643,40 @@ export const MoreView: React.FC<MoreViewProps> = ({
   };
 
   const handleRevokeDevice = async (devId: string) => {
-    const res = await apiFetchJson('/api/auth/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: devId }),
-    });
-    if (res.ok) {
-      onNotify(t('more.device_revoked'));
-      void loadDevices();
+    if (revokingId || revokingAll) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('more.disconnect_btn') + '?')) return;
+    setRevokingId(devId);
+    try {
+      const res = await apiFetchJson('/api/auth/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: devId }),
+      });
+      if (res.ok) {
+        onNotify(t('more.device_revoked'));
+        void loadDevices();
+      } else {
+        onNotify(res.error || t('status.signal_error'), true);
+      }
+    } finally {
+      setRevokingId(null);
     }
   };
 
   const handleRevokeAllOthers = async () => {
-    const res = await apiFetchJson<{ revoked_count?: number }>('/api/auth/revoke_all_others', { method: 'POST' });
-    if (res.ok) {
-      onNotify(t('more.devices_revoked_count', { count: res.data?.revoked_count ?? 0 }));
-      void loadDevices();
+    if (revokingId || revokingAll) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('more.revoke_others') + '?')) return;
+    setRevokingAll(true);
+    try {
+      const res = await apiFetchJson<{ revoked_count?: number }>('/api/auth/revoke_all_others', { method: 'POST' });
+      if (res.ok) {
+        onNotify(t('more.devices_revoked_count', { count: res.data?.revoked_count ?? 0 }));
+        void loadDevices();
+      } else {
+        onNotify(res.error || t('status.signal_error'), true);
+      }
+    } finally {
+      setRevokingAll(false);
     }
   };
 
@@ -851,15 +875,23 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 </p>
               </div>
               <LayoutGroup id="theme-switcher">
-                <div className="cockpit-subtile inline-flex items-center gap-1 p-1 shrink-0">
+                <div
+                  className={`cockpit-subtile inline-flex items-center gap-1 p-1 shrink-0 ${
+                    isModeLocked ? 'opacity-65' : ''
+                  }`}
+                  title={isModeLocked ? t('themes.locked_atmosphere_hint') : undefined}
+                >
                   {(['light', 'dark'] as const).map((mode) => {
                     const active = theme === mode;
                     return (
                       <button
                         key={mode}
                         type="button"
+                        disabled={isModeLocked}
                         onClick={() => onChangeTheme(mode)}
                         className={`relative inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors ${
+                          isModeLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                        } ${
                           active
                             ? 'text-sky-700 dark:text-sky-300'
                             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
@@ -867,7 +899,13 @@ export const MoreView: React.FC<MoreViewProps> = ({
                       >
                         {active && <MorphPill layoutId="theme-switcher-pill" className="rounded-lg" />}
                         <span className="relative z-10 inline-flex items-center gap-2">
-                          {mode === 'light' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                          {isModeLocked && active ? (
+                            <Lock className="h-3.5 w-3.5 opacity-80" />
+                          ) : mode === 'light' ? (
+                            <Sun className="h-4 w-4" />
+                          ) : (
+                            <Moon className="h-4 w-4" />
+                          )}
                           <span>{mode === 'light' ? t('more.theme_light') : t('more.theme_dark')}</span>
                         </span>
                       </button>
@@ -2340,8 +2378,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
             {devices.length > 1 && (
               <button
                 type="button"
+                disabled={revokingAll || revokingId !== null}
                 onClick={handleRevokeAllOthers}
-                className="cockpit-btn-off min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors"
+                className="cockpit-btn-off min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors disabled:opacity-50"
               >
                 {t('more.revoke_others')}
               </button>
@@ -2542,8 +2581,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
                         {!dev.is_current && (
                           <button
                             type="button"
+                            disabled={revokingAll || revokingId === dev.id}
                             onClick={() => handleRevokeDevice(dev.id)}
-                            className="cockpit-btn-off inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                            className="cockpit-btn-off inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
                           >
                             <Trash2 className="h-3 w-3" />
                             <span>{t('more.disconnect_btn')}</span>
@@ -2777,7 +2817,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
               title={t('more.manual_iframe_title')}
               onLoad={() => {
                 try {
-                  manualIframeRef.current?.contentWindow?.postMessage({ type: 'RECURSOS_THEME', theme, locale }, '*');
+                  manualIframeRef.current?.contentWindow?.postMessage(
+                    { type: 'RECURSOS_THEME', theme, locale },
+                    window.location.origin
+                  );
                 } catch {
                   // ignore
                 }

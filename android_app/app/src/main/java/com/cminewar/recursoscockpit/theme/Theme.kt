@@ -46,8 +46,27 @@ fun parseThemeHexColor(raw: String?, fallback: Color): Color {
     return try {
         val hex = clean.substring(1)
         when (hex.length) {
+            3 -> {
+                val r = hex[0].digitToInt(16) * 17
+                val g = hex[1].digitToInt(16) * 17
+                val b = hex[2].digitToInt(16) * 17
+                Color(red = r, green = g, blue = b, alpha = 255)
+            }
+            4 -> {
+                val r = hex[0].digitToInt(16) * 17
+                val g = hex[1].digitToInt(16) * 17
+                val b = hex[2].digitToInt(16) * 17
+                val a = hex[3].digitToInt(16) * 17
+                Color(red = r, green = g, blue = b, alpha = a)
+            }
             6 -> Color((0xFF000000L or hex.toLong(16)).toInt())
-            8 -> Color(hex.toLong(16).toInt())
+            8 -> {
+                // CSS hex #RRGGBBAA -> Android ARGB
+                val rgba = hex.toLong(16)
+                val rgb = (rgba ushr 8) and 0xFFFFFFL
+                val alpha = rgba and 0xFFL
+                Color(((alpha shl 24) or rgb).toInt())
+            }
             else -> fallback
         }
     } catch (_: Exception) {
@@ -144,6 +163,11 @@ fun RecursosCockpitTheme(
             onSurface = textPrimaryC,
             surfaceVariant = subtleC,
             onSurfaceVariant = textSecondaryC,
+            surfaceContainerLowest = canvasC,
+            surfaceContainerLow = surfaceC,
+            surfaceContainer = surfaceC,
+            surfaceContainerHigh = subtleC,
+            surfaceContainerHighest = subtleC,
             outline = borderC,
             outlineVariant = borderC,
             error = dangerC,
@@ -166,6 +190,11 @@ fun RecursosCockpitTheme(
             onSurface = textPrimaryC,
             surfaceVariant = subtleC,
             onSurfaceVariant = textSecondaryC,
+            surfaceContainerLowest = surfaceC,
+            surfaceContainerLow = surfaceC,
+            surfaceContainer = subtleC,
+            surfaceContainerHigh = subtleC,
+            surfaceContainerHighest = subtleC,
             outline = borderC,
             outlineVariant = borderC,
             error = dangerC,

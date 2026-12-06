@@ -7,20 +7,30 @@ import androidx.security.crypto.MasterKey
 
 class SecurePreferences(context: Context) {
 
-    private val prefs: SharedPreferences = try {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-
-        EncryptedSharedPreferences.create(
-            context,
-            "recursos_cockpit_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (e: Exception) {
-        context.getSharedPreferences("recursos_cockpit_prefs", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = run {
+        val prefName = "recursos_cockpit_secure_prefs"
+        fun openEncrypted(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                prefName,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+        try {
+            openEncrypted()
+        } catch (_: Exception) {
+            try {
+                context.deleteSharedPreferences(prefName)
+                openEncrypted()
+            } catch (_: Exception) {
+                context.getSharedPreferences("recursos_cockpit_prefs", Context.MODE_PRIVATE)
+            }
+        }
     }
 
     var deviceToken: String

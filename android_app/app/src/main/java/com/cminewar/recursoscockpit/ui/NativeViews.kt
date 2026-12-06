@@ -65,7 +65,10 @@ internal fun urlEnc(s: String): String = try {
     s
 }
 
-internal fun resolveDecoupledClientVersion(vararg candidates: String?): String {
+internal fun resolveDecoupledClientVersion(
+    vararg candidates: String?,
+    fallback: String = BuildConfig.VERSION_NAME.trim().removePrefix("v").removePrefix("V")
+): String {
     for (raw in candidates) {
         val clean = raw?.trim()?.removePrefix("v")?.removePrefix("V") ?: ""
         if (clean.isBlank() || clean == "0.0.0") continue
@@ -73,7 +76,7 @@ internal fun resolveDecoupledClientVersion(vararg candidates: String?): String {
         if (maj >= 10) continue
         return clean
     }
-    return BuildConfig.VERSION_NAME.trim().removePrefix("v").removePrefix("V")
+    return fallback
 }
 
 internal fun formatApiError(obj: JSONObject?, code: Int, fallbackOk: String = "OK"): String {

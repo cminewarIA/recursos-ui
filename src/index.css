@@ -243,10 +243,6 @@
     animation: cockpitPingRing 2.1s cubic-bezier(0, 0, 0.2, 1) infinite;
   }
 
-  .cockpit-view-enter {
-    animation: cockpitFadeSlideUp 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-
   .cockpit-modal-enter {
     animation: cockpitModalPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
@@ -994,7 +990,6 @@ html.dark .leaflet-tooltip {
 @media (prefers-reduced-motion: reduce) {
   .cockpit-live-dot,
   .cockpit-live-ring::after,
-  .cockpit-view-enter,
   .cockpit-modal-enter,
   .cockpit-toast-enter,
   .cockpit-tooltip-enter,
@@ -1227,7 +1222,11 @@ html[data-cockpit-density="dense"] .cockpit-stage-wrap {
   padding-top: 0.5rem;
   padding-left: 0.75rem;
   padding-right: 0.75rem;
-  padding-bottom: 1rem;
+}
+@media (min-width: 768px) {
+  html[data-cockpit-density="dense"] .cockpit-stage-wrap {
+    padding-bottom: 1rem;
+  }
 }
 html[data-cockpit-density="dense"] .cockpit-topbar {
   padding-top: 0.35rem;
@@ -1425,10 +1424,6 @@ html[data-cockpit-theme-id="material-you"] .cockpit-segmented {
 }
 
 /* Barras de progreso lineales M3 (4px track con esquinas redondeadas) */
-html[data-cockpit-theme-id="material-you"] .cockpit-progress-track {
-  border-radius: 9999px;
-  background: var(--hud-accent-3);
-}
 html[data-cockpit-theme-id="material-you"] .cockpit-progress-fill {
   border-radius: 9999px;
 }

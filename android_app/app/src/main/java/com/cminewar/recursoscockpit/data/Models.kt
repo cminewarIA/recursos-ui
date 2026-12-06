@@ -124,43 +124,43 @@ data class UiAppearanceSyncState(
 val CANONICAL_ANDROID_INTERFACES = listOf(
     InterfacePresetItem(
         id = "editorial-dock",
-        nameKey = "more.interfaces.editorial_dock_name",
-        descKey = "more.interfaces.editorial_dock_desc",
+        nameKey = "more.interfaces.editorial_dock.name",
+        descKey = "more.interfaces.editorial_dock.desc",
         fallbackName = "Dock Flotante Editorial",
         fallbackDesc = "Barra inferior flotante clásica y cabecera editorial"
     ),
     InterfacePresetItem(
         id = "pro-sidebar",
-        nameKey = "more.interfaces.pro_sidebar_name",
-        descKey = "more.interfaces.pro_sidebar_desc",
+        nameKey = "more.interfaces.pro_sidebar.name",
+        descKey = "more.interfaces.pro_sidebar.desc",
         fallbackName = "Panel Lateral Pro",
         fallbackDesc = "Rail lateral izquierdo fijo para navegación rápida"
     ),
     InterfacePresetItem(
         id = "tactical-corner",
-        nameKey = "more.interfaces.tactical_corner_name",
-        descKey = "more.interfaces.tactical_corner_desc",
+        nameKey = "more.interfaces.tactical_corner.name",
+        descKey = "more.interfaces.tactical_corner.desc",
         fallbackName = "Cockpit Táctico GTA VI",
         fallbackDesc = "Dock en esquina inferior izquierda y cabecera HUD"
     ),
     InterfacePresetItem(
         id = "top-command",
-        nameKey = "more.interfaces.top_command_name",
-        descKey = "more.interfaces.top_command_desc",
+        nameKey = "more.interfaces.top_command.name",
+        descKey = "more.interfaces.top_command.desc",
         fallbackName = "Barra Superior Compacta",
         fallbackDesc = "Pestañas horizontales arriba para máximo ancho libre"
     ),
     InterfacePresetItem(
         id = "right-modular",
-        nameKey = "more.interfaces.right_modular_name",
-        descKey = "more.interfaces.right_modular_desc",
+        nameKey = "more.interfaces.right_modular.name",
+        descKey = "more.interfaces.right_modular.desc",
         fallbackName = "Vista Dividida Modular",
         fallbackDesc = "Contenido principal a la izquierda y rail a la derecha"
     ),
     InterfacePresetItem(
         id = "kiosk-dense",
-        nameKey = "more.interfaces.kiosk_dense_name",
-        descKey = "more.interfaces.kiosk_dense_desc",
+        nameKey = "more.interfaces.kiosk_dense.name",
+        descKey = "more.interfaces.kiosk_dense.desc",
         fallbackName = "Modo Kiosco · Cuadrícula Densa",
         fallbackDesc = "Cabecera mínima y máxima densidad de datos",
         density = "dense"
@@ -281,16 +281,55 @@ private fun parsePaletteJson(obj: org.json.JSONObject?, fallback: NativeThemePal
     )
 }
 
+private fun resolveLocalizedThemeText(
+    item: org.json.JSONObject,
+    field: String,
+    fallback: String
+): String {
+    val subObj = item.optJSONObject(field)
+    if (subObj != null) {
+        val lang = java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT).substringBefore("-")
+        for (cand in listOf(lang, "es", "en")) {
+            val v = subObj.optString(cand, "").trim()
+            if (v.isNotEmpty()) return v
+        }
+        val keys = subObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = subObj.optString(k, "").trim()
+            if (v.isNotEmpty()) return v
+        }
+        return fallback
+    }
+    val raw = item.optString(field, "").trim()
+    if (raw.startsWith("{") && raw.endsWith("}")) {
+        try {
+            val parsed = org.json.JSONObject(raw)
+            val lang = java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT).substringBefore("-")
+            for (cand in listOf(lang, "es", "en")) {
+                val v = parsed.optString(cand, "").trim()
+                if (v.isNotEmpty()) return v
+            }
+            val keys = parsed.keys()
+            while (keys.hasNext()) {
+                val v = parsed.optString(keys.next(), "").trim()
+                if (v.isNotEmpty()) return v
+            }
+        } catch (_: Exception) {}
+    }
+    return raw.ifBlank { fallback }
+}
+
 fun parseRemoteThemesCatalog(rootObj: org.json.JSONObject?): List<RemoteThemeItem> {
     if (rootObj == null) return DEFAULT_ANDROID_THEMES
     val arr = rootObj.optJSONArray("themes") ?: return DEFAULT_ANDROID_THEMES
     val out = mutableListOf<RemoteThemeItem>()
     for (i in 0 until arr.length()) {
         val item = arr.optJSONObject(i) ?: continue
-        val id = item.optString("id", "").trim().lowercase()
+        val id = item.optString("id", "").trim().lowercase(java.util.Locale.ROOT)
         if (id.isEmpty()) continue
-        val name = item.optString("name", id).ifBlank { id }
-        val desc = item.optString("description", "")
+        val name = resolveLocalizedThemeText(item, "name", id)
+        val desc = resolveLocalizedThemeText(item, "description", "")
         val policy = item.optString("colorModePolicy", "dual").ifBlank { "dual" }
         val defMode = item.optString("defaultColorMode", "light").ifBlank { "light" }
         val np = item.optJSONObject("native_palette")
@@ -300,11 +339,11 @@ fun parseRemoteThemesCatalog(rootObj: org.json.JSONObject?): List<RemoteThemeIte
         } else {
             val pl = prev?.optJSONObject("light")
             FALLBACK_LIGHT_PALETTE.copy(
-                canvas = pl?.optString("bg", FALLBACK_LIGHT_PALETTE.canvas) ?: FALLBACK_LIGHT_PALETTE.canvas,
-                surface = pl?.optString("surface", FALLBACK_LIGHT_PALETTE.surface) ?: FALLBACK_LIGHT_PALETTE.surface,
-                accent = pl?.optString("accent", FALLBACK_LIGHT_PALETTE.accent) ?: FALLBACK_LIGHT_PALETTE.accent,
-                chartPrimary = pl?.optString("accent", FALLBACK_LIGHT_PALETTE.chartPrimary) ?: FALLBACK_LIGHT_PALETTE.chartPrimary,
-                textPrimary = pl?.optString("text", FALLBACK_LIGHT_PALETTE.textPrimary) ?: FALLBACK_LIGHT_PALETTE.textPrimary
+                canvas = (pl?.optString("bg", "")?.ifBlank { pl.optString("canvas", "") })?.ifBlank { FALLBACK_LIGHT_PALETTE.canvas } ?: FALLBACK_LIGHT_PALETTE.canvas,
+                surface = pl?.optString("surface", FALLBACK_LIGHT_PALETTE.surface)?.ifBlank { FALLBACK_LIGHT_PALETTE.surface } ?: FALLBACK_LIGHT_PALETTE.surface,
+                accent = pl?.optString("accent", FALLBACK_LIGHT_PALETTE.accent)?.ifBlank { FALLBACK_LIGHT_PALETTE.accent } ?: FALLBACK_LIGHT_PALETTE.accent,
+                chartPrimary = pl?.optString("accent", FALLBACK_LIGHT_PALETTE.chartPrimary)?.ifBlank { FALLBACK_LIGHT_PALETTE.chartPrimary } ?: FALLBACK_LIGHT_PALETTE.chartPrimary,
+                textPrimary = pl?.optString("text", FALLBACK_LIGHT_PALETTE.textPrimary)?.ifBlank { FALLBACK_LIGHT_PALETTE.textPrimary } ?: FALLBACK_LIGHT_PALETTE.textPrimary
             )
         }
         val darkPal = if (np?.optJSONObject("dark") != null) {
@@ -312,11 +351,11 @@ fun parseRemoteThemesCatalog(rootObj: org.json.JSONObject?): List<RemoteThemeIte
         } else {
             val pd = prev?.optJSONObject("dark")
             FALLBACK_DARK_PALETTE.copy(
-                canvas = pd?.optString("bg", FALLBACK_DARK_PALETTE.canvas) ?: FALLBACK_DARK_PALETTE.canvas,
-                surface = pd?.optString("surface", FALLBACK_DARK_PALETTE.surface) ?: FALLBACK_DARK_PALETTE.surface,
-                accent = pd?.optString("accent", FALLBACK_DARK_PALETTE.accent) ?: FALLBACK_DARK_PALETTE.accent,
-                chartPrimary = pd?.optString("accent", FALLBACK_DARK_PALETTE.chartPrimary) ?: FALLBACK_DARK_PALETTE.chartPrimary,
-                textPrimary = pd?.optString("text", FALLBACK_DARK_PALETTE.textPrimary) ?: FALLBACK_DARK_PALETTE.textPrimary
+                canvas = (pd?.optString("bg", "")?.ifBlank { pd.optString("canvas", "") })?.ifBlank { FALLBACK_DARK_PALETTE.canvas } ?: FALLBACK_DARK_PALETTE.canvas,
+                surface = pd?.optString("surface", FALLBACK_DARK_PALETTE.surface)?.ifBlank { FALLBACK_DARK_PALETTE.surface } ?: FALLBACK_DARK_PALETTE.surface,
+                accent = pd?.optString("accent", FALLBACK_DARK_PALETTE.accent)?.ifBlank { FALLBACK_DARK_PALETTE.accent } ?: FALLBACK_DARK_PALETTE.accent,
+                chartPrimary = pd?.optString("accent", FALLBACK_DARK_PALETTE.chartPrimary)?.ifBlank { FALLBACK_DARK_PALETTE.chartPrimary } ?: FALLBACK_DARK_PALETTE.chartPrimary,
+                textPrimary = pd?.optString("text", FALLBACK_DARK_PALETTE.textPrimary)?.ifBlank { FALLBACK_DARK_PALETTE.textPrimary } ?: FALLBACK_DARK_PALETTE.textPrimary
             )
         }
         out.add(

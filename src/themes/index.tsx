@@ -413,6 +413,9 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   });
   const lastSyncedTsRef = useRef<number>(appearanceSyncedAt || 0);
+  const optimisticLockUntilRef = useRef<number>(0);
+  const themesRef = useRef<ThemeDefinition[]>(themes);
+  themesRef.current = themes;
 
   const activeTheme = useMemo(() => {
     return themes.find((item) => item.id === activeThemeId) || themes[0] || BUNDLED_DEFAULT_THEME;
@@ -462,37 +465,38 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setPackVersion(nextPackVer);
     setPackFile(nextPackFile);
 
-    let mergedLen = cleaned.length;
-    setThemes((prev) => {
-      const merged = mergeThemeLists([...BUNDLED_CORE_THEMES, ...prev.filter((t) => t.source === 'local')], cleaned);
-      mergedLen = merged.length;
-      try {
-        localStorage.setItem(
-          STORAGE_THEMES_OTA_CACHE_KEY,
-          JSON.stringify({
-            pack_version: nextPackVer,
-            pack_file: nextPackFile,
-            default_theme: payload.default_theme || BUNDLED_DEFAULT_THEME.id,
-            source: payload.source === 'github' ? 'github' : 'local',
-            synced_at: payload.synced_at ?? Math.floor(Date.now() / 1000),
-            themes: merged,
-          } satisfies CachedOtaThemesMeta)
-        );
-      } catch {
-        // ignore quota errors
-      }
-      return merged;
-    });
+    const merged = mergeThemeLists(
+      [...BUNDLED_CORE_THEMES, ...themesRef.current.filter((t) => t.source === 'local')],
+      cleaned
+    );
+    themesRef.current = merged;
+    setThemes(merged);
+    try {
+      localStorage.setItem(
+        STORAGE_THEMES_OTA_CACHE_KEY,
+        JSON.stringify({
+          pack_version: nextPackVer,
+          pack_file: nextPackFile,
+          default_theme: payload.default_theme || BUNDLED_DEFAULT_THEME.id,
+          source: payload.source === 'github' ? 'github' : 'local',
+          synced_at: payload.synced_at ?? Math.floor(Date.now() / 1000),
+          themes: merged,
+        } satisfies CachedOtaThemesMeta)
+      );
+    } catch {
+      // ignore quota errors
+    }
 
     setOtaSource(payload.source === 'github' ? 'github' : 'local');
     if (typeof payload.synced_at === 'number') {
       setSyncedAt(payload.synced_at);
     }
-    return mergedLen;
+    return merged.length;
   }, []);
 
   const pushAppearanceToServer = useCallback(
     async (patch: Partial<{ theme_id: string; interface_id: InterfaceId; color_mode: 'system' | 'light' | 'dark' }>) => {
+      optimisticLockUntilRef.current = Date.now() + 4000;
       try {
         const res = await fetch('/api/ui/appearance', {
           method: 'POST',
@@ -514,6 +518,8 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       } catch {
         // Offline or Zero-Trust locked; local preference remains active
+      } finally {
+        optimisticLockUntilRef.current = 0;
       }
     },
     []
@@ -521,6 +527,7 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const applyServerAppearance = useCallback((pref?: Partial<UiAppearanceSyncPayload> | null) => {
     if (!pref || typeof pref !== 'object') return;
+    if (Date.now() < optimisticLockUntilRef.current) return;
     const srvTs = Number(pref.updated_at || 0);
     if (!Number.isFinite(srvTs) || srvTs <= 0 || srvTs <= lastSyncedTsRef.current) return;
     lastSyncedTsRef.current = srvTs;
@@ -561,6 +568,11 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
           ? 'dark'
           : 'light';
       setPreferredModeState(sysMode);
+      try {
+        localStorage.removeItem(STORAGE_THEME_MODE_KEY);
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -621,7 +633,7 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
           headers: buildApiHeaders(),
           credentials: 'same-origin',
         });
-        if (apiRes.status === 403) {
+        if (apiRes.status === 401 || apiRes.status === 403) {
           return { ok: false, count: themes.length, source: otaSource, packVersion };
         }
         if (apiRes.ok) {

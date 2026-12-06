@@ -433,15 +433,15 @@ def _get_ota_themes_cache_dir():
     home = os.path.expanduser("~")
     if home and home != "~" and not home.startswith("/nonexistent"):
         candidates.append(os.path.join(home, ".cache", "recursos-cockpit", "themes"))
-    candidates.append(os.path.join(tempfile.gettempdir(), "recursos-cockpit-themes"))
+    candidates.append(os.path.join(tempfile.gettempdir(), f"recursos-cockpit-themes-{os.getuid() if hasattr(os, 'getuid') else 0}"))
 
     for cdir in candidates:
         try:
-            os.makedirs(cdir, exist_ok=True)
-            probe = os.path.join(cdir, ".write_test")
-            with open(probe, "w", encoding="utf-8") as fp:
+            os.makedirs(cdir, mode=0o700, exist_ok=True)
+            fd, probe = tempfile.mkstemp(prefix=".probe_", dir=cdir)
+            with os.fdopen(fd, "w", encoding="utf-8") as fp:
                 fp.write("1")
-            os.remove(probe)
+            os.unlink(probe)
             return cdir
         except Exception:
             continue
@@ -848,7 +848,7 @@ def _fetch_remote_bytes(url, etag=None, timeout=8.0, max_bytes=MAX_COMPRESSED_PA
     if not is_allowed_github_url(url):
         return 403, None, ""
     headers = {
-        "User-Agent": "Recursos-Cockpit-Themes-OTA/2.0",
+        "User-Agent": "Recursos-Cockpit-Themes-OTA",
         "Accept": "application/octet-stream, application/gzip, application/json",
     }
     if etag:
@@ -865,9 +865,15 @@ def _fetch_remote_bytes(url, etag=None, timeout=8.0, max_bytes=MAX_COMPRESSED_PA
             new_etag = resp.headers.get("ETag") or ""
             return 200, raw, new_etag
     except urllib.error.HTTPError as he:
-        if he.code == 304:
-            return 304, None, etag or ""
-        return he.code, None, ""
+        try:
+            if he.code == 304:
+                return 304, None, etag or ""
+            return he.code, None, ""
+        finally:
+            try:
+                he.close()
+            except Exception:
+                pass
     except Exception:
         return 0, None, ""
 
@@ -1048,6 +1054,8 @@ def sync_themes_from_github(base_dir=None, force=False, timeout=8.0):
         return {"ok": True, "skipped": True, "source": "cache"}
 
     with _THEMES_OTA_SYNC_LOCK:
+        if not force and (time.time() - _THEMES_OTA_LAST_TRY) < 60.0:
+            return {"ok": True, "skipped": True, "source": "cache"}
         _THEMES_OTA_LAST_TRY = time.time()
         root = resolve_themes_base_dir(base_dir)
         cache_dir = _get_ota_themes_cache_dir()
@@ -1162,15 +1170,24 @@ def start_background_themes_ota_sync(base_dir=None):
 
 
 def get_theme_pack_bytes(base_dir=None):
-    """Devuelve los bytes del paquete único .rcpack.gz activo (OTA si válido, o local)."""
+    """Devuelve los bytes del paquete único .rcpack.gz activo (OTA si válido y >= local, o local)."""
     root = resolve_themes_base_dir(base_dir)
     cache_pack = os.path.join(_get_ota_themes_cache_dir(), PACK_FILENAME)
     local_pack = os.path.join(root, "themes", PACK_FILENAME)
-    for candidate in (cache_pack, local_pack):
+    candidates = []
+    for cand_path, src in ((cache_pack, "github"), (local_pack, "local")):
         try:
-            if os.path.isfile(candidate) and 0 < os.path.getsize(candidate) <= MAX_COMPRESSED_PACK_BYTES:
-                with open(candidate, "rb") as fp:
-                    return fp.read()
+            if os.path.isfile(cand_path) and 0 < os.path.getsize(cand_path) <= MAX_COMPRESSED_PACK_BYTES:
+                meta = _load_pack_from_file(cand_path, source=src)
+                ver = _parse_theme_semver((meta or {}).get("pack_version")) if meta else (0, 0, 0)
+                candidates.append((ver, 1 if src == "local" else 0, cand_path))
+        except Exception:
+            continue
+    candidates.sort(key=lambda it: (it[0], it[1]), reverse=True)
+    for _ver, _prio, cand_path in candidates:
+        try:
+            with open(cand_path, "rb") as fp:
+                return fp.read()
         except Exception:
             continue
     return None
@@ -1215,11 +1232,11 @@ def get_themes_catalog_payload(base_dir=None):
         _merge_theme_if_newer(tid, tdef)
 
     if ota_pack:
-        merged_assets.update(ota_pack["assets"])
+        for ak, av in (ota_pack.get("assets") or {}).items():
+            if ak not in merged_assets:
+                merged_assets[ak] = av
         for tid in ota_pack["ordered_ids"]:
-            merged_themes[tid] = ota_pack["themes"][tid]
-            if tid not in ordered_ids:
-                ordered_ids.append(tid)
+            _merge_theme_if_newer(tid, ota_pack["themes"][tid])
 
     # Mezclar JSONs OTA sueltos sincronizados desde themes/themes.json en GitHub
     ota_loose_count = 0

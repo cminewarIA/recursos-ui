@@ -33,6 +33,7 @@ import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.cminewar.recursoscockpit.theme.parseThemeHexColor
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 
 private fun parseColorHex(hex: String, fallbackIdx: Int): Color {
     val palette = listOf(
@@ -537,6 +538,7 @@ fun NativeSystemTab(
     activeInterfaceId: String = "editorial-dock",
     themesCatalog: List<RemoteThemeItem> = DEFAULT_ANDROID_THEMES,
     isDarkTheme: Boolean = false,
+    uiThemePref: String = "",
     onSelectTheme: (String) -> Unit = {},
     onSelectInterface: (String) -> Unit = {},
     onSyncThemesOta: () -> Unit = {},
@@ -640,7 +642,7 @@ fun NativeSystemTab(
                     val remoteSrv = updatesStatus?.optString("remote_version", "") ?: ""
                     val hasSrvUpdate = updatesStatus?.optBoolean("update_available", false) == true
                     val autoEnabled = updatesStatus?.optBoolean("auto_install_enabled", updatesStatus?.optBoolean("auto_update", false) == true) == true
-                    val debVer = resolveDecoupledClientVersion(nativeReleases?.optJSONObject("deb")?.optString("version"))
+                    val debVer = resolveDecoupledClientVersion(nativeReleases?.optJSONObject("deb")?.optString("version"), fallback = "—")
                     val apkVer = resolveDecoupledClientVersion(githubAndroidRelease?.latestVersion, nativeReleases?.optJSONObject("apk")?.optString("version"), BuildConfig.VERSION_NAME)
 
                     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -874,14 +876,14 @@ fun NativeSystemTab(
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                I18nDictionary.t(ctx, "more.interfaces.section_title", "Selector de Interfaces"),
+                                I18nDictionary.t(ctx, "more.interfaces.title", "Selector de Interfaces"),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 I18nDictionary.t(
                                     ctx,
-                                    "more.interfaces.section_desc",
+                                    "more.interfaces.subtitle",
                                     "Cambia la estructura de navegación y densidad. Compatible con todos los temas y sincronizado desde el servidor."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
@@ -956,15 +958,15 @@ fun NativeSystemTab(
                                 )
                                 TextButton(onClick = {
                                     onSyncThemesOta()
-                                    onToast(I18nDictionary.t(ctx, "more.themes.syncing", "Sincronizando temas OTA..."))
+                                    onToast(I18nDictionary.t(ctx, "themes.syncing", "Sincronizando temas OTA..."))
                                 }) {
-                                    Text(I18nDictionary.t(ctx, "more.themes.sync_btn", "Sincronizar OTA"), fontSize = 11.sp)
+                                    Text(I18nDictionary.t(ctx, "themes.sync_btn", "Sincronizar OTA"), fontSize = 11.sp)
                                 }
                             }
                             Text(
                                 I18nDictionary.t(
                                     ctx,
-                                    "more.themes.visual_section_desc",
+                                    "more.themes.visual_section_subtitle",
                                     "Paletas de color, formas y gráficas. Compatible con las 6 interfaces y sincronizado en todos los dispositivos."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
@@ -1043,11 +1045,52 @@ fun NativeSystemTab(
                     // 3. Esquema de color, Idioma OTA y Servidor
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(I18nDictionary.t(ctx, "more.themes.color_mode", "Esquema de color"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            val curPref = securePreferences.uiTheme.ifBlank { "system" }
+                            val activeThemePolicy = themesCatalog
+                                .firstOrNull { it.id == activeThemeId }
+                                ?.colorModePolicy
+                                ?.lowercase(Locale.ROOT)
+                                ?: "dual"
+                            val isModeLocked = activeThemePolicy == "locked-dark" || activeThemePolicy == "locked-light"
+                            val curPref = when (activeThemePolicy) {
+                                "locked-dark" -> "dark"
+                                "locked-light" -> "light"
+                                else -> uiThemePref.ifBlank { securePreferences.uiTheme }.ifBlank { "system" }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    I18nDictionary.t(ctx, "more.themes.color_mode", "Esquema de color"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isModeLocked) {
+                                    Text(
+                                        text = if (activeThemePolicy == "locked-dark") {
+                                            I18nDictionary.t(ctx, "themes.badge_dark_only", "Solo oscuro")
+                                        } else {
+                                            I18nDictionary.t(ctx, "themes.badge_light_only", "Solo claro")
+                                        },
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("system" to "Sistema", "light" to "Claro", "dark" to "Oscuro").forEach { (id, lbl) ->
-                                    FilterChip(selected = curPref == id, onClick = { onThemeChanged(id) }, label = { Text(lbl) })
+                                listOf(
+                                    "system" to I18nDictionary.t(ctx, "themes.mode_system", "Sistema"),
+                                    "light" to I18nDictionary.t(ctx, "more.theme_light", "Claro"),
+                                    "dark" to I18nDictionary.t(ctx, "more.theme_dark", "Oscuro")
+                                ).forEach { (id, lbl) ->
+                                    FilterChip(
+                                        selected = curPref == id,
+                                        enabled = !isModeLocked,
+                                        onClick = { onThemeChanged(id) },
+                                        label = { Text(lbl) }
+                                    )
                                 }
                             }
 
@@ -1060,7 +1103,9 @@ fun NativeSystemTab(
                                     onClick = {
                                         scope.launch {
                                             syncingDict = true
-                                            val updated = I18nDictionary.syncRemoteDictionary(ctx, activeUrl)
+                                            val tok = securePreferences.deviceToken.trim()
+                                            val authHeaders = if (tok.isNotEmpty()) mapOf("X-Device-Token" to tok) else emptyMap()
+                                            val updated = I18nDictionary.syncRemoteDictionary(ctx, activeUrl, authHeaders)
                                             syncingDict = false
                                             onToast(
                                                 if (updated) I18nDictionary.t(ctx, "more.language_synced", "Diccionario OTA actualizado", mapOf("count" to I18nDictionary.getSupportedLocales(ctx).size))
@@ -1107,7 +1152,7 @@ fun NativeSystemTab(
                             HorizontalDivider()
                             // Aviso contractual DeX (no disponible en cliente móvil/TV)
                             Text(
-                                "Samsung DeX / Desktop USB: ${I18nDictionary.t(ctx, "native_android.dex_locked_notice", "Esperando dispositivo para conectarse en su versión nativa")}",
+                                "${I18nDictionary.t(ctx, "more.subtabs.dex", "Modo DeX / Pantalla USB")}: ${I18nDictionary.t(ctx, "native_android.dex_locked_notice", "Esperando dispositivo para conectarse en su versión nativa")}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

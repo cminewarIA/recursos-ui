@@ -61,6 +61,7 @@ export const AnimatedMetricValue: React.FC<AnimatedMetricValueProps> = ({
   const safeVal = Number.isFinite(value) ? value : 0;
   const spanRef = useRef<HTMLSpanElement | null>(null);
   const currentRef = useRef<number>(safeVal);
+  const lastTextRef = useRef<string>('');
 
   useEffect(() => {
     const el = spanRef.current;
@@ -71,9 +72,17 @@ export const AnimatedMetricValue: React.FC<AnimatedMetricValueProps> = ({
       return `${prefix}${v.toFixed(decimals)}${suffix}`;
     };
 
-    if (prefersReduced || Math.abs(safeVal - currentRef.current) < 0.0005) {
+    const setTextSafe = (txt: string) => {
+      if (lastTextRef.current !== txt) {
+        lastTextRef.current = txt;
+        el.textContent = txt;
+      }
+    };
+
+    const targetText = renderNum(safeVal);
+    if (prefersReduced || Math.abs(safeVal - currentRef.current) < 0.0005 || targetText === lastTextRef.current) {
       currentRef.current = safeVal;
-      el.textContent = renderNum(safeVal);
+      setTextSafe(targetText);
       return;
     }
 
@@ -89,12 +98,12 @@ export const AnimatedMetricValue: React.FC<AnimatedMetricValueProps> = ({
       const eased = 1 - Math.pow(1 - t, 3);
       const next = startVal + delta * eased;
       currentRef.current = next;
-      el.textContent = renderNum(next);
+      setTextSafe(renderNum(next));
       if (t < 1) {
         rafId = requestAnimationFrame(step);
       } else {
         currentRef.current = safeVal;
-        el.textContent = renderNum(safeVal);
+        setTextSafe(targetText);
       }
     };
 

@@ -72,9 +72,11 @@ def encode_optimized_backdrop(src_path: str, max_width: int = 1280) -> tuple[str
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
+                timeout=30,
             )
             if res.returncode == 0 and os.path.isfile(webp_out) and os.path.getsize(webp_out) > 4096:
-                raw = open(webp_out, "rb").read()
+                with open(webp_out, "rb") as _fp:
+                    raw = _fp.read()
                 b64 = base64.b64encode(raw).decode("ascii")
                 return f"data:image/webp;base64,{b64}", len(raw), "image/webp"
 
@@ -96,9 +98,11 @@ def encode_optimized_backdrop(src_path: str, max_width: int = 1280) -> tuple[str
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
+                timeout=30,
             )
             if res.returncode == 0 and os.path.isfile(webp_out) and os.path.getsize(webp_out) > 4096:
-                raw = open(webp_out, "rb").read()
+                with open(webp_out, "rb") as _fp:
+                    raw = _fp.read()
                 b64 = base64.b64encode(raw).decode("ascii")
                 return f"data:image/webp;base64,{b64}", len(raw), "image/webp"
 
@@ -120,14 +124,17 @@ def encode_optimized_backdrop(src_path: str, max_width: int = 1280) -> tuple[str
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
+                timeout=30,
             )
             if res.returncode == 0 and os.path.isfile(jpg_out) and os.path.getsize(jpg_out) > 4096:
-                raw = open(jpg_out, "rb").read()
+                with open(jpg_out, "rb") as _fp:
+                    raw = _fp.read()
                 b64 = base64.b64encode(raw).decode("ascii")
                 return f"data:image/jpeg;base64,{b64}", len(raw), "image/jpeg"
 
         # 3. Último recurso: archivo original directo
-        raw = open(src_path, "rb").read()
+        with open(src_path, "rb") as _fp:
+            raw = _fp.read()
         b64 = base64.b64encode(raw).decode("ascii")
         return f"data:image/jpeg;base64,{b64}", len(raw), "image/jpeg"
 

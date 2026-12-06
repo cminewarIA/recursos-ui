@@ -692,7 +692,12 @@ export function installCockpitScrollContainment(): () => void {
   // Keyboard boundary guard (modal & main document at scroll boundaries only)
   const handleKeyDown = (ev: KeyboardEvent) => {
     const active = document.activeElement as HTMLElement | null;
-    if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return;
+    if (active) {
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'VIDEO', 'AUDIO'].includes(active.tagName)) return;
+      if (ev.key === ' ' && (active.isContentEditable || active.matches('button, a, [role="button"], [role="checkbox"], [role="switch"], [role="slider"]'))) {
+        return;
+      }
+    }
 
     let dir: 'up' | 'down' | null = null;
     if (ev.key === 'ArrowDown' || ev.key === 'PageDown' || ev.key === 'End' || ev.key === ' ') {
@@ -704,12 +709,17 @@ export function installCockpitScrollContainment(): () => void {
 
     const modal = document.querySelector('[aria-modal="true"]') as HTMLElement | null;
     if (modal) {
-      if (dir === 'down' && modal.scrollHeight - modal.clientHeight - modal.scrollTop <= 2) {
+      const targetNode = (ev.target as HTMLElement | null) && modal.contains(ev.target as Node)
+        ? (ev.target as HTMLElement)
+        : modal;
+      const scrollEl = findScrollableContext(targetNode).scrollableAncestor || modal;
+      if (scrollEl.scrollHeight <= scrollEl.clientHeight + 2) return;
+      if (dir === 'down' && scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop <= 2) {
         ev.preventDefault();
-        triggerScrollJelly(modal, 'down');
-      } else if (dir === 'up' && modal.scrollTop <= 2) {
+        triggerScrollJelly(scrollEl, 'down');
+      } else if (dir === 'up' && scrollEl.scrollTop <= 2) {
         ev.preventDefault();
-        triggerScrollJelly(modal, 'up');
+        triggerScrollJelly(scrollEl, 'up');
       }
       return;
     }
@@ -739,6 +749,7 @@ export function installCockpitScrollContainment(): () => void {
   window.addEventListener('touchstart', handleTouchStart, { passive: true, capture: true });
   window.addEventListener('touchmove', handleTouchMove, { passive: false, capture: true });
   window.addEventListener('touchend', handleTouchEnd, { passive: true, capture: true });
+  window.addEventListener('touchcancel', handleTouchEnd, { passive: true, capture: true });
   window.addEventListener('keydown', handleKeyDown, { capture: true });
 
   return () => {
@@ -757,6 +768,7 @@ export function installCockpitScrollContainment(): () => void {
     window.removeEventListener('touchstart', handleTouchStart, { capture: true });
     window.removeEventListener('touchmove', handleTouchMove, { capture: true });
     window.removeEventListener('touchend', handleTouchEnd, { capture: true });
+    window.removeEventListener('touchcancel', handleTouchEnd, { capture: true });
     window.removeEventListener('keydown', handleKeyDown, { capture: true });
     unlockBodyScroll();
   };

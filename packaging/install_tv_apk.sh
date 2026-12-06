@@ -15,14 +15,43 @@ PKG_ID="com.cminewar.recursoscockpit"
 APK_PATH="${1:-$PROJECT_ROOT/dist/recursos-cockpit_${VERSION}.apk}"
 if [ -z "${1:-}" ] && [ ! -f "$APK_PATH" ]; then
     mkdir -p "$PROJECT_ROOT/dist"
-    GITHUB_APK_URL="https://github.com/cminewarIA/recursos-ui/releases/download/v${VERSION}/recursos-cockpit_${VERSION}.apk"
-    echo "📥 Descargando APK oficial firmada v${VERSION} desde GitHub Releases..."
-    if command -v curl >/dev/null 2>&1 && curl -fsSL -o "${APK_PATH}.tmp" "$GITHUB_APK_URL"; then
-        mv -f "${APK_PATH}.tmp" "$APK_PATH"
-        ln -sf "recursos-cockpit_${VERSION}.apk" "$PROJECT_ROOT/dist/recursos-cockpit.apk"
-    else
-        rm -f "${APK_PATH}.tmp"
+    REPO="cminewarIA/recursos-ui"
+    GITHUB_APK_URL=""
+    if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        GITHUB_APK_URL="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=15" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    rels = []
+for rel in rels if isinstance(rels, list) else []:
+    if rel.get("draft"):
+        continue
+    tag = str(rel.get("tag_name") or "").lower()
+    if not (tag.startswith("android-v") or tag.startswith("native-")):
+        continue
+    for a in rel.get("assets") or []:
+        name = str(a.get("name") or "").lower()
+        url = str(a.get("browser_download_url") or "")
+        if name.endswith(".apk") and url.startswith("https://"):
+            print(url)
+            raise SystemExit(0)
+' || true)"
     fi
+    for cand_url in \
+        "$GITHUB_APK_URL" \
+        "https://github.com/${REPO}/releases/download/android-v${VERSION}/recursos-cockpit_${VERSION}.apk" \
+        "https://github.com/${REPO}/releases/download/native-v${VERSION}/recursos-cockpit_${VERSION}.apk"; do
+        [ -n "$cand_url" ] || continue
+        echo "📥 Descargando APK oficial firmada v${VERSION} desde GitHub Releases..."
+        if command -v curl >/dev/null 2>&1 && curl -fsSL -o "${APK_PATH}.tmp" "$cand_url"; then
+            mv -f "${APK_PATH}.tmp" "$APK_PATH"
+            ln -sf "recursos-cockpit_${VERSION}.apk" "$PROJECT_ROOT/dist/recursos-cockpit.apk"
+            break
+        else
+            rm -f "${APK_PATH}.tmp"
+        fi
+    done
 fi
 
 if [ ! -f "$APK_PATH" ]; then
