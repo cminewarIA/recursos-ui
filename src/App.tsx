@@ -62,6 +62,7 @@ export function App() {
     isModeLocked,
     activeTheme,
     activeBackdropUrl,
+    applyServerAppearance,
     reloadThemesFromServer,
   } = useThemeCatalog();
 
@@ -212,6 +213,9 @@ export function App() {
         }
         recordProcessCpuSamples(res.data.system_processes);
         setMetrics(res.data);
+        if (res.data.ui_appearance) {
+          applyServerAppearance(res.data.ui_appearance as Parameters<typeof applyServerAppearance>[0]);
+        }
         setCertState('certified');
         setConnError(null);
         if (res.data.auth_status?.token) {
@@ -230,7 +234,7 @@ export function App() {
         metricsInFlightRef.current = false;
       }
     }
-  }, [purgeSensitiveState, t]);
+  }, [applyServerAppearance, purgeSensitiveState, t]);
 
   const handleRetryLanVerification = useCallback(async () => {
     setRetryingAuth(true);

@@ -48,6 +48,7 @@ sed -i "s/^Description:.*/Description: Recursos Cockpit (v$VERSION) - Panel Unif
 # 2. Copiar módulos 100% nativos GTK 4 / Libadwaita, diccionario CSV, catálogo i18n y VERSION
 cp "$PROJECT_ROOT/desktop_app/recursos_app.py" "$PKG_DIR/usr/lib/$PKG_NAME/recursos_app.py"
 cp "$PROJECT_ROOT/desktop_app/native_core.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_core.py"
+cp "$PROJECT_ROOT/desktop_app/native_theme.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_theme.py"
 cp "$PROJECT_ROOT/desktop_app/native_charts.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_charts.py"
 cp "$PROJECT_ROOT/desktop_app/native_views.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_views.py"
 cp "$PROJECT_ROOT/desktop_app/dex_controller.py" "$PKG_DIR/usr/lib/$PKG_NAME/dex_controller.py"

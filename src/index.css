@@ -1068,6 +1068,24 @@ html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-btn-
   color: #ffffff !important;
 }
 
+/* Contraste garantizado para botones activos de navegación en las 6 interfaces y todos los temas */
+.cockpit-nav-btn-active {
+  color: #0f1f10;
+}
+html[data-cockpit-theme-id="alethia-matrix"][data-theme="dark"] .cockpit-topbar .cockpit-nav-btn-active {
+  color: #c6f19d;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-nav-btn-active {
+  color: #001d35;
+}
+html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-nav-btn-active {
+  color: #c2e7ff;
+}
+html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-nav-btn-active,
+html[data-cockpit-theme-id="gta-vi"] .cockpit-nav-btn-active {
+  color: #ffffff;
+}
+
 /* 2. Acabado Hielo / Escarcha Cristalina (Navidad · Escarcha Invernal) */
 html[data-cockpit-surface="frosted"] .cockpit-bento,
 html[data-cockpit-surface="frosted"] .cockpit-topbar,
@@ -1159,18 +1177,18 @@ html[data-cockpit-theme-id="gta-vi"] .cockpit-dock {
     0 0 24px -10px rgba(255, 77, 141, 0.28);
 }
 
-/* 6. Reubicación Espacial del Escenario en Escritorio (>= 768px) */
+/* 6. Reubicación Espacial y Densidad del Escenario para las 6 Interfaces (100 % compatible con todos los temas) */
 @media (min-width: 768px) {
   html[data-cockpit-layout="left-hud"] .cockpit-stage-wrap {
-    padding-left: clamp(192px, 16vw, 232px);
+    padding-left: clamp(204px, 16.5vw, 240px);
     padding-bottom: 1.75rem;
   }
   html[data-cockpit-layout="left-sidebar"] .cockpit-stage-wrap {
-    padding-left: clamp(196px, 16vw, 236px);
+    padding-left: clamp(216px, 17vw, 252px);
     padding-bottom: 1.75rem;
   }
   html[data-cockpit-layout="right-rail"] .cockpit-stage-wrap {
-    padding-right: clamp(188px, 15.5vw, 224px);
+    padding-right: clamp(204px, 16vw, 238px);
     padding-bottom: 1.75rem;
   }
   html[data-cockpit-layout="top-bar"] .cockpit-stage-wrap,
@@ -1178,8 +1196,56 @@ html[data-cockpit-theme-id="gta-vi"] .cockpit-dock {
     padding-bottom: 1.75rem;
   }
   html[data-cockpit-layout="corner-dock"] .cockpit-stage-wrap {
-    padding-bottom: 5.25rem;
+    padding-bottom: 5.75rem;
   }
+}
+
+/* Interfaz 3: Cockpit Táctico GTA VI — geometría y realce adaptable a cualquier tema */
+html[data-cockpit-interface="tactical-corner"] .cockpit-topbar {
+  border-bottom: 2px solid var(--accent);
+}
+html[data-cockpit-interface="tactical-corner"] .cockpit-dock {
+  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  box-shadow:
+    0 18px 42px -12px rgba(0, 0, 0, 0.45),
+    0 0 24px -10px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* Interfaz 4: Barra Superior Compacta — ancho útil total y cabecera condensada */
+html[data-cockpit-interface="top-command"] .cockpit-stage-wrap {
+  max-width: min(1760px, 100%);
+}
+
+/* Interfaz 5: Vista Dividida Modular — énfasis sobre el lienzo y borde de raíl derecho */
+html[data-cockpit-interface="right-modular"] .cockpit-dock {
+  border-left: 2px solid color-mix(in srgb, var(--accent) 40%, var(--border-hairline));
+}
+
+/* Interfaz 6: Modo Kiosco / Cuadrícula Densa — máxima telemetría visible */
+html[data-cockpit-density="dense"] .cockpit-stage-wrap {
+  max-width: 100%;
+  padding-top: 0.5rem;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+  padding-bottom: 1rem;
+}
+html[data-cockpit-density="dense"] .cockpit-topbar {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+html[data-cockpit-density="dense"] .cockpit-bento {
+  padding: 0.85rem !important;
+}
+html[data-cockpit-density="dense"] .cockpit-hero {
+  padding: 1rem 1.25rem !important;
+}
+html[data-cockpit-density="dense"] .cockpit-subtile {
+  padding: 0.55rem 0.75rem !important;
+}
+html[data-cockpit-density="dense"] table td,
+html[data-cockpit-density="dense"] table th {
+  padding-top: 0.4rem;
+  padding-bottom: 0.4rem;
 }
 
 /* ============================================================================

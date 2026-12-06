@@ -219,13 +219,29 @@ class MainActivity : ComponentActivity() {
             val dictRevision = I18nDictionary.catalogRevision
             val systemDark = isSystemInDarkTheme()
             var uiThemePref by remember { mutableStateOf(securePreferences.uiTheme) }
-            val isDarkTheme = when (uiThemePref) {
-                "dark" -> true
-                "light" -> false
-                else -> systemDark
+            var activeThemeId by remember { mutableStateOf(securePreferences.uiThemeId.ifBlank { "alethia-matrix" }) }
+            var activeInterfaceId by remember { mutableStateOf(normalizeAndroidInterfaceId(securePreferences.uiInterfaceId)) }
+            var themesCatalog by remember { mutableStateOf(apiService.loadCachedThemesCatalog()) }
+            val activeThemeObj = remember(activeThemeId, themesCatalog) {
+                themesCatalog.firstOrNull { it.id == activeThemeId }
+                    ?: themesCatalog.firstOrNull { it.id == "alethia-matrix" }
+                    ?: themesCatalog.firstOrNull()
+            }
+            val isDarkTheme = when (activeThemeObj?.colorModePolicy?.lowercase()) {
+                "locked-dark" -> true
+                "locked-light" -> false
+                else -> when (uiThemePref) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> systemDark
+                }
             }
 
-            RecursosCockpitTheme(darkTheme = isDarkTheme) {
+            RecursosCockpitTheme(
+                darkTheme = isDarkTheme,
+                activeTheme = activeThemeObj,
+                interfaceId = activeInterfaceId
+            ) {
                 var connectionMode by remember { mutableStateOf(ConnectionMode.CONNECTING) }
                 var activeUrl by remember { mutableStateOf("") }
                 var rawMetrics by remember { mutableStateOf<org.json.JSONObject?>(null) }
@@ -258,12 +274,52 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun applyRemoteAppearance(remote: UiAppearanceSyncState?) {
+                    if (remote == null || remote.updatedAt <= 0L) return
+                    if (remote.updatedAt <= securePreferences.uiAppearanceUpdatedAt) return
+                    securePreferences.uiAppearanceUpdatedAt = remote.updatedAt
+                    securePreferences.uiThemeId = remote.themeId
+                    securePreferences.uiInterfaceId = remote.interfaceId
+                    val persistedMode = if (remote.colorMode == "system") "" else remote.colorMode
+                    securePreferences.uiTheme = persistedMode
+                    activeThemeId = remote.themeId
+                    activeInterfaceId = remote.interfaceId
+                    uiThemePref = persistedMode
+                }
+
+                fun pushAppearanceUpdate(
+                    nextThemeId: String = activeThemeId,
+                    nextInterfaceId: String = activeInterfaceId,
+                    nextColorMode: String = uiThemePref.ifBlank { "system" }
+                ) {
+                    val cleanTid = nextThemeId.trim().lowercase().ifBlank { "alethia-matrix" }
+                    val cleanIid = normalizeAndroidInterfaceId(nextInterfaceId)
+                    val cleanMode = if (nextColorMode == "light" || nextColorMode == "dark") nextColorMode else "system"
+                    val persistedMode = if (cleanMode == "system") "" else cleanMode
+                    activeThemeId = cleanTid
+                    activeInterfaceId = cleanIid
+                    uiThemePref = persistedMode
+                    securePreferences.uiThemeId = cleanTid
+                    securePreferences.uiInterfaceId = cleanIid
+                    securePreferences.uiTheme = persistedMode
+                    val targetUrl = activeUrl
+                    if (targetUrl.isNotBlank()) {
+                        lifecycleScope.launch {
+                            val synced = apiService.pushUiAppearance(targetUrl, cleanTid, cleanIid, cleanMode)
+                            if (synced != null && synced.updatedAt > securePreferences.uiAppearanceUpdatedAt) {
+                                securePreferences.uiAppearanceUpdatedAt = synced.updatedAt
+                            }
+                        }
+                    }
+                }
+
                 suspend fun finalizeConnectedEndpoint(endpoint: ResolvedEndpoint) {
                     if (endpoint.mode == ConnectionMode.CONNECTED_LAN || endpoint.mode == ConnectionMode.CONNECTED_WAN) {
                         apiService.registerDeviceWithServer(endpoint.url)
                         val (metricsObj, isRevoked) = apiService.fetchRawMetrics(endpoint.url)
                         if (metricsObj != null) {
                             rawMetrics = metricsObj
+                            applyRemoteAppearance(parseUiAppearanceJson(metricsObj.optJSONObject("ui_appearance")))
                             val vObj = metricsObj.optJSONObject("version_info")
                             updateDetectedServerVersion(
                                 vObj?.optString("current_version", "")?.ifBlank {
@@ -287,6 +343,14 @@ class MainActivity : ComponentActivity() {
                             connectionMode = endpoint.mode
                             lifecycleScope.launch {
                                 I18nDictionary.syncRemoteDictionary(applicationContext, endpoint.url)
+                            }
+                            lifecycleScope.launch {
+                                val loadedThemes = apiService.fetchThemesCatalog(endpoint.url)
+                                if (loadedThemes.isNotEmpty()) {
+                                    themesCatalog = loadedThemes
+                                }
+                                val remoteApp = apiService.fetchUiAppearance(endpoint.url)
+                                applyRemoteAppearance(remoteApp)
                             }
                         }
                     } else if (endpoint.mode == ConnectionMode.REVOKED) {
@@ -635,6 +699,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             } else {
                                 rawMetrics = dataObj
+                                applyRemoteAppearance(parseUiAppearanceJson(dataObj.optJSONObject("ui_appearance")))
                                 val vObj = dataObj.optJSONObject("version_info")
                                 updateDetectedServerVersion(
                                     vObj?.optString("current_version", "")?.ifBlank {
@@ -690,11 +755,25 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onTriggerApkUpdate = { rel -> handleApkUpdateClick(rel) },
+                    activeThemeId = activeThemeId,
+                    activeInterfaceId = activeInterfaceId,
+                    themesCatalog = themesCatalog,
+                    onSelectTheme = { nextTid -> pushAppearanceUpdate(nextThemeId = nextTid) },
+                    onSelectInterface = { nextIid -> pushAppearanceUpdate(nextInterfaceId = nextIid) },
+                    onSyncThemesOta = {
+                        val targetUrl = activeUrl
+                        if (targetUrl.isNotBlank()) {
+                            lifecycleScope.launch {
+                                val updatedList = apiService.syncThemesCatalog(targetUrl)
+                                if (updatedList.isNotEmpty()) {
+                                    themesCatalog = updatedList
+                                }
+                            }
+                        }
+                    },
                     onThemeChanged = { nextTheme ->
                         if (nextTheme == "dark" || nextTheme == "light" || nextTheme == "system") {
-                            val persisted = if (nextTheme == "system") "" else nextTheme
-                            securePreferences.uiTheme = persisted
-                            uiThemePref = persisted
+                            pushAppearanceUpdate(nextColorMode = nextTheme)
                         }
                     },
                     onRefresh = { triggerDiscoveryAndRefresh(requestPermission = true) }

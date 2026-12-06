@@ -1,8 +1,12 @@
 package com.cminewar.recursoscockpit.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -10,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -19,9 +24,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cminewar.recursoscockpit.BuildConfig
 import com.cminewar.recursoscockpit.data.ApiService
+import com.cminewar.recursoscockpit.data.CANONICAL_ANDROID_INTERFACES
+import com.cminewar.recursoscockpit.data.DEFAULT_ANDROID_THEMES
 import com.cminewar.recursoscockpit.data.GithubAndroidReleaseInfo
+import com.cminewar.recursoscockpit.data.RemoteThemeItem
 import com.cminewar.recursoscockpit.data.SecurePreferences
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
+import com.cminewar.recursoscockpit.theme.parseThemeHexColor
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -524,6 +533,13 @@ fun NativeSystemTab(
     apkUpdateProgress: Int?,
     apkUpdateStatus: String,
     onTriggerApkUpdate: (GithubAndroidReleaseInfo) -> Unit,
+    activeThemeId: String = "alethia-matrix",
+    activeInterfaceId: String = "editorial-dock",
+    themesCatalog: List<RemoteThemeItem> = DEFAULT_ANDROID_THEMES,
+    isDarkTheme: Boolean = false,
+    onSelectTheme: (String) -> Unit = {},
+    onSelectInterface: (String) -> Unit = {},
+    onSyncThemesOta: () -> Unit = {},
     onThemeChanged: (String) -> Unit,
     onRescanServers: () -> Unit,
     onToast: (String) -> Unit
@@ -854,9 +870,180 @@ fun NativeSystemTab(
                 }
 
                 "prefs" -> {
+                    // 1. Selector de Interfaces (6 disposiciones compatibles con cualquier tema)
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                I18nDictionary.t(ctx, "more.interfaces.section_title", "Selector de Interfaces"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                I18nDictionary.t(
+                                    ctx,
+                                    "more.interfaces.section_desc",
+                                    "Cambia la estructura de navegación y densidad. Compatible con todos los temas y sincronizado desde el servidor."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            CANONICAL_ANDROID_INTERFACES.forEach { preset ->
+                                val selected = activeInterfaceId == preset.id
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.small)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 0.5.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            shape = MaterialTheme.shapes.small
+                                        )
+                                        .clickable {
+                                            onSelectInterface(preset.id)
+                                            onToast(I18nDictionary.t(ctx, preset.nameKey, preset.fallbackName))
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                I18nDictionary.t(ctx, preset.nameKey, preset.fallbackName),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                I18nDictionary.t(ctx, preset.descKey, preset.fallbackDesc),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (selected) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Icon(
+                                                Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Selector de Temas Visuales (compatible con las 6 interfaces)
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    I18nDictionary.t(ctx, "more.themes.visual_section_title", "Selector de Temas Visuales"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    onSyncThemesOta()
+                                    onToast(I18nDictionary.t(ctx, "more.themes.syncing", "Sincronizando temas OTA..."))
+                                }) {
+                                    Text(I18nDictionary.t(ctx, "more.themes.sync_btn", "Sincronizar OTA"), fontSize = 11.sp)
+                                }
+                            }
+                            Text(
+                                I18nDictionary.t(
+                                    ctx,
+                                    "more.themes.visual_section_desc",
+                                    "Paletas de color, formas y gráficas. Compatible con las 6 interfaces y sincronizado en todos los dispositivos."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            themesCatalog.forEach { themeItem ->
+                                val selected = activeThemeId == themeItem.id
+                                val pal = when (themeItem.colorModePolicy.lowercase()) {
+                                    "locked-dark" -> themeItem.darkPalette
+                                    "locked-light" -> themeItem.lightPalette
+                                    else -> if (isDarkTheme) themeItem.darkPalette else themeItem.lightPalette
+                                }
+                                val cCanvas = parseThemeHexColor(pal.canvas, MaterialTheme.colorScheme.background)
+                                val cSurface = parseThemeHexColor(pal.surface, MaterialTheme.colorScheme.surface)
+                                val cAccent = parseThemeHexColor(pal.accent, MaterialTheme.colorScheme.primary)
+
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.small)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 0.5.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            shape = MaterialTheme.shapes.small
+                                        )
+                                        .clickable {
+                                            onSelectTheme(themeItem.id)
+                                            onToast(themeItem.name)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cCanvas).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
+                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cSurface).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
+                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cAccent).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                themeItem.name,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (themeItem.description.isNotBlank()) {
+                                                Text(
+                                                    themeItem.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Esquema de color, Idioma OTA y Servidor
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(I18nDictionary.t(ctx, "more.appearance_title", "Apariencia Material You"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(I18nDictionary.t(ctx, "more.themes.color_mode", "Esquema de color"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             val curPref = securePreferences.uiTheme.ifBlank { "system" }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("system" to "Sistema", "light" to "Claro", "dark" to "Oscuro").forEach { (id, lbl) ->

@@ -47,6 +47,22 @@ class SecurePreferences(context: Context) {
         get() = prefs.getString(KEY_UI_THEME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_UI_THEME, value).apply()
 
+    var uiThemeId: String
+        get() = prefs.getString(KEY_UI_THEME_ID, "alethia-matrix") ?: "alethia-matrix"
+        set(value) = prefs.edit().putString(KEY_UI_THEME_ID, value).apply()
+
+    var uiInterfaceId: String
+        get() = prefs.getString(KEY_UI_INTERFACE_ID, "editorial-dock") ?: "editorial-dock"
+        set(value) = prefs.edit().putString(KEY_UI_INTERFACE_ID, value).apply()
+
+    var uiAppearanceUpdatedAt: Long
+        get() = prefs.getLong(KEY_UI_APPEARANCE_UPDATED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_UI_APPEARANCE_UPDATED_AT, value).apply()
+
+    var cachedThemesCatalogJson: String
+        get() = prefs.getString(KEY_CACHED_THEMES_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_THEMES_JSON, value).apply()
+
     var uiLocale: String
         get() = prefs.getString(KEY_UI_LOCALE, "") ?: ""
         set(value) = prefs.edit().putString(KEY_UI_LOCALE, value).apply()
@@ -66,6 +82,10 @@ class SecurePreferences(context: Context) {
         private const val KEY_WAN_DOMAIN = "wan_domain"
         private const val KEY_CERT_REVOKED = "cert_revoked"
         private const val KEY_UI_THEME = "ui_theme"
+        private const val KEY_UI_THEME_ID = "ui_theme_id"
+        private const val KEY_UI_INTERFACE_ID = "ui_interface_id"
+        private const val KEY_UI_APPEARANCE_UPDATED_AT = "ui_appearance_updated_at"
+        private const val KEY_CACHED_THEMES_JSON = "cached_themes_catalog_json"
         private const val KEY_UI_LOCALE = "ui_locale"
         private const val KEY_LAST_SERVER_VERSION = "last_server_version"
         private const val KEY_LAST_CONNECTED_URL = "last_connected_url"

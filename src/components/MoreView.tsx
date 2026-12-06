@@ -117,8 +117,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const { locale, supportedLocales, localeNames, otaSource, isSyncingLanguages, setLocale, syncFromGitHub, t } = useI18n();
   const {
     themes: themeCatalog,
+    interfaces: interfaceCatalog,
     activeThemeId,
+    activeInterfaceId,
     selectTheme,
+    selectInterface,
     otaSource: themesOtaSource,
     syncedAt: themesSyncedAt,
     packVersion: themesPackVersion,
@@ -1678,29 +1681,226 @@ export const MoreView: React.FC<MoreViewProps> = ({
         </div>
       )}
 
-      {/* 1b. Catálogo de Temas independientes con paquete único OTA desde GitHub */}
+      {/* 1b. Selector de Interfaces + Catálogo de Temas Visuales (100 % combinables y sincronizados) */}
       {subTab === 'themes' && (
         <div className="space-y-4">
+          {/* Bloque A: Selector de Interfaces (6 disposiciones compatibles con todos los temas) */}
+          <section className="cockpit-bento p-5" data-testid="interface-selector-section">
+            <div className="flex flex-col gap-2 pb-4 border-b border-slate-200/70 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    {t('more.interfaces.title')}
+                  </h2>
+                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    {interfaceCatalog.length} · {t('more.interfaces.synced_server')}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {t('more.interfaces.subtitle')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {interfaceCatalog.map((iface) => {
+                const isIfaceActive = iface.id === activeInterfaceId;
+                const ifaceName = t(iface.nameKey);
+                const ifaceDesc = t(iface.descKey);
+                const isDensePreview = iface.density === 'dense';
+                return (
+                  <button
+                    key={iface.id}
+                    type="button"
+                    data-testid={`interface-card-${iface.id}`}
+                    onClick={() => {
+                      selectInterface(iface.id);
+                      onNotify(`${t('more.interfaces.active_badge')}: ${ifaceName}`);
+                    }}
+                    className={`cockpit-subtile group flex flex-col justify-between gap-3 p-3.5 text-left transition-all cursor-pointer ${
+                      isIfaceActive
+                        ? 'ring-2 ring-[var(--accent)] border-[var(--accent)]'
+                        : 'hover:border-[var(--accent)]/50'
+                    }`}
+                  >
+                    <div className="space-y-2.5 w-full">
+                      {/* Mini-esquema estructural coloreado en vivo con el tema activo */}
+                      <div
+                        className="relative h-24 w-full overflow-hidden rounded-xl border p-2"
+                        style={{
+                          backgroundColor: 'var(--bg-canvas)',
+                          borderColor: isIfaceActive ? 'var(--accent)' : 'var(--border-hairline)',
+                        }}
+                      >
+                        {/* Cabecera superior */}
+                        <div
+                          className={`mx-auto mb-1.5 flex items-center justify-between rounded px-1.5 ${
+                            isDensePreview ? 'h-2.5' : 'h-3.5'
+                          }`}
+                          style={{
+                            backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                            border: '1px solid var(--border-hairline)',
+                            borderBottom:
+                              iface.id === 'tactical-corner'
+                                ? '2px solid var(--accent)'
+                                : '1px solid var(--border-hairline)',
+                          }}
+                        >
+                          <span className="h-1 w-8 rounded-full" style={{ backgroundColor: 'var(--text-primary)', opacity: 0.7 }} />
+                          <span className="h-1.5 w-3 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                        </div>
+
+                        {/* Navegación superior (top-command / kiosk-dense) */}
+                        {(iface.navPosition === 'top-tabs' || iface.navPosition === 'top-bar') && (
+                          <div
+                            className={`mb-1.5 grid grid-cols-5 gap-1 rounded px-1 py-0.5 ${
+                              isDensePreview ? 'h-2.5' : 'h-3.5'
+                            }`}
+                            style={{
+                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                              border: '1px solid var(--border-hairline)',
+                            }}
+                          >
+                            <span className="rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
+                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                          </div>
+                        )}
+
+                        {/* Cuerpo principal con posible barra izquierda o derecha */}
+                        <div className="flex h-[calc(100%-22px)] gap-1.5">
+                          {iface.navPosition === 'left-sidebar' && (
+                            <div
+                              className="flex w-7 shrink-0 flex-col gap-1 rounded p-1"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                                border: '1px solid var(--border-hairline)',
+                              }}
+                            >
+                              <span className="h-2 w-full rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
+                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            </div>
+                          )}
+
+                          <div
+                            className={`grid flex-1 ${
+                              isDensePreview ? 'grid-cols-3 gap-1' : 'grid-cols-2 gap-1.5'
+                            }`}
+                          >
+                            <div
+                              className="rounded border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                                borderColor: 'var(--border-hairline)',
+                              }}
+                            />
+                            <div
+                              className="rounded border"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                                borderColor: 'var(--border-hairline)',
+                              }}
+                            />
+                            {isDensePreview && (
+                              <div
+                                className="rounded border"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                                  borderColor: 'var(--border-hairline)',
+                                }}
+                              />
+                            )}
+                          </div>
+
+                          {iface.navPosition === 'right-rail' && (
+                            <div
+                              className="flex w-6 shrink-0 flex-col gap-1 rounded p-1"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                                border: '1px solid var(--border-hairline)',
+                                borderLeft: '2px solid var(--accent)',
+                              }}
+                            >
+                              <span className="h-2 w-full rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
+                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Dock inferior centrado (editorial-dock) */}
+                        {iface.navPosition === 'bottom-dock' && (
+                          <div
+                            className="absolute bottom-1.5 left-1/2 flex h-3.5 w-24 -translate-x-1/2 items-center justify-around rounded-full px-1.5"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                              border: '1px solid var(--border-strong)',
+                            }}
+                          >
+                            <span className="h-1.5 w-4 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                          </div>
+                        )}
+
+                        {/* Dock táctico en esquina inferior izquierda (tactical-corner GTA VI) */}
+                        {iface.navPosition === 'corner-dock' && (
+                          <div
+                            className="absolute bottom-1.5 left-2 flex h-3.5 items-center gap-1 rounded-lg px-1.5"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
+                              border: '1.5px solid var(--accent)',
+                            }}
+                          >
+                            <span className="h-1.5 w-4 rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
+                            <span className="h-1.5 w-2 rounded-sm opacity-40" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                            <span className="h-1.5 w-2 rounded-sm opacity-40" style={{ backgroundColor: 'var(--text-secondary)' }} />
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {ifaceName}
+                          </h3>
+                          {isIfaceActive && (
+                            <span className="cockpit-pill-lime inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold shrink-0">
+                              <Check className="h-3 w-3" />
+                              <span>{t('more.interfaces.active_badge')}</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                          {ifaceDesc}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Bloque B: Selector de Temas Visuales */}
           <section className="cockpit-bento p-5">
             <div className="flex flex-col gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="inline-flex items-center gap-2 font-display text-base font-semibold text-slate-900 dark:text-white">
                     <Palette className="h-4 w-4 text-[var(--accent)]" />
-                    <span>{t('themes.title')}</span>
+                    <span>{t('more.themes.visual_section_title')}</span>
                   </h2>
-                  <span className="cockpit-pill-cyan rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold">
-                    {t('themes.count_badge', { count: themeCatalog.length })}
-                  </span>
-                  <span className="cockpit-subtile rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200">
-                    {t('themes.pack_badge', { ver: themesPackVersion || '2.0.0' })}
-                  </span>
-                  <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold">
-                    {themesOtaSource === 'github' ? t('themes.ota_github') : t('themes.ota_local')}
+                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    {t('themes.count_badge', { count: themeCatalog.length })} · {t('themes.pack_badge', { ver: themesPackVersion || '2.0.0' })} · {themesOtaSource === 'github' ? t('themes.ota_github') : t('themes.ota_local')}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {t('themes.subtitle')}
+                  {t('more.themes.visual_section_subtitle')}
                 </p>
               </div>
 

@@ -69,6 +69,12 @@ from native_core import (
     i18n_t,
     sync_dictionary_ota,
 )
+from native_theme import (
+    CANONICAL_INTERFACES,
+    get_interface_display_desc,
+    get_interface_display_name,
+    hex_to_rgb01,
+)
 
 
 def _run_bg(fn, on_done=None):
@@ -4483,13 +4489,26 @@ class ProgramsView(Gtk.Box):
 class SystemView(Gtk.Box):
     """Vista Sistema: Actualizaciones SHA256, Certificados (JSONArray), Consola 24h tail + IA + VTE lazy, Manual buscable, Preferencias."""
 
-    def __init__(self, conn, on_toast, on_theme_change, on_reconnect_request, on_locale_changed=None):
+    def __init__(
+        self,
+        conn,
+        on_toast,
+        on_theme_change,
+        on_reconnect_request,
+        on_locale_changed=None,
+        theme_engine=None,
+        on_appearance_change=None,
+        on_sync_themes=None,
+    ):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
         self.on_theme_change = on_theme_change
         self.on_reconnect_request = on_reconnect_request
         self.on_locale_changed = on_locale_changed
+        self.theme_engine = theme_engine
+        self.on_appearance_change = on_appearance_change
+        self.on_sync_themes = on_sync_themes
         self._console_window = "live"
         self._console_level = "all"
         self._console_paused = False
@@ -4667,11 +4686,48 @@ class SystemView(Gtk.Box):
         self._render_manual()
         self.stack.add_named(man_box, "manual")
 
-        # --- 5. Preferencias ---
+        # --- 5. Preferencias (Selector de Interfaces + Selector de Temas + Esquema + Idioma + Red) ---
         pref_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        app_grp = Adw.PreferencesGroup(title="Apariencia GNOME / Libadwaita")
-        theme_row = Adw.ActionRow(title="Esquema de color", subtitle="Sigue el tema GNOME o fija claro/oscuro")
-        theme_bar, _ = _make_subtab_bar([("system", "Sistema"), ("light", "Claro"), ("dark", "Oscuro")], self._on_theme_pick)
+
+        self.iface_grp = Adw.PreferencesGroup(
+            title=i18n_t("more.interfaces.section_title", fallback="Selector de Interfaces"),
+            description=i18n_t(
+                "more.interfaces.section_desc",
+                fallback="Elige cómo se organiza la navegación y el espacio. Compatible con todos los temas visuales y sincronizado en todos los dispositivos.",
+            ),
+        )
+        self.iface_list = Gtk.ListBox()
+        self.iface_list.add_css_class("boxed-list")
+        self.iface_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.iface_grp.add(self.iface_list)
+        pref_box.append(self.iface_grp)
+
+        self.themes_grp = Adw.PreferencesGroup(
+            title=i18n_t("more.themes.visual_section_title", fallback="Selector de Temas Visuales"),
+            description=i18n_t(
+                "more.themes.visual_section_desc",
+                fallback="Personaliza la paleta cromática, superficies y colores de gráficas. Compatible con cualquier interfaz.",
+            ),
+        )
+        btn_sync_themes = Gtk.Button(label=i18n_t("more.themes.sync_btn", fallback="Sincronizar OTA"))
+        btn_sync_themes.set_valign(Gtk.Align.CENTER)
+        btn_sync_themes.connect("clicked", lambda _b: self.on_sync_themes() if callable(self.on_sync_themes) else None)
+        self.themes_grp.set_header_suffix(btn_sync_themes)
+        self.themes_list = Gtk.ListBox()
+        self.themes_list.add_css_class("boxed-list")
+        self.themes_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.themes_grp.add(self.themes_list)
+        pref_box.append(self.themes_grp)
+
+        app_grp = Adw.PreferencesGroup(title=i18n_t("more.subtabs.settings", fallback="Preferencias generales"))
+        theme_row = Adw.ActionRow(
+            title=i18n_t("more.themes.color_mode", fallback="Esquema de color"),
+            subtitle=i18n_t("more.themes.color_mode_desc", fallback="Sigue el sistema o fija modo claro u oscuro (en temas duales)"),
+        )
+        theme_bar, self._color_mode_btns = _make_subtab_bar(
+            [("system", "Sistema"), ("light", "Claro"), ("dark", "Oscuro")],
+            self._on_theme_pick,
+        )
         theme_row.add_suffix(theme_bar)
         app_grp.add(theme_row)
 
@@ -4715,6 +4771,101 @@ class SystemView(Gtk.Box):
         conn_grp.add(self.nodes_list)
         pref_box.append(conn_grp)
         self.stack.add_named(pref_box, "prefs")
+        self.refresh_appearance_selectors()
+
+    def _make_theme_swatch(self, bg_hex, surface_hex, accent_hex):
+        da = Gtk.DrawingArea()
+        da.set_content_width(48)
+        da.set_content_height(24)
+        da.set_valign(Gtk.Align.CENTER)
+        c_bg = hex_to_rgb01(bg_hex, (0.1, 0.1, 0.1))
+        c_surf = hex_to_rgb01(surface_hex, (0.2, 0.2, 0.2))
+        c_acc = hex_to_rgb01(accent_hex, (0.2, 0.6, 0.3))
+
+        def _draw(_area, cr, _w, _h):
+            for idx, col in enumerate((c_bg, c_surf, c_acc)):
+                cx = 9.0 + idx * 15.0
+                cy = 12.0
+                cr.set_source_rgb(*col)
+                cr.arc(cx, cy, 6.5, 0, 6.2831853)
+                cr.fill_preserve()
+                cr.set_source_rgba(0.5, 0.5, 0.5, 0.45)
+                cr.set_line_width(1.0)
+                cr.stroke()
+
+        da.set_draw_func(_draw)
+        return da
+
+    def refresh_appearance_selectors(self):
+        active_if = getattr(self.theme_engine, "active_interface_id", None) or self.conn.ui_interface_id or "editorial-dock"
+        active_th = getattr(self.theme_engine, "active_theme_id", None) or self.conn.ui_theme_id or "alethia-matrix"
+
+        # 1. Interfaces (6 disposiciones)
+        _clear_list_box(self.iface_list)
+        for item in CANONICAL_INTERFACES:
+            iid = item["id"]
+            is_cur = iid == active_if
+            row = Adw.ActionRow(
+                title=get_interface_display_name(iid),
+                subtitle=get_interface_display_desc(iid),
+            )
+            icon_img = Gtk.Image.new_from_icon_name(item.get("icon") or "view-grid-symbolic")
+            row.add_prefix(icon_img)
+            btn = Gtk.Button(
+                label=i18n_t("more.interfaces.active_badge", fallback="Activa")
+                if is_cur
+                else i18n_t("more.interfaces.apply_btn", fallback="Usar")
+            )
+            btn.set_valign(Gtk.Align.CENTER)
+            if is_cur:
+                btn.add_css_class("suggested-action")
+            btn.connect("clicked", lambda _b, target_id=iid: self._on_interface_pick(target_id))
+            row.add_suffix(btn)
+            self.iface_list.append(row)
+
+        # 2. Temas visuales
+        _clear_list_box(self.themes_list)
+        themes = self.theme_engine.list_themes() if self.theme_engine is not None else []
+        eff_dark = self.theme_engine.resolve_effective_dark() if self.theme_engine is not None else False
+        mode_key = "dark" if eff_dark else "light"
+        for t in themes:
+            tid = str(t.get("id") or "")
+            is_cur = tid == active_th
+            policy = str(t.get("colorModePolicy") or "dual").strip().lower()
+            p_mode = "dark" if policy == "locked-dark" else ("light" if policy == "locked-light" else mode_key)
+            np = (t.get("native_palette") or {}).get(p_mode) or {}
+            prev = (t.get("preview") or {}).get(p_mode) or {}
+            bg_h = np.get("canvas") or prev.get("bg") or "#111111"
+            surf_h = np.get("surface") or prev.get("surface") or "#222222"
+            acc_h = np.get("accent") or prev.get("accent") or "#1E6B38"
+
+            desc = str(t.get("description") or "")
+            if policy == "locked-dark":
+                desc = f"{desc} · Oscuro" if desc else "Solo oscuro"
+            elif policy == "locked-light":
+                desc = f"{desc} · Claro" if desc else "Solo claro"
+
+            row = Adw.ActionRow(title=str(t.get("name") or tid), subtitle=desc)
+            row.add_prefix(self._make_theme_swatch(bg_h, surf_h, acc_h))
+            btn = Gtk.Button(
+                label=i18n_t("more.themes.active", fallback="Activo")
+                if is_cur
+                else i18n_t("more.themes.apply", fallback="Aplicar")
+            )
+            btn.set_valign(Gtk.Align.CENTER)
+            if is_cur:
+                btn.add_css_class("suggested-action")
+            btn.connect("clicked", lambda _b, target_id=tid: self._on_visual_theme_pick(target_id))
+            row.add_suffix(btn)
+            self.themes_list.append(row)
+
+    def _on_interface_pick(self, interface_id):
+        if callable(self.on_appearance_change):
+            self.on_appearance_change(interface_id=interface_id)
+
+    def _on_visual_theme_pick(self, theme_id):
+        if callable(self.on_appearance_change):
+            self.on_appearance_change(theme_id=theme_id)
 
     def cleanup(self):
         if self._console_timer_id is not None:
@@ -4725,7 +4876,10 @@ class SystemView(Gtk.Box):
             self._console_timer_id = None
 
     def _on_theme_pick(self, mode):
-        self.on_theme_change(mode)
+        if callable(self.on_appearance_change):
+            self.on_appearance_change(color_mode=mode)
+        else:
+            self.on_theme_change(mode)
 
     def _spawn_vte_terminal(self):
         if self._vte_loaded or not (HAS_VTE and Vte is not None):

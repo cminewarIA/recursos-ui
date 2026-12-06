@@ -1429,6 +1429,12 @@ export interface MetricsPayload {
   telegram_bot?: Record<string, unknown>;
   system_errors_summary?: SystemErrorsSummary;
   auth_status?: AuthStatus;
+  ui_appearance?: {
+    theme_id: string;
+    interface_id: string;
+    color_mode: 'system' | 'light' | 'dark';
+    updated_at: number;
+  };
   version_info?: VersionInfo;
   custom_logos?: Record<string, string>;
   maps_engine?: string;

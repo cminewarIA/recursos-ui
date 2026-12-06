@@ -423,6 +423,9 @@ class ServerConnectionManager:
         self.wan_domain = os.environ.get("RECURSOS_WAN_DOMAIN", "").strip()
         self.is_revoked = False
         self.ui_theme = "system"  # system, light, dark
+        self.ui_theme_id = "alethia-matrix"
+        self.ui_interface_id = "editorial-dock"
+        self.ui_appearance_updated_at = 0
         self.ui_locale = "es"
         self.discovered_nodes = []
         self.github_release_info = None
@@ -450,6 +453,16 @@ class ServerConnectionManager:
                 theme = str(data.get("ui_theme") or "system").strip().lower()
                 if theme in ("system", "light", "dark"):
                     self.ui_theme = theme
+                tid = str(data.get("ui_theme_id") or "").strip().lower()
+                if tid:
+                    self.ui_theme_id = tid
+                iid = str(data.get("ui_interface_id") or "").strip().lower()
+                if iid:
+                    self.ui_interface_id = iid
+                try:
+                    self.ui_appearance_updated_at = int(data.get("ui_appearance_updated_at") or 0)
+                except Exception:
+                    self.ui_appearance_updated_at = 0
                 loc = str(data.get("ui_locale") or "es").strip().lower()
                 if loc:
                     self.ui_locale = loc
@@ -468,6 +481,9 @@ class ServerConnectionManager:
                     "wan_domain": self.wan_domain,
                     "is_revoked": self.is_revoked,
                     "ui_theme": self.ui_theme,
+                    "ui_theme_id": self.ui_theme_id,
+                    "ui_interface_id": self.ui_interface_id,
+                    "ui_appearance_updated_at": self.ui_appearance_updated_at,
                     "ui_locale": self.ui_locale,
                     "hardware_id": self.device_telemetry.get("hardware_id", ""),
                 }
@@ -496,6 +512,48 @@ class ServerConnectionManager:
             with self.lock:
                 self.ui_theme = mode
                 self._save_config()
+
+    def set_appearance_pref(self, theme_id=None, interface_id=None, color_mode=None, updated_at=None):
+        with self.lock:
+            if theme_id:
+                self.ui_theme_id = str(theme_id).strip().lower()
+            if interface_id:
+                self.ui_interface_id = str(interface_id).strip().lower()
+            if color_mode in ("system", "light", "dark"):
+                self.ui_theme = color_mode
+            if updated_at is not None:
+                try:
+                    self.ui_appearance_updated_at = max(self.ui_appearance_updated_at, int(updated_at))
+                except Exception:
+                    pass
+            self._save_config()
+
+    def fetch_themes_catalog(self):
+        return self.api_get("/api/themes", timeout=6.0)
+
+    def sync_themes_catalog(self):
+        return self.api_post("/api/themes/sync", {}, timeout=12.0)
+
+    def fetch_ui_appearance(self):
+        return self.api_get("/api/ui/appearance", timeout=4.0)
+
+    def push_ui_appearance(self, theme_id=None, interface_id=None, color_mode=None):
+        payload = {}
+        if theme_id:
+            payload["theme_id"] = str(theme_id).strip().lower()
+        if interface_id:
+            payload["interface_id"] = str(interface_id).strip().lower()
+        if color_mode in ("system", "light", "dark"):
+            payload["color_mode"] = color_mode
+        data, code = self.api_post("/api/ui/appearance", payload, timeout=5.0)
+        if code == 200 and isinstance(data, dict) and data.get("updated_at"):
+            self.set_appearance_pref(
+                theme_id=data.get("theme_id"),
+                interface_id=data.get("interface_id"),
+                color_mode=data.get("color_mode"),
+                updated_at=data.get("updated_at"),
+            )
+        return data, code
 
     def set_locale_pref(self, loc):
         clean = str(loc or "").strip().lower()

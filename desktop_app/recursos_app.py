@@ -45,6 +45,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from dex_controller import DexController
 from native_core import ServerConnectionManager, get_app_version, i18n_t
+from native_theme import NativeThemeEngine, normalize_interface_id
 from native_views import (
     DexView,
     EquipmentView,
@@ -77,7 +78,22 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
         self.set_default_size(1280, 840)
         self.set_size_request(360, 560)
-        self._apply_theme_mode(self.conn.ui_theme)
+        self.theme_engine = NativeThemeEngine()
+        self._active_interface_id = normalize_interface_id(self.conn.ui_interface_id)
+        self._active_shell_kind = None
+        self._split_view = None
+        self._nav_list = None
+        self._nav_rows = {}
+        self._nav_buttons = {}
+        self._nav_labels = {}
+        self._alerts_count = 0
+        self._status_subtitle = "—"
+        self.theme_engine.apply_to_gtk(
+            window=self,
+            theme_id=self.conn.ui_theme_id,
+            interface_id=self._active_interface_id,
+            color_mode=self.conn.ui_theme,
+        )
 
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
@@ -125,14 +141,73 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_theme_mode(self, mode):
-        sm = Adw.StyleManager.get_default()
-        if mode == "dark":
-            sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
-        elif mode == "light":
-            sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
-        else:
-            sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
-        self.conn.set_theme_pref(mode)
+        self._on_appearance_change(color_mode=mode)
+
+    def _on_appearance_change(self, theme_id=None, interface_id=None, color_mode=None, push_remote=True):
+        new_tid = str(theme_id).strip().lower() if theme_id else self.theme_engine.active_theme_id
+        new_iid = normalize_interface_id(interface_id) if interface_id else self._active_interface_id
+        new_mode = color_mode if color_mode in ("system", "light", "dark") else self.theme_engine.color_mode
+
+        layout_changed = new_iid != self._active_shell_kind
+        self._active_interface_id = new_iid
+        self.theme_engine.apply_to_gtk(
+            window=self,
+            theme_id=new_tid,
+            interface_id=new_iid,
+            color_mode=new_mode,
+        )
+        self.conn.set_appearance_pref(theme_id=new_tid, interface_id=new_iid, color_mode=new_mode)
+        if layout_changed and hasattr(self, "main_shell_host"):
+            self._rebuild_interface_shell(new_iid)
+        if hasattr(self, "view_system"):
+            self.view_system.refresh_appearance_selectors()
+        self.queue_draw()
+
+        if push_remote and self._is_authenticated:
+            def _push():
+                self.conn.push_ui_appearance(theme_id=new_tid, interface_id=new_iid, color_mode=new_mode)
+
+            threading.Thread(target=_push, daemon=True).start()
+
+    def _sync_themes_catalog_async(self, force_ota=False):
+        def _worker():
+            if force_ota:
+                self.conn.sync_themes_catalog()
+            data, code = self.conn.fetch_themes_catalog()
+            app_data, app_code = self.conn.fetch_ui_appearance()
+            return data if code == 200 else None, app_data if app_code == 200 else None
+
+        def _done(res):
+            cat_data, app_data = res
+            if isinstance(cat_data, dict) and isinstance(cat_data.get("themes"), list):
+                self.theme_engine.load_catalog(cat_data["themes"])
+                self.theme_engine.apply_to_gtk(window=self)
+                if hasattr(self, "view_system"):
+                    self.view_system.refresh_appearance_selectors()
+                if force_ota:
+                    self.show_toast(i18n_t("more.themes.synced_ok", fallback="Catálogo de temas sincronizado"))
+            if isinstance(app_data, dict):
+                self._apply_remote_appearance_if_newer(app_data)
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
+
+    def _apply_remote_appearance_if_newer(self, app_data):
+        if not isinstance(app_data, dict):
+            return
+        try:
+            remote_ts = int(app_data.get("updated_at") or 0)
+        except Exception:
+            remote_ts = 0
+        if remote_ts <= 0 or remote_ts <= int(self.conn.ui_appearance_updated_at or 0):
+            return
+        tid = str(app_data.get("theme_id") or self.theme_engine.active_theme_id).strip().lower()
+        iid = normalize_interface_id(app_data.get("interface_id") or self._active_interface_id)
+        cm = str(app_data.get("color_mode") or self.theme_engine.color_mode).strip().lower()
+        if cm not in ("system", "light", "dark"):
+            cm = self.theme_engine.color_mode
+        self.conn.set_appearance_pref(theme_id=tid, interface_id=iid, color_mode=cm, updated_at=remote_ts)
+        self._on_appearance_change(theme_id=tid, interface_id=iid, color_mode=cm, push_remote=False)
 
     def show_toast(self, message):
         def _do():
@@ -235,22 +310,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.root_stack.add_named(gate_root, "gate")
 
     def _build_main_shell(self):
-        self.split_view = Adw.NavigationSplitView()
-        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
-        bp.add_setter(self.split_view, "collapsed", True)
-        self.add_breakpoint(bp)
-
-        sidebar_toolbar = Adw.ToolbarView()
-        sidebar_hb = Adw.HeaderBar()
-        sidebar_hb.set_show_end_title_buttons(False)
-        sidebar_hb.set_title_widget(
-            Adw.WindowTitle(title=i18n_t("app.brand", fallback="Recursos"), subtitle=f"Ubuntu v{get_app_version()}")
-        )
-        sidebar_toolbar.add_top_bar(sidebar_hb)
-
-        self.nav_list = Gtk.ListBox()
-        self.nav_list.add_css_class("navigation-sidebar")
-        self.nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self._nav_specs = [
             ("inicio", "nav.inicio", "Inicio", "go-home-symbolic"),
             ("equipo", "nav.equipo", "Equipo", "computer-symbolic"),
@@ -259,56 +318,12 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("sistema", "nav.mas", "Sistema", "emblem-system-symbolic"),
             ("dex", "more.subtabs.dex", "Samsung DeX", "phone-symbolic"),
         ]
-        self._nav_rows = {}
-        self._nav_labels = {}
-        for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
-            row = Gtk.ListBoxRow()
-            row.nav_id = nav_id
-            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            hbox.set_margin_top(8)
-            hbox.set_margin_bottom(8)
-            hbox.set_margin_start(8)
-            hbox.set_margin_end(8)
-            hbox.append(Gtk.Image.new_from_icon_name(icon_name))
-            lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
-            hbox.append(lbl)
-            row.set_child(hbox)
-            self.nav_list.append(row)
-            self._nav_rows[nav_id] = row
-            self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
-
-        self.nav_list.connect("row-selected", self._on_nav_row_selected)
-        sidebar_sc = Gtk.ScrolledWindow()
-        sidebar_sc.set_child(self.nav_list)
-        sidebar_toolbar.set_content(sidebar_sc)
-        self.split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, i18n_t("nav.desktop_aria", fallback="Navegación")))
-
-        content_toolbar = Adw.ToolbarView()
-        content_hb = Adw.HeaderBar()
-        self.content_title = Adw.WindowTitle(title=i18n_t("nav.inicio", fallback="Inicio"), subtitle="—")
-        content_hb.set_title_widget(self.content_title)
-
-        self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        self.btn_refresh.set_tooltip_text(i18n_t("network.refresh", fallback="Actualizar") + " (Ctrl+R)")
-        self.btn_refresh.connect("clicked", lambda _b: self._poll_metrics_once(force=True))
-        content_hb.pack_end(self.btn_refresh)
-
-        self.btn_search = Gtk.Button.new_from_icon_name("system-search-symbolic")
-        self.btn_search.set_tooltip_text(i18n_t("search.quick_search", fallback="Búsqueda rápida") + " (Ctrl+K)")
-        self.btn_search.connect("clicked", lambda _b: self._open_global_search())
-        content_hb.pack_end(self.btn_search)
-
-        self.btn_alerts = Gtk.Button(label="0")
-        self.btn_alerts.add_css_class("warning")
-        self.btn_alerts.set_visible(False)
-        self.btn_alerts.connect("clicked", lambda _b: self.navigate_to("sistema", "console"))
-        content_hb.pack_end(self.btn_alerts)
-
-        content_toolbar.add_top_bar(content_hb)
 
         self.content_stack = Gtk.Stack()
         self.content_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.content_stack.set_transition_duration(150)
+        self.content_stack.set_hexpand(True)
+        self.content_stack.set_vexpand(True)
 
         self.view_overview = OverviewView(self.conn, self.show_toast, self.navigate_to)
         self.view_equipment = EquipmentView(self.conn, self.show_toast)
@@ -320,6 +335,9 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self._apply_theme_mode,
             self._reconnect_manual_host,
             on_locale_changed=self.refresh_i18n,
+            theme_engine=self.theme_engine,
+            on_appearance_change=self._on_appearance_change,
+            on_sync_themes=lambda: self._sync_themes_catalog_async(force_ota=True),
         )
         self.view_dex = DexView(self.dex, self.show_toast)
 
@@ -330,15 +348,230 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.content_stack.add_named(self.view_system, "sistema")
         self.content_stack.add_named(self.view_dex, "dex")
 
-        content_toolbar.set_content(self.content_stack)
-        self.split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
-        self.root_stack.add_named(self.split_view, "main")
+        self.main_shell_host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.main_shell_host.set_hexpand(True)
+        self.main_shell_host.set_vexpand(True)
+        self.root_stack.add_named(self.main_shell_host, "main")
+
+        self._rebuild_interface_shell(self._active_interface_id)
+
+    def _detach_content_stack(self):
+        parent = self.content_stack.get_parent()
+        if parent is None:
+            return
+        if isinstance(parent, Gtk.Overlay):
+            parent.set_child(None)
+        elif isinstance(parent, Adw.ToolbarView):
+            parent.set_content(None)
+        elif hasattr(parent, "remove"):
+            parent.remove(self.content_stack)
+        elif hasattr(parent, "set_child"):
+            parent.set_child(None)
+
+    def _make_header_bar(self, compact=False):
+        hb = Adw.HeaderBar()
+        cur_k, cur_fb = next(((k, fb) for nid, k, fb, _ic in self._nav_specs if nid == self._active_page), ("nav.inicio", "Inicio"))
+        self.content_title = Adw.WindowTitle(title=i18n_t(cur_k, fallback=cur_fb), subtitle=self._status_subtitle)
+        hb.set_title_widget(self.content_title)
+
+        self.btn_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self.btn_refresh.set_tooltip_text(i18n_t("network.refresh", fallback="Actualizar") + " (Ctrl+R)")
+        self.btn_refresh.connect("clicked", lambda _b: self._poll_metrics_once(force=True))
+        hb.pack_end(self.btn_refresh)
+
+        self.btn_search = Gtk.Button.new_from_icon_name("system-search-symbolic")
+        self.btn_search.set_tooltip_text(i18n_t("search.quick_search", fallback="Búsqueda rápida") + " (Ctrl+K)")
+        self.btn_search.connect("clicked", lambda _b: self._open_global_search())
+        hb.pack_end(self.btn_search)
+
+        self.btn_alerts = Gtk.Button(label=f"⚠ {self._alerts_count}" if self._alerts_count > 0 else "0")
+        self.btn_alerts.add_css_class("warning")
+        self.btn_alerts.set_visible(self._alerts_count > 0)
+        self.btn_alerts.connect("clicked", lambda _b: self.navigate_to("sistema", "console"))
+        hb.pack_end(self.btn_alerts)
+        if compact:
+            hb.set_centering_policy(Adw.CenteringPolicy.LOOSE)
+        return hb
+
+    def _make_nav_button_bar(self, orientation=Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-top-tabs"):
+        bar = Gtk.Box(orientation=orientation, spacing=4 if compact_labels else 6)
+        bar.add_css_class(css_class)
+        for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
+            btn = Gtk.Button()
+            btn.add_css_class("cockpit-nav-btn")
+            btn.set_tooltip_text(i18n_t(i18n_k, fallback=fallback))
+            inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            inner.set_halign(Gtk.Align.START if orientation == Gtk.Orientation.VERTICAL else Gtk.Align.CENTER)
+            inner.append(Gtk.Image.new_from_icon_name(icon_name))
+            lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
+            inner.append(lbl)
+            btn.set_child(inner)
+            btn.connect("clicked", lambda _b, nid=nav_id: self._select_nav_page(nid))
+            bar.append(btn)
+            self._nav_buttons[nav_id] = btn
+            self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
+        return bar
+
+    def _rebuild_interface_shell(self, interface_id):
+        iid = normalize_interface_id(interface_id)
+        self._active_shell_kind = iid
+        self._detach_content_stack()
+        self._split_view = None
+        self._nav_list = None
+        self._nav_rows = {}
+        self._nav_buttons = {}
+        self._nav_labels = {}
+
+        child = self.main_shell_host.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.main_shell_host.remove(child)
+            child = nxt
+
+        # Reset margins on content_stack
+        self.content_stack.set_margin_bottom(0)
+        self.content_stack.set_margin_top(0)
+        self.content_stack.set_margin_start(0)
+        self.content_stack.set_margin_end(0)
+
+        if iid == "pro-sidebar":
+            split_view = Adw.NavigationSplitView()
+            split_view.set_vexpand(True)
+            split_view.set_hexpand(True)
+            sidebar_toolbar = Adw.ToolbarView()
+            sidebar_hb = Adw.HeaderBar()
+            sidebar_hb.set_show_end_title_buttons(False)
+            sidebar_hb.set_title_widget(
+                Adw.WindowTitle(title=i18n_t("app.brand", fallback="Recursos"), subtitle=f"Ubuntu v{get_app_version()}")
+            )
+            sidebar_toolbar.add_top_bar(sidebar_hb)
+
+            nav_list = Gtk.ListBox()
+            nav_list.add_css_class("navigation-sidebar")
+            nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
+                row = Gtk.ListBoxRow()
+                row.nav_id = nav_id
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                hbox.set_margin_top(8)
+                hbox.set_margin_bottom(8)
+                hbox.set_margin_start(8)
+                hbox.set_margin_end(8)
+                hbox.append(Gtk.Image.new_from_icon_name(icon_name))
+                lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
+                hbox.append(lbl)
+                row.set_child(hbox)
+                nav_list.append(row)
+                self._nav_rows[nav_id] = row
+                self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
+            nav_list.connect("row-selected", self._on_nav_row_selected)
+            sidebar_sc = Gtk.ScrolledWindow()
+            sidebar_sc.set_child(nav_list)
+            sidebar_toolbar.set_content(sidebar_sc)
+            split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, i18n_t("nav.desktop_aria", fallback="Navegación")))
+
+            content_toolbar = Adw.ToolbarView()
+            content_toolbar.add_top_bar(self._make_header_bar())
+            content_toolbar.set_content(self.content_stack)
+            split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
+
+            self._split_view = split_view
+            self._nav_list = nav_list
+            self.main_shell_host.append(split_view)
+
+        elif iid == "editorial-dock":
+            tb = Adw.ToolbarView()
+            tb.set_vexpand(True)
+            tb.add_top_bar(self._make_header_bar())
+            overlay = Gtk.Overlay()
+            overlay.set_vexpand(True)
+            overlay.set_hexpand(True)
+            self.content_stack.set_margin_bottom(64)
+            overlay.set_child(self.content_stack)
+
+            dock = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-editorial-dock")
+            dock.set_halign(Gtk.Align.CENTER)
+            dock.set_valign(Gtk.Align.END)
+            dock.set_margin_bottom(14)
+            overlay.add_overlay(dock)
+            tb.set_content(overlay)
+            self.main_shell_host.append(tb)
+
+        elif iid == "tactical-corner":
+            tb = Adw.ToolbarView()
+            tb.set_vexpand(True)
+            tb.add_top_bar(self._make_header_bar(compact=True))
+            overlay = Gtk.Overlay()
+            overlay.set_vexpand(True)
+            overlay.set_hexpand(True)
+            self.content_stack.set_margin_bottom(64)
+            overlay.set_child(self.content_stack)
+
+            dock = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=True, css_class="cockpit-corner-dock")
+            dock.set_halign(Gtk.Align.START)
+            dock.set_valign(Gtk.Align.END)
+            dock.set_margin_start(16)
+            dock.set_margin_bottom(14)
+            overlay.add_overlay(dock)
+            tb.set_content(overlay)
+            self.main_shell_host.append(tb)
+
+        elif iid == "top-command":
+            tb = Adw.ToolbarView()
+            tb.set_vexpand(True)
+            tb.add_top_bar(self._make_header_bar(compact=True))
+            top_strip = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-top-tabs")
+            top_strip.set_halign(Gtk.Align.FILL)
+            tb.add_top_bar(top_strip)
+            tb.set_content(self.content_stack)
+            self.main_shell_host.append(tb)
+
+        elif iid == "right-modular":
+            tb = Adw.ToolbarView()
+            tb.set_vexpand(True)
+            tb.add_top_bar(self._make_header_bar())
+            split_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            split_box.set_hexpand(True)
+            split_box.set_vexpand(True)
+            split_box.append(self.content_stack)
+
+            right_rail = self._make_nav_button_bar(Gtk.Orientation.VERTICAL, compact_labels=False, css_class="cockpit-right-rail")
+            right_rail.set_size_request(192, -1)
+            right_rail.set_vexpand(True)
+            split_box.append(right_rail)
+            tb.set_content(split_box)
+            self.main_shell_host.append(tb)
+
+        else:  # kiosk-dense
+            tb = Adw.ToolbarView()
+            tb.set_vexpand(True)
+            hb = self._make_header_bar(compact=True)
+            tb.add_top_bar(hb)
+            kiosk_strip = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=True, css_class="cockpit-kiosk-bar")
+            kiosk_strip.set_halign(Gtk.Align.FILL)
+            tb.add_top_bar(kiosk_strip)
+            tb.set_content(self.content_stack)
+            self.main_shell_host.append(tb)
+
+        self._sync_nav_selection(self._active_page)
+        self.content_stack.set_visible_child_name(self._active_page)
+
+    def _sync_nav_selection(self, nav_id):
+        if self._nav_list is not None and nav_id in self._nav_rows:
+            cur_row = self._nav_list.get_selected_row()
+            if cur_row is not self._nav_rows[nav_id]:
+                self._nav_list.select_row(self._nav_rows[nav_id])
+        for nid, btn in self._nav_buttons.items():
+            if nid == nav_id:
+                btn.add_css_class("cockpit-nav-active")
+            else:
+                btn.remove_css_class("cockpit-nav-active")
 
     def refresh_i18n(self):
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
-        for nav_id, (lbl, key, fb) in self._nav_labels.items():
+        for _nav_id, (lbl, key, fb) in self._nav_labels.items():
             lbl.set_text(i18n_t(key, fallback=fb))
-        cur_lbl, cur_k, cur_fb = self._nav_labels.get(self._active_page, (None, "nav.inicio", "Inicio"))
+        _cur_lbl, cur_k, cur_fb = self._nav_labels.get(self._active_page, (None, "nav.inicio", "Inicio"))
         self.content_title.set_title(i18n_t(cur_k, fallback=cur_fb))
         self.btn_refresh.set_tooltip_text(i18n_t("network.refresh", fallback="Actualizar") + " (Ctrl+R)")
         self.btn_search.set_tooltip_text(i18n_t("search.quick_search", fallback="Búsqueda rápida") + " (Ctrl+K)")
@@ -349,13 +582,13 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
                     v.refresh_i18n()
                 except Exception:
                     pass
+        if hasattr(self.view_system, "refresh_appearance_selectors"):
+            self.view_system.refresh_appearance_selectors()
         if self._last_metrics:
             self.view_overview.update_metrics(self._last_metrics)
 
     def navigate_to(self, nav_id, subtab_id=None, search_query=None):
-        row = self._nav_rows.get(nav_id)
-        if row is not None:
-            self.nav_list.select_row(row)
+        self._select_nav_page(nav_id)
         if subtab_id:
             if nav_id == "equipo":
                 self.view_equipment.select_subtab(subtab_id)
@@ -368,11 +601,9 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         elif search_query and nav_id == "programas":
             self.view_programs.set_search_filter(search_query)
 
-    def _on_nav_row_selected(self, _lb, row):
-        if row is None:
-            return
-        nav_id = getattr(row, "nav_id", "inicio")
+    def _select_nav_page(self, nav_id):
         self._active_page = nav_id
+        self._sync_nav_selection(nav_id)
         self.content_stack.set_visible_child_name(nav_id)
         _lbl, key, fb = self._nav_labels.get(nav_id, (None, "app.brand", "Recursos"))
         self.content_title.set_title(i18n_t(key, fallback=fb))
@@ -395,7 +626,15 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         elif nav_id == "sistema":
             if self._last_metrics:
                 self.view_system.update_metrics(self._last_metrics)
-        self.split_view.set_show_content(True)
+        if self._split_view is not None:
+            self._split_view.set_show_content(True)
+
+    def _on_nav_row_selected(self, _lb, row):
+        if row is None:
+            return
+        nav_id = getattr(row, "nav_id", "inicio")
+        if nav_id != self._active_page or self.content_stack.get_visible_child_name() != nav_id:
+            self._select_nav_page(nav_id)
 
     def _open_global_search(self):
         dlg = Adw.Window(transient_for=self, modal=True, title=i18n_t("search.quick_search", fallback="Búsqueda global"))
@@ -656,9 +895,11 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._is_authenticated = True
         self._consecutive_net_failures = 0
         self.root_stack.set_visible_child_name("main")
-        self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
+        self._status_subtitle = f"{self.conn.connection_mode} · {self.conn.active_url}"
+        self.content_title.set_subtitle(self._status_subtitle)
         if not preserve_view:
             self.navigate_to(self._active_page)
+        self._sync_themes_catalog_async(force_ota=False)
         self._poll_metrics_once(force=True)
         if self._poll_timer_id is None:
             self._poll_timer_id = GLib.timeout_add(3000, self._on_poll_tick)
@@ -713,10 +954,14 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
             self._consecutive_net_failures = 0
             self._last_metrics = data
-            self.content_title.set_subtitle(f"{self.conn.connection_mode} · {self.conn.active_url}")
+            self._status_subtitle = f"{self.conn.connection_mode} · {self.conn.active_url}"
+            self.content_title.set_subtitle(self._status_subtitle)
+            if isinstance(data.get("ui_appearance"), dict):
+                self._apply_remote_appearance_if_newer(data["ui_appearance"])
 
             sys_errs = data.get("system_errors_summary") or data.get("system_errors") or {}
             err_cnt = int(sys_errs.get("total_errors") or sys_errs.get("total") or 0)
+            self._alerts_count = err_cnt
             if err_cnt > 0:
                 self.btn_alerts.set_label(f"⚠ {err_cnt}")
                 self.btn_alerts.set_tooltip_text(

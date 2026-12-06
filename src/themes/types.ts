@@ -21,6 +21,128 @@ export type ThemeEffectType = 'matrix-telemetry' | 'snowfall' | 'cyber-grid' | '
 
 export type ThemeChartLineStyle = 'smooth' | 'crisp' | 'neon';
 
+export type InterfaceId =
+  | 'editorial-dock'
+  | 'pro-sidebar'
+  | 'tactical-corner'
+  | 'top-command'
+  | 'right-modular'
+  | 'kiosk-dense';
+
+export type InterfaceDensity = 'comfortable' | 'dense';
+
+export interface InterfaceDefinition {
+  id: InterfaceId;
+  navPosition: ThemeNavPosition;
+  headerStyle: ThemeHeaderStyle;
+  density: InterfaceDensity;
+  nameKey: string;
+  descKey: string;
+  name: LocalizedStringMap;
+  description: LocalizedStringMap;
+}
+
+export interface UiAppearanceSyncPayload {
+  theme_id: string;
+  interface_id: InterfaceId;
+  color_mode: 'system' | 'light' | 'dark';
+  updated_at: number;
+}
+
+export const DEFAULT_INTERFACE_ID: InterfaceId = 'editorial-dock';
+
+export const CANONICAL_INTERFACES: InterfaceDefinition[] = [
+  {
+    id: 'editorial-dock',
+    navPosition: 'bottom-dock',
+    headerStyle: 'editorial',
+    density: 'comfortable',
+    nameKey: 'more.interfaces.editorial_dock.name',
+    descKey: 'more.interfaces.editorial_dock.desc',
+    name: { es: 'Dock Flotante Editorial', en: 'Editorial Floating Dock' },
+    description: {
+      es: 'Dock inferior flotante clásico, cabecera editorial y espaciado equilibrado.',
+      en: 'Classic floating bottom dock, editorial header, and balanced spacing.',
+    },
+  },
+  {
+    id: 'pro-sidebar',
+    navPosition: 'left-sidebar',
+    headerStyle: 'minimal',
+    density: 'comfortable',
+    nameKey: 'more.interfaces.pro_sidebar.name',
+    descKey: 'more.interfaces.pro_sidebar.desc',
+    name: { es: 'Panel Lateral Pro', en: 'Pro Left Sidebar' },
+    description: {
+      es: 'Barra lateral izquierda fija con acceso inmediato y cabecera minimalista.',
+      en: 'Persistent left sidebar with quick section switching and clean top bar.',
+    },
+  },
+  {
+    id: 'tactical-corner',
+    navPosition: 'corner-dock',
+    headerStyle: 'hud-tactical',
+    density: 'comfortable',
+    nameKey: 'more.interfaces.tactical_corner.name',
+    descKey: 'more.interfaces.tactical_corner.desc',
+    name: { es: 'Cockpit Táctico GTA VI', en: 'GTA VI Tactical Cockpit' },
+    description: {
+      es: 'Dock táctico en esquina inferior izquierda y cabecera HUD condensada.',
+      en: 'Compact tactical corner dock at bottom-left with condensed HUD header.',
+    },
+  },
+  {
+    id: 'top-command',
+    navPosition: 'top-tabs',
+    headerStyle: 'classic-compact',
+    density: 'comfortable',
+    nameKey: 'more.interfaces.top_command.name',
+    descKey: 'more.interfaces.top_command.desc',
+    name: { es: 'Barra Superior Compacta', en: 'Compact Top Command Bar' },
+    description: {
+      es: 'Pestañas horizontales arriba para liberar todo el ancho de tablas y gráficas.',
+      en: 'Horizontal top tabs freeing full width for telemetry tables and charts.',
+    },
+  },
+  {
+    id: 'right-modular',
+    navPosition: 'right-rail',
+    headerStyle: 'editorial',
+    density: 'comfortable',
+    nameKey: 'more.interfaces.right_modular.name',
+    descKey: 'more.interfaces.right_modular.desc',
+    name: { es: 'Vista Dividida Modular', en: 'Modular Split View' },
+    description: {
+      es: 'Raíl vertical de navegación a la derecha priorizando el lienzo principal.',
+      en: 'Right-hand vertical navigation rail keeping full focus on the main canvas.',
+    },
+  },
+  {
+    id: 'kiosk-dense',
+    navPosition: 'top-bar',
+    headerStyle: 'minimal',
+    density: 'dense',
+    nameKey: 'more.interfaces.kiosk_dense.name',
+    descKey: 'more.interfaces.kiosk_dense.desc',
+    name: { es: 'Modo Kiosco · Cuadrícula Densa', en: 'Kiosk Mode · Dense Grid' },
+    description: {
+      es: 'Cromo mínimo y cuadrícula compacta para maximizar datos visibles en pantalla.',
+      en: 'Minimal chrome and compact grid maximizing live telemetry visible on screen.',
+    },
+  },
+];
+
+const ALLOWED_INTERFACE_ID_SET = new Set<string>(CANONICAL_INTERFACES.map((i) => i.id));
+
+export function isValidInterfaceId(val: unknown): val is InterfaceId {
+  return typeof val === 'string' && ALLOWED_INTERFACE_ID_SET.has(val.trim().toLowerCase());
+}
+
+export function getInterfaceDefinition(id: string | undefined | null): InterfaceDefinition {
+  const clean = String(id || '').trim().toLowerCase();
+  return CANONICAL_INTERFACES.find((i) => i.id === clean) || CANONICAL_INTERFACES[0];
+}
+
 export interface MatrixEffectPalette {
   baseFill?: string;
   fadeAlpha?: number;
@@ -117,9 +239,11 @@ export interface ThemeCatalogResponse {
   pack_file?: string;
   pack_sha256?: string;
   default_theme: string;
+  default_interface?: InterfaceId;
   source: 'local' | 'github';
   synced_at?: number | null;
   github_base_url?: string;
+  interfaces?: InterfaceDefinition[];
   assets?: Record<string, string>;
   themes: ThemeDefinition[];
 }

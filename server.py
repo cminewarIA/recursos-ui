@@ -84,15 +84,30 @@ except ImportError:
 
 try:
     from themes_catalog import (
+        DEFAULT_INTERFACE_ID,
+        get_interfaces_catalog,
         get_single_theme_payload,
         get_theme_pack_bytes,
         get_themes_catalog_payload,
+        is_valid_interface_id,
+        is_valid_theme_id,
         start_background_themes_ota_sync,
         sync_themes_from_github,
     )
 except ImportError:
+    DEFAULT_INTERFACE_ID = "editorial-dock"
+
+    def get_interfaces_catalog():
+        return []
+
+    def is_valid_interface_id(interface_id):
+        return interface_id in ("editorial-dock", "pro-sidebar", "tactical-corner", "top-command", "right-modular", "kiosk-dense")
+
+    def is_valid_theme_id(theme_id):
+        return bool(isinstance(theme_id, str) and re.match(r"^[a-z0-9][a-z0-9_-]{0,63}$", theme_id.strip()))
+
     def get_themes_catalog_payload(base_dir=None):
-        return {"ok": True, "schema_version": 2, "default_theme": "alethia-matrix", "source": "local", "assets": {}, "themes": []}
+        return {"ok": True, "schema_version": 2, "default_theme": "alethia-matrix", "default_interface": DEFAULT_INTERFACE_ID, "source": "local", "interfaces": [], "assets": {}, "themes": []}
 
     def get_single_theme_payload(theme_id, base_dir=None):
         return None
@@ -3245,6 +3260,15 @@ def init_geoip_history_db():
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_service_console_logs_ts ON service_console_logs(ts DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS ui_appearance_prefs (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    theme_id TEXT NOT NULL DEFAULT 'alethia-matrix',
+                    interface_id TEXT NOT NULL DEFAULT 'editorial-dock',
+                    color_mode TEXT NOT NULL DEFAULT 'system',
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                )
+            """)
             conn.commit()
             _TELEMETRY_HISTORY_INITIALIZED = True
         except Exception as e:
@@ -3255,6 +3279,118 @@ def init_geoip_history_db():
                     conn.close()
                 except Exception:
                     pass
+
+
+_UI_APPEARANCE_LOCK = threading.Lock()
+_UI_APPEARANCE_CACHE = None
+
+
+def get_ui_appearance_pref():
+    """Devuelve la combinación sincronizada global de Tema + Interfaz + Modo Claro/Oscuro."""
+    global _UI_APPEARANCE_CACHE
+    with _UI_APPEARANCE_LOCK:
+        if _UI_APPEARANCE_CACHE is not None:
+            return dict(_UI_APPEARANCE_CACHE)
+    init_geoip_history_db()
+    default_pref = {
+        "theme_id": "alethia-matrix",
+        "interface_id": DEFAULT_INTERFACE_ID,
+        "color_mode": "system",
+        "updated_at": 0,
+    }
+    conn = None
+    try:
+        conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+        row = conn.execute(
+            "SELECT theme_id, interface_id, color_mode, updated_at FROM ui_appearance_prefs WHERE id = 1"
+        ).fetchone()
+        if row:
+            tid = str(row[0] or "alethia-matrix").strip().lower()
+            iid = str(row[1] or DEFAULT_INTERFACE_ID).strip().lower()
+            cm = str(row[2] or "system").strip().lower()
+            pref = {
+                "theme_id": tid if is_valid_theme_id(tid) else "alethia-matrix",
+                "interface_id": iid if is_valid_interface_id(iid) else DEFAULT_INTERFACE_ID,
+                "color_mode": cm if cm in ("system", "light", "dark") else "system",
+                "updated_at": int(row[3] or 0),
+            }
+        else:
+            pref = default_pref
+    except Exception:
+        pref = default_pref
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    with _UI_APPEARANCE_LOCK:
+        _UI_APPEARANCE_CACHE = dict(pref)
+    return dict(pref)
+
+
+def set_ui_appearance_pref(theme_id=None, interface_id=None, color_mode=None):
+    """Actualiza y persiste la apariencia global sincronizada en recursos_history.db."""
+    global _UI_APPEARANCE_CACHE
+    current = get_ui_appearance_pref()
+    next_theme = current["theme_id"]
+    next_iface = current["interface_id"]
+    next_mode = current["color_mode"]
+
+    if theme_id is not None:
+        cand_t = str(theme_id).strip().lower()
+        if not is_valid_theme_id(cand_t):
+            return False, "Identificador de tema inválido.", current
+        next_theme = cand_t
+    if interface_id is not None:
+        cand_i = str(interface_id).strip().lower()
+        if not is_valid_interface_id(cand_i):
+            return False, "Identificador de interfaz inválido.", current
+        next_iface = cand_i
+    if color_mode is not None:
+        cand_m = str(color_mode).strip().lower()
+        if cand_m not in ("system", "light", "dark"):
+            return False, "Modo de color inválido.", current
+        next_mode = cand_m
+
+    now_ms = int(time.time() * 1000)
+    if now_ms <= int(current.get("updated_at") or 0):
+        now_ms = int(current.get("updated_at") or 0) + 1
+
+    new_pref = {
+        "theme_id": next_theme,
+        "interface_id": next_iface,
+        "color_mode": next_mode,
+        "updated_at": now_ms,
+    }
+    init_geoip_history_db()
+    conn = None
+    try:
+        conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+        conn.execute(
+            """
+            INSERT INTO ui_appearance_prefs (id, theme_id, interface_id, color_mode, updated_at)
+            VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                theme_id = excluded.theme_id,
+                interface_id = excluded.interface_id,
+                color_mode = excluded.color_mode,
+                updated_at = excluded.updated_at
+            """,
+            (next_theme, next_iface, next_mode, now_ms),
+        )
+        conn.commit()
+    except Exception as e:
+        return False, f"Error guardando apariencia: {e}", current
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    with _UI_APPEARANCE_LOCK:
+        _UI_APPEARANCE_CACHE = dict(new_pref)
+    return True, "Apariencia sincronizada.", new_pref
 
 
 SERVICE_CONSOLE_RETENTION_SECONDS = 86400  # 24 horas máximo en recursos_history.db
@@ -18580,9 +18716,10 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 "device_name": auth["device_info"]["name"] if auth.get("device_info") else "Dispositivo Local"
             }
 
+            ui_appearance_obj = get_ui_appearance_pref()
             accept_enc = (self.headers.get('Accept-Encoding') or '').lower()
             wants_gzip = 'gzip' in accept_enc
-            auth_cache_key = f"{auth_status_obj['client_ip']}|{req_domain}|{auth_status_obj['is_trusted']}|{auth_status_obj['token']}"
+            auth_cache_key = f"{auth_status_obj['client_ip']}|{req_domain}|{auth_status_obj['is_trusted']}|{auth_status_obj['token']}|{ui_appearance_obj['updated_at']}"
 
             out_bytes = None
             is_gzipped = False
@@ -18607,7 +18744,14 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     else:
                         base_bytes = _METRICS_SERIALIZED_CACHE.get("base_bytes")
                         if base_bytes and base_bytes.endswith(b"}"):
-                            raw_v = base_bytes[:-1] + b', "auth_status": ' + json.dumps(auth_status_obj).encode('utf-8') + b'}'
+                            raw_v = (
+                                base_bytes[:-1]
+                                + b', "auth_status": '
+                                + json.dumps(auth_status_obj).encode('utf-8')
+                                + b', "ui_appearance": '
+                                + json.dumps(ui_appearance_obj).encode('utf-8')
+                                + b'}'
+                            )
                             gz_v = gzip.compress(raw_v, compresslevel=4) if wants_gzip else None
                             variants_dict = _METRICS_SERIALIZED_CACHE.setdefault("variants", {})
                             if len(variants_dict) >= 64:
@@ -18633,7 +18777,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         with CUSTOM_LOGOS_LOCK:
                             base_payload["custom_logos"] = load_custom_logos()
                     base_bytes = json.dumps(base_payload).encode('utf-8')
-                    raw_v = base_bytes[:-1] + b', "auth_status": ' + json.dumps(auth_status_obj).encode('utf-8') + b'}' if base_bytes.endswith(b"}") else json.dumps({**base_payload, "auth_status": auth_status_obj}).encode('utf-8')
+                    raw_v = (
+                        base_bytes[:-1]
+                        + b', "auth_status": '
+                        + json.dumps(auth_status_obj).encode('utf-8')
+                        + b', "ui_appearance": '
+                        + json.dumps(ui_appearance_obj).encode('utf-8')
+                        + b'}'
+                        if base_bytes.endswith(b"}")
+                        else json.dumps({**base_payload, "auth_status": auth_status_obj, "ui_appearance": ui_appearance_obj}).encode('utf-8')
+                    )
                     gz_v = gzip.compress(raw_v, compresslevel=4) if wants_gzip else None
                     _METRICS_SERIALIZED_CACHE.clear()
                     _METRICS_SERIALIZED_CACHE.update({
@@ -18987,6 +19140,29 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.send_security_headers()
             if auth["is_trusted"] and auth.get("new_token"):
                 self.send_header('Set-Cookie', get_cookie_header_value(self, auth["new_token"]))
+            self.send_header('Content-Length', str(len(out_bytes)))
+            self.end_headers()
+            self.wfile.write(out_bytes)
+            return
+
+        # 1b-appearance. PREFERENCIA GLOBAL SINCRONIZADA DE TEMA + INTERFAZ (Web / Ubuntu / Android)
+        elif clean_path == "/api/ui/appearance":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            pref = get_ui_appearance_pref()
+            payload = {
+                "ok": True,
+                **pref,
+                "interfaces": get_interfaces_catalog(),
+            }
+            out_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
             self.send_header('Content-Length', str(len(out_bytes)))
             self.end_headers()
             self.wfile.write(out_bytes)
@@ -20163,6 +20339,37 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             catalog["sync_result"] = sync_res
             resp = json.dumps(catalog, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        if clean_path == "/api/ui/appearance":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            try:
+                content_len = min(16384, max(0, int(self.headers.get("Content-Length", "0"))))
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+                body = json.loads(raw_body.decode("utf-8") or "{}")
+                if not isinstance(body, dict):
+                    body = {}
+            except Exception:
+                body = {}
+            ok, msg, pref = set_ui_appearance_pref(
+                theme_id=body.get("theme_id") if "theme_id" in body else None,
+                interface_id=body.get("interface_id") if "interface_id" in body else None,
+                color_mode=body.get("color_mode") if "color_mode" in body else None,
+            )
+            resp_obj = {"ok": ok, "message": msg, **pref}
+            resp = json.dumps(resp_obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(200 if ok else 400)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
             self.send_security_headers()

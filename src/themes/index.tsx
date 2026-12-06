@@ -5,16 +5,25 @@ import { ThemeMode } from '../types/telemetry';
 import { buildApiHeaders, detectNativeEnvironment } from '../utils/api';
 import {
   ALLOWED_THEME_CSS_TOKENS,
+  CANONICAL_INTERFACES,
+  DEFAULT_INTERFACE_ID,
   getActiveThemeModeTokens,
+  getInterfaceDefinition,
+  InterfaceDefinition,
+  InterfaceId,
   isSafeGoogleFontsQuery,
+  isValidInterfaceId,
   resolveThemeEffectiveMode,
   sanitizeAssetsMap,
   sanitizeClientThemeDefinition,
   ThemeCatalogResponse,
   ThemeDefinition,
+  UiAppearanceSyncPayload,
 } from './types';
 
 const STORAGE_THEME_ID_KEY = 'recursos_theme_id';
+const STORAGE_INTERFACE_ID_KEY = 'recursos_interface_id';
+const STORAGE_APPEARANCE_TS_KEY = 'recursos_appearance_updated_at';
 const STORAGE_THEME_MODE_KEY = 'recursos_theme';
 const STORAGE_THEMES_OTA_CACHE_KEY = 'recursos_themes_ota_cache_v2';
 const GITHUB_THEMES_BASE_URL = 'https://raw.githubusercontent.com/cminewarIA/recursos-ui/main/themes';
@@ -57,20 +66,26 @@ export interface ThemeSyncResult {
 interface ThemeCatalogContextValue {
   /** Effective rendered mode (respecting locked-dark / locked-light game atmospheres). */
   mode: ThemeMode;
-  /** User's saved light/dark preference used by dual-mode themes (Matrix, Navidad). */
+  /** User's saved light/dark preference used by dual-mode themes (Matrix, Navidad, Material 3). */
   preferredMode: ThemeMode;
   /** True when the active theme locks light/dark mode to preserve its authentic game atmosphere. */
   isModeLocked: boolean;
   setMode: (next: ThemeMode) => void;
   themes: ThemeDefinition[];
+  interfaces: InterfaceDefinition[];
   assets: Record<string, string>;
   packVersion: string;
   packFile: string;
   activeThemeId: string;
   activeTheme: ThemeDefinition;
+  activeInterfaceId: InterfaceId;
+  activeInterface: InterfaceDefinition;
   activeBackdropUrl: string | null;
   getThemeBackdropUrl: (theme: ThemeDefinition) => string | null;
   selectTheme: (themeId: string) => void;
+  selectInterface: (interfaceId: InterfaceId) => void;
+  applyServerAppearance: (pref?: Partial<UiAppearanceSyncPayload> | null) => void;
+  appearanceSyncedAt: number | null;
   otaSource: 'local' | 'github';
   syncedAt: number | null;
   isSyncingThemes: boolean;
@@ -175,20 +190,22 @@ function syncGoogleFontsLink(theme: ThemeDefinition) {
   document.head.appendChild(link);
 }
 
-function applyThemeTokensToDom(theme: ThemeDefinition, effectiveMode: ThemeMode) {
+function applyThemeTokensToDom(
+  theme: ThemeDefinition,
+  effectiveMode: ThemeMode,
+  activeInterface: InterfaceDefinition
+) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  const layout = theme.layout || {
-    navPosition: 'bottom-dock',
-    surfaceShape: 'rounded',
-    headerStyle: 'editorial',
-  };
+  const surfaceShape = theme.layout?.surfaceShape || 'rounded';
 
   root.setAttribute('data-theme', effectiveMode);
   root.setAttribute('data-cockpit-theme-id', theme.id);
-  root.setAttribute('data-cockpit-layout', layout.navPosition);
-  root.setAttribute('data-cockpit-surface', layout.surfaceShape);
-  root.setAttribute('data-cockpit-header', layout.headerStyle);
+  root.setAttribute('data-cockpit-interface', activeInterface.id);
+  root.setAttribute('data-cockpit-layout', activeInterface.navPosition);
+  root.setAttribute('data-cockpit-surface', surfaceShape);
+  root.setAttribute('data-cockpit-header', activeInterface.headerStyle);
+  root.setAttribute('data-cockpit-density', activeInterface.density);
 
   if (effectiveMode === 'dark') root.classList.add('dark');
   else root.classList.remove('dark');
@@ -377,9 +394,34 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return cachedInitial?.default_theme || BUNDLED_DEFAULT_THEME.id;
   });
 
+  const [activeInterfaceId, setActiveInterfaceId] = useState<InterfaceId>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_INTERFACE_ID_KEY)?.trim().toLowerCase();
+      if (isValidInterfaceId(stored)) return stored;
+    } catch {
+      // ignore
+    }
+    return DEFAULT_INTERFACE_ID;
+  });
+
+  const [appearanceSyncedAt, setAppearanceSyncedAt] = useState<number | null>(() => {
+    try {
+      const raw = Number(localStorage.getItem(STORAGE_APPEARANCE_TS_KEY) || 0);
+      return Number.isFinite(raw) && raw > 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  });
+  const lastSyncedTsRef = useRef<number>(appearanceSyncedAt || 0);
+
   const activeTheme = useMemo(() => {
     return themes.find((item) => item.id === activeThemeId) || themes[0] || BUNDLED_DEFAULT_THEME;
   }, [themes, activeThemeId]);
+
+  const activeInterface = useMemo(
+    () => getInterfaceDefinition(activeInterfaceId),
+    [activeInterfaceId]
+  );
 
   const effectiveMode = useMemo(
     () => resolveThemeEffectiveMode(activeTheme, preferredMode),
@@ -449,30 +491,125 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return mergedLen;
   }, []);
 
-  const setMode = useCallback((next: ThemeMode) => {
-    setPreferredModeState(next);
+  const pushAppearanceToServer = useCallback(
+    async (patch: Partial<{ theme_id: string; interface_id: InterfaceId; color_mode: 'system' | 'light' | 'dark' }>) => {
+      try {
+        const res = await fetch('/api/ui/appearance', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { ...buildApiHeaders(), 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(patch),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as Partial<UiAppearanceSyncPayload> & { ok?: boolean };
+        if (typeof data.updated_at === 'number' && data.updated_at > lastSyncedTsRef.current) {
+          lastSyncedTsRef.current = data.updated_at;
+          setAppearanceSyncedAt(data.updated_at);
+          try {
+            localStorage.setItem(STORAGE_APPEARANCE_TS_KEY, String(data.updated_at));
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // Offline or Zero-Trust locked; local preference remains active
+      }
+    },
+    []
+  );
+
+  const applyServerAppearance = useCallback((pref?: Partial<UiAppearanceSyncPayload> | null) => {
+    if (!pref || typeof pref !== 'object') return;
+    const srvTs = Number(pref.updated_at || 0);
+    if (!Number.isFinite(srvTs) || srvTs <= 0 || srvTs <= lastSyncedTsRef.current) return;
+    lastSyncedTsRef.current = srvTs;
+    setAppearanceSyncedAt(srvTs);
     try {
-      localStorage.setItem(STORAGE_THEME_MODE_KEY, next);
+      localStorage.setItem(STORAGE_APPEARANCE_TS_KEY, String(srvTs));
     } catch {
       // ignore
     }
-  }, []);
-
-  const selectTheme = useCallback((themeId: string) => {
-    const clean = themeId.trim().toLowerCase();
-    setActiveThemeId(clean);
-    try {
-      localStorage.setItem(STORAGE_THEME_ID_KEY, clean);
-    } catch {
-      // ignore
+    if (typeof pref.theme_id === 'string' && pref.theme_id.trim()) {
+      const cleanT = pref.theme_id.trim().toLowerCase();
+      setActiveThemeId(cleanT);
+      try {
+        localStorage.setItem(STORAGE_THEME_ID_KEY, cleanT);
+      } catch {
+        // ignore
+      }
+    }
+    if (isValidInterfaceId(pref.interface_id)) {
+      const cleanI = pref.interface_id.trim().toLowerCase() as InterfaceId;
+      setActiveInterfaceId(cleanI);
+      try {
+        localStorage.setItem(STORAGE_INTERFACE_ID_KEY, cleanI);
+      } catch {
+        // ignore
+      }
+    }
+    if (pref.color_mode === 'light' || pref.color_mode === 'dark') {
+      setPreferredModeState(pref.color_mode);
+      try {
+        localStorage.setItem(STORAGE_THEME_MODE_KEY, pref.color_mode);
+      } catch {
+        // ignore
+      }
+    } else if (pref.color_mode === 'system') {
+      const sysMode: ThemeMode =
+        typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+          ? 'dark'
+          : 'light';
+      setPreferredModeState(sysMode);
     }
   }, []);
 
-  // Apply CSS tokens, typography, layout attributes & native bridge sync
+  const setMode = useCallback(
+    (next: ThemeMode) => {
+      setPreferredModeState(next);
+      try {
+        localStorage.setItem(STORAGE_THEME_MODE_KEY, next);
+      } catch {
+        // ignore
+      }
+      void pushAppearanceToServer({ color_mode: next });
+    },
+    [pushAppearanceToServer]
+  );
+
+  const selectTheme = useCallback(
+    (themeId: string) => {
+      const clean = themeId.trim().toLowerCase();
+      setActiveThemeId(clean);
+      try {
+        localStorage.setItem(STORAGE_THEME_ID_KEY, clean);
+      } catch {
+        // ignore
+      }
+      void pushAppearanceToServer({ theme_id: clean });
+    },
+    [pushAppearanceToServer]
+  );
+
+  const selectInterface = useCallback(
+    (interfaceId: InterfaceId) => {
+      const clean = isValidInterfaceId(interfaceId) ? interfaceId : DEFAULT_INTERFACE_ID;
+      setActiveInterfaceId(clean);
+      try {
+        localStorage.setItem(STORAGE_INTERFACE_ID_KEY, clean);
+      } catch {
+        // ignore
+      }
+      void pushAppearanceToServer({ interface_id: clean });
+    },
+    [pushAppearanceToServer]
+  );
+
+  // Apply CSS tokens, typography, decoupled interface layout attributes & native bridge sync
   useEffect(() => {
-    applyThemeTokensToDom(activeTheme, effectiveMode);
+    applyThemeTokensToDom(activeTheme, effectiveMode, activeInterface);
     notifyNativeThemeBridges(activeTheme, effectiveMode);
-  }, [activeTheme, effectiveMode]);
+  }, [activeTheme, effectiveMode, activeInterface]);
 
   const syncThemesFromGitHub = useCallback(async (): Promise<ThemeSyncResult> => {
     setIsSyncingThemes(true);
@@ -532,7 +669,23 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [commitCatalog, otaSource, packFile, packVersion, themes]);
 
+  const fetchServerAppearance = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/ui/appearance', {
+        cache: 'no-store',
+        headers: buildApiHeaders(),
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<UiAppearanceSyncPayload> & { ok?: boolean };
+      applyServerAppearance(data);
+    } catch {
+      // ignore
+    }
+  }, [applyServerAppearance]);
+
   const reloadThemesFromServer = useCallback(async (): Promise<void> => {
+    void fetchServerAppearance();
     try {
       const res = await fetch('/api/themes', {
         cache: 'no-store',
@@ -557,9 +710,9 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (localPack) {
       commitCatalog(localPack);
     }
-  }, [commitCatalog]);
+  }, [commitCatalog, fetchServerAppearance]);
 
-  // Automatic background fetch of /api/themes on mount (respects Zero-Trust 403 silently)
+  // Automatic background fetch of /api/themes and /api/ui/appearance on mount
   const didBootFetchRef = useRef(false);
   useEffect(() => {
     if (didBootFetchRef.current) return;
@@ -574,14 +727,20 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
       isModeLocked,
       setMode,
       themes,
+      interfaces: CANONICAL_INTERFACES,
       assets,
       packVersion,
       packFile,
       activeThemeId: activeTheme.id,
       activeTheme,
+      activeInterfaceId: activeInterface.id,
+      activeInterface,
       activeBackdropUrl,
       getThemeBackdropUrl,
       selectTheme,
+      selectInterface,
+      applyServerAppearance,
+      appearanceSyncedAt,
       otaSource,
       syncedAt,
       isSyncingThemes,
@@ -598,9 +757,13 @@ export const ThemeCatalogProvider: React.FC<{ children: React.ReactNode }> = ({ 
       packVersion,
       packFile,
       activeTheme,
+      activeInterface,
       activeBackdropUrl,
       getThemeBackdropUrl,
       selectTheme,
+      selectInterface,
+      applyServerAppearance,
+      appearanceSyncedAt,
       otaSource,
       syncedAt,
       isSyncingThemes,

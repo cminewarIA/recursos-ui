@@ -1022,6 +1022,55 @@ class ApiService(
         Pair(null, false)
     }
 
+    suspend fun fetchThemesCatalog(baseUrl: String): List<RemoteThemeItem> = withContext(Dispatchers.IO) {
+        val (obj, code) = apiGetJson(baseUrl, "/api/themes", timeoutMs = 8000L)
+        if (code == 200 && obj != null) {
+            val parsed = parseRemoteThemesCatalog(obj)
+            if (parsed.isNotEmpty()) {
+                try {
+                    securePreferences.cachedThemesCatalogJson = obj.toString()
+                } catch (_: Exception) {}
+                return@withContext parsed
+            }
+        }
+        loadCachedThemesCatalog()
+    }
+
+    suspend fun syncThemesCatalog(baseUrl: String): List<RemoteThemeItem> = withContext(Dispatchers.IO) {
+        apiPostJson(baseUrl, "/api/themes/sync", emptyMap(), timeoutMs = 15000L)
+        fetchThemesCatalog(baseUrl)
+    }
+
+    fun loadCachedThemesCatalog(): List<RemoteThemeItem> {
+        val raw = securePreferences.cachedThemesCatalogJson.trim()
+        if (raw.isEmpty()) return DEFAULT_ANDROID_THEMES
+        return try {
+            parseRemoteThemesCatalog(org.json.JSONObject(raw))
+        } catch (_: Exception) {
+            DEFAULT_ANDROID_THEMES
+        }
+    }
+
+    suspend fun fetchUiAppearance(baseUrl: String): UiAppearanceSyncState? = withContext(Dispatchers.IO) {
+        val (obj, code) = apiGetJson(baseUrl, "/api/ui/appearance", timeoutMs = 5000L)
+        if (code == 200 && obj != null) parseUiAppearanceJson(obj) else null
+    }
+
+    suspend fun pushUiAppearance(
+        baseUrl: String,
+        themeId: String,
+        interfaceId: String,
+        colorMode: String
+    ): UiAppearanceSyncState? = withContext(Dispatchers.IO) {
+        val payload = mapOf(
+            "theme_id" to themeId.trim().lowercase(),
+            "interface_id" to normalizeAndroidInterfaceId(interfaceId),
+            "color_mode" to if (colorMode == "light" || colorMode == "dark" || colorMode == "system") colorMode else "system"
+        )
+        val (obj, code) = apiPostJson(baseUrl, "/api/ui/appearance", payload, timeoutMs = 6000L)
+        if (code == 200 && obj != null) parseUiAppearanceJson(obj) else null
+    }
+
     fun getInstalledClientVersion(): String {
         val fromPkg = try {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

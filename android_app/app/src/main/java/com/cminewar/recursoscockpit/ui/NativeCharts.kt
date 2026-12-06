@@ -50,6 +50,19 @@ fun statusSemanticColor(level: String, isDark: Boolean): Color {
     }
 }
 
+@Composable
+fun themeSemanticColor(level: String, isDark: Boolean): Color {
+    val pal = LocalCockpitPalette.current
+    return when (level.lowercase()) {
+        "critical", "crit", "danger" -> pal.danger
+        "warning", "warn" -> pal.warn
+        "info" -> pal.chartSecondary
+        "secondary" -> pal.chartTertiary
+        "temp" -> if (isDark) Color(0xFFFF9E64) else Color(0xFFEA580C)
+        else -> pal.chartPrimary
+    }
+}
+
 fun formatBytesNative(bytes: Double): String {
     if (bytes <= 0.0 || bytes.isNaN()) return "0 B"
     val units = arrayOf("B", "KB", "MB", "GB", "TB")
@@ -91,16 +104,18 @@ fun NativeRadialGauge(
         clamped >= 70f -> "warning"
         else -> "nominal"
     }
-    val accent = statusSemanticColor(level, isDark)
-    val track = if (isDark) Color(0xFF1E3221) else Color(0xFFE0DFDA)
+    val pal = LocalCockpitPalette.current
+    val accent = themeSemanticColor(level, isDark)
+    val track = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.35f else 0.45f)
+    val cardShape = MaterialTheme.shapes.medium
     var focused by remember { mutableStateOf(false) }
 
     val cardModifier = modifier
-        .clip(RoundedCornerShape(18.dp))
+        .clip(cardShape)
         .border(
             width = if (focused) 2.dp else 0.dp,
             color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
-            shape = RoundedCornerShape(18.dp)
+            shape = cardShape
         )
         .then(
             if (onClick != null) {
@@ -114,12 +129,12 @@ fun NativeRadialGauge(
 
     ElevatedCard(
         modifier = cardModifier,
-        shape = RoundedCornerShape(18.dp)
+        shape = cardShape
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(if (pal.isDense) 8.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -196,11 +211,12 @@ fun NativeAreaChart(
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
-    val cPrimary = statusSemanticColor(primaryLevel, isDark)
-    val cSecondary = statusSemanticColor(secondaryLevel, isDark)
-    val cRight = statusSemanticColor(rightAxisLevel, isDark)
-    val gridColor = if (isDark) Color(0x33F5F4F2) else Color(0x220F1F10)
-    val meanColor = if (isDark) Color(0x88F5F4F2) else Color(0x660F1F10)
+    val pal = LocalCockpitPalette.current
+    val cPrimary = themeSemanticColor(primaryLevel, isDark)
+    val cSecondary = themeSemanticColor(secondaryLevel, isDark)
+    val cRight = themeSemanticColor(rightAxisLevel, isDark)
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.10f)
+    val meanColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.42f else 0.34f)
 
     val validPrimary = primaryValues.filter { !it.isNaN() && !it.isInfinite() }
     val validSecondary = secondaryValues.filter { !it.isNaN() && !it.isInfinite() }
@@ -215,8 +231,8 @@ fun NativeAreaChart(
 
     var selectedIndex by remember(primaryValues.size) { mutableStateOf<Int?>(null) }
 
-    ElevatedCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-        Column(modifier = Modifier.padding(14.dp)) {
+    ElevatedCard(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+        Column(modifier = Modifier.padding(if (pal.isDense) 10.dp else 14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

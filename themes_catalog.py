@@ -110,6 +110,280 @@ _ALLOWED_SURFACE_SHAPES = frozenset({"rounded", "frosted", "beveled", "sharp"})
 _ALLOWED_HEADER_STYLES = frozenset({"editorial", "hud-tactical", "classic-compact", "minimal"})
 _ALLOWED_CHART_LINE_STYLES = frozenset({"smooth", "crisp", "neon"})
 
+DEFAULT_INTERFACE_ID = "editorial-dock"
+
+INTERFACE_DEFINITIONS = [
+    {
+        "id": "editorial-dock",
+        "navPosition": "bottom-dock",
+        "headerStyle": "editorial",
+        "density": "comfortable",
+        "name": {
+            "es": "Dock Flotante Editorial",
+            "en": "Editorial Floating Dock",
+            "fr": "Dock Flottant Éditorial",
+            "de": "Redaktionelles Floating-Dock",
+            "it": "Dock Flottante Editoriale",
+            "pt": "Dock Flutuante Editorial",
+        },
+        "description": {
+            "es": "Navegación clásica en dock flotante inferior, cabecera editorial y espaciado equilibrado.",
+            "en": "Classic floating bottom dock navigation, editorial header, and balanced breathing room.",
+            "fr": "Navigation classique par dock inférieur flottant, en-tête éditorial et espacement équilibré.",
+            "de": "Klassisches schwebendes unteres Dock, redaktionelle Kopfzeile und ausgewogener Abstand.",
+            "it": "Navigazione classica con dock inferiore flottante, intestazione editoriale e spazi equilibrati.",
+            "pt": "Navegação clássica com dock inferior flutuante, cabeçalho editorial e espaçamento equilibrado.",
+        },
+    },
+    {
+        "id": "pro-sidebar",
+        "navPosition": "left-sidebar",
+        "headerStyle": "minimal",
+        "density": "comfortable",
+        "name": {
+            "es": "Panel Lateral Pro",
+            "en": "Pro Left Sidebar",
+            "fr": "Barre Latérale Pro",
+            "de": "Pro-Seitenleiste Links",
+            "it": "Barra Laterale Pro",
+            "pt": "Barra Lateral Pro",
+        },
+        "description": {
+            "es": "Barra lateral izquierda fija con acceso inmediato a todas las vistas y cabecera limpia.",
+            "en": "Persistent left workspace sidebar with instant section switching and streamlined top bar.",
+            "fr": "Barre latérale gauche fixe avec accès direct aux sections et en-tête épuré.",
+            "de": "Feste linke Seitenleiste für schnellen Bereichswechsel und klare Kopfzeile.",
+            "it": "Barra laterale sinistra fissa con accesso rapido alle sezioni e testata pulita.",
+            "pt": "Barra lateral esquerda fixa com acesso direto às seções e cabeçalho limpo.",
+        },
+    },
+    {
+        "id": "tactical-corner",
+        "navPosition": "corner-dock",
+        "headerStyle": "hud-tactical",
+        "density": "comfortable",
+        "name": {
+            "es": "Cockpit Táctico GTA VI",
+            "en": "GTA VI Tactical Cockpit",
+            "fr": "Cockpit Tactique GTA VI",
+            "de": "GTA VI Taktik-Cockpit",
+            "it": "Cockpit Tattico GTA VI",
+            "pt": "Cockpit Tático GTA VI",
+        },
+        "description": {
+            "es": "Dock táctico compacto anclado en la esquina inferior izquierda y cabecera HUD condensada.",
+            "en": "Compact tactical dock anchored to the bottom-left corner with condensed HUD header.",
+            "fr": "Dock tactique compact ancré en bas à gauche avec en-tête HUD condensé.",
+            "de": "Kompaktes taktisches Eck-Dock unten links mit kompakter HUD-Kopfzeile.",
+            "it": "Dock tattico compatto nell'angolo inferiore sinistro con intestazione HUD condensata.",
+            "pt": "Dock tático compacto no canto inferior esquerdo com cabeçalho HUD condensado.",
+        },
+    },
+    {
+        "id": "top-command",
+        "navPosition": "top-tabs",
+        "headerStyle": "classic-compact",
+        "density": "comfortable",
+        "name": {
+            "es": "Barra Superior Compacta",
+            "en": "Compact Top Command Bar",
+            "fr": "Barre Supérieure Compacte",
+            "de": "Kompakte Obere Befehlsleiste",
+            "it": "Barra Superiore Compatta",
+            "pt": "Barra Superior Compacta",
+        },
+        "description": {
+            "es": "Pestañas horizontales integradas arriba para liberar el 100 % del ancho en tablas y gráficas.",
+            "en": "Horizontal top tab strip freeing 100% of screen width for telemetry tables and charts.",
+            "fr": "Onglets horizontaux en haut libérant toute la largeur pour les tableaux et graphiques.",
+            "de": "Horizontale obere Tab-Leiste für maximale Bildschirmbreite bei Tabellen und Diagrammen.",
+            "it": "Schede orizzontali in alto che liberano tutta la larghezza per tabelle e grafici.",
+            "pt": "Abas horizontais no topo liberando 100% da largura para tabelas e gráficos.",
+        },
+    },
+    {
+        "id": "right-modular",
+        "navPosition": "right-rail",
+        "headerStyle": "editorial",
+        "density": "comfortable",
+        "name": {
+            "es": "Vista Dividida Modular",
+            "en": "Modular Split View",
+            "fr": "Vue Modulaire Scindée",
+            "de": "Modulare Geteilte Ansicht",
+            "it": "Vista Modulare Divisa",
+            "pt": "Vista Modular Dividida",
+        },
+        "description": {
+            "es": "Raíl vertical de navegación a la derecha con foco total sobre el lienzo principal.",
+            "en": "Right-hand vertical navigation rail giving full priority to the primary content canvas.",
+            "fr": "Rail vertical de navigation à droite mettant le contenu principal au premier plan.",
+            "de": "Vertikale Navigationsleiste rechts mit vollem Fokus auf die Hauptansicht.",
+            "it": "Barra verticale destra con priorità visiva assoluta al contenuto principale.",
+            "pt": "Menu vertical à direita priorizando totalmente a área principal de conteúdo.",
+        },
+    },
+    {
+        "id": "kiosk-dense",
+        "navPosition": "top-bar",
+        "headerStyle": "minimal",
+        "density": "dense",
+        "name": {
+            "es": "Modo Kiosco · Cuadrícula Densa",
+            "en": "Kiosk Mode · Dense Grid",
+            "fr": "Mode Kiosque · Grille Dense",
+            "de": "Kiosk-Modus · Dichte Datenansicht",
+            "it": "Modalità Chiosco · Griglia Densa",
+            "pt": "Modo Quiosque · Grade Densa",
+        },
+        "description": {
+            "es": "Cromo ultracompacto y cuadrícula de alta densidad para maximizar métricas visibles en pantalla.",
+            "en": "Ultra-compact chrome and high-density grid maximizing visible live telemetry on screen.",
+            "fr": "Interface ultracompacte et grille haute densité pour afficher un maximum de métriques.",
+            "de": "Ultrakompakte Oberfläche und dichte Kacheln für maximale sichtbare Telemetriedaten.",
+            "it": "Interfaccia ultracompatta e griglia ad alta densità per massimizzare le metriche visibili.",
+            "pt": "Moldura ultracompacta e grade densa para maximizar métricas visíveis na tela.",
+        },
+    },
+]
+
+ALLOWED_INTERFACE_IDS = frozenset(item["id"] for item in INTERFACE_DEFINITIONS)
+
+
+def is_valid_interface_id(interface_id):
+    return bool(isinstance(interface_id, str) and interface_id.strip().lower() in ALLOWED_INTERFACE_IDS)
+
+
+def get_interfaces_catalog():
+    return [dict(item) for item in INTERFACE_DEFINITIONS]
+
+
+def _parse_css_color_to_rgba(raw, fallback=(17, 31, 19, 1.0)):
+    if not isinstance(raw, str):
+        return fallback
+    s = raw.strip()
+    if s.startswith("#"):
+        hx = s[1:]
+        if len(hx) == 3:
+            try:
+                return (int(hx[0] * 2, 16), int(hx[1] * 2, 16), int(hx[2] * 2, 16), 1.0)
+            except ValueError:
+                return fallback
+        if len(hx) in (6, 8):
+            try:
+                r = int(hx[0:2], 16)
+                g = int(hx[2:4], 16)
+                b = int(hx[4:6], 16)
+                a = int(hx[6:8], 16) / 255.0 if len(hx) == 8 else 1.0
+                return (r, g, b, a)
+            except ValueError:
+                return fallback
+    m = re.match(r"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$", s, re.IGNORECASE)
+    if m:
+        try:
+            r = max(0, min(255, int(round(float(m.group(1))))))
+            g = max(0, min(255, int(round(float(m.group(2))))))
+            b = max(0, min(255, int(round(float(m.group(3))))))
+            a = max(0.0, min(1.0, float(m.group(4)))) if m.group(4) is not None else 1.0
+            return (r, g, b, a)
+        except ValueError:
+            return fallback
+    return fallback
+
+
+def _blend_over(fg_rgba, bg_rgb):
+    fr, fg, fb, fa = fg_rgba
+    br, bg, bb = bg_rgb
+    r = int(round(fr * fa + br * (1.0 - fa)))
+    g = int(round(fg * fa + bg * (1.0 - fa)))
+    b = int(round(fb * fa + bb * (1.0 - fa)))
+    return (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+
+
+def _rgb_to_hex(rgb):
+    return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+
+def _resolve_solid_hex(raw, bg_rgb, fallback_hex):
+    if not isinstance(raw, str) or not raw.strip():
+        return fallback_hex
+    rgba = _parse_css_color_to_rgba(raw, fallback=None)
+    if rgba is None:
+        return fallback_hex
+    return _rgb_to_hex(_blend_over(rgba, bg_rgb))
+
+
+def _contrast_ink_for_hex(hex_color):
+    r, g, b, _ = _parse_css_color_to_rgba(hex_color, fallback=(30, 107, 56, 1.0))
+    # Relative luminance (WCAG)
+    def _lin(c):
+        x = c / 255.0
+        return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+    lum = 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+    return "#0a140b" if lum > 0.36 else "#ffffff"
+
+
+def _parse_radius_px(raw, surface_shape):
+    if isinstance(raw, str):
+        m = re.search(r"(\d+)", raw)
+        if m:
+            return max(0, min(28, int(m.group(1))))
+    if surface_shape in ("sharp", "beveled"):
+        return 3
+    if surface_shape == "frosted":
+        return 18
+    return 14
+
+
+def _build_native_mode_palette(tokens, chart_mode_pal, surface_shape, is_dark):
+    default_canvas = "#0a140b" if is_dark else "#f5f4f2"
+    canvas_rgba = _parse_css_color_to_rgba(tokens.get("--bg-canvas") or default_canvas, fallback=(10, 20, 11, 1.0) if is_dark else (245, 244, 242, 1.0))
+    canvas_rgb = (canvas_rgba[0], canvas_rgba[1], canvas_rgba[2])
+    canvas_hex = _rgb_to_hex(canvas_rgb)
+
+    surface_raw = tokens.get("--bg-surface-solid") or tokens.get("--surface-bento") or tokens.get("--bg-surface")
+    surface_hex = _resolve_solid_hex(surface_raw, canvas_rgb, "#111f13" if is_dark else "#ffffff")
+    surface_rgb = _parse_css_color_to_rgba(surface_hex)[:3]
+
+    subtle_raw = tokens.get("--bg-subtle") or tokens.get("--surface-subtile")
+    subtle_hex = _resolve_solid_hex(subtle_raw, surface_rgb, "#18291a" if is_dark else "#eeede9")
+
+    border_raw = tokens.get("--border-hairline") or tokens.get("--border-strong")
+    border_hex = _resolve_solid_hex(border_raw, surface_rgb, "#2a3e2c" if is_dark else "#d6d5d0")
+
+    text_primary = _resolve_solid_hex(tokens.get("--text-primary"), surface_rgb, "#f5f4f2" if is_dark else "#0f1f10")
+    text_secondary = _resolve_solid_hex(tokens.get("--text-secondary") or tokens.get("--text-muted"), surface_rgb, "#a6b8a8" if is_dark else "#4d5e4f")
+
+    accent = _resolve_solid_hex(tokens.get("--accent") or tokens.get("--alethia-lime"), canvas_rgb, "#c6f19d" if is_dark else "#1e6b38")
+    accent_ink = _contrast_ink_for_hex(accent)
+    ok_hex = _resolve_solid_hex(tokens.get("--ok"), canvas_rgb, "#34d399" if is_dark else "#15803d")
+    warn_hex = _resolve_solid_hex(tokens.get("--warn"), canvas_rgb, "#fbbf24" if is_dark else "#b45309")
+    danger_hex = _resolve_solid_hex(tokens.get("--danger"), canvas_rgb, "#f87171" if is_dark else "#dc2626")
+
+    cp = chart_mode_pal if isinstance(chart_mode_pal, dict) else {}
+    chart_primary = _resolve_solid_hex(cp.get("primary") or accent, canvas_rgb, accent)
+    chart_secondary = _resolve_solid_hex(cp.get("secondary") or tokens.get("--hud-accent-2") or tokens.get("--accent-blue"), canvas_rgb, "#38bdf8" if is_dark else "#0284c7")
+    chart_tertiary = _resolve_solid_hex(cp.get("tertiary") or tokens.get("--hud-accent-3") or tokens.get("--violet"), canvas_rgb, "#c084fc" if is_dark else "#7c3aed")
+
+    return {
+        "canvas": canvas_hex,
+        "surface": surface_hex,
+        "surface_subtle": subtle_hex,
+        "border": border_hex,
+        "text_primary": text_primary,
+        "text_secondary": text_secondary,
+        "accent": accent,
+        "accent_ink": accent_ink,
+        "ok": ok_hex,
+        "warn": warn_hex,
+        "danger": danger_hex,
+        "chart_primary": chart_primary,
+        "chart_secondary": chart_secondary,
+        "chart_tertiary": chart_tertiary,
+        "radius_px": _parse_radius_px(tokens.get("--panel-radius"), surface_shape),
+        "surface_shape": surface_shape,
+    }
+
 
 def is_allowed_github_url(url_str):
     """Restringe descargas OTA únicamente a orígenes HTTPS oficiales de GitHub."""
@@ -386,6 +660,19 @@ def sanitize_theme_definition(raw_theme, source="local", fallback_id=None, valid
         "rain": (bg_effect.get("dark") or {}).get("headColor", dark_tokens.get("--accent", "#c6f19d")),
     }
 
+    native_light = _build_native_mode_palette(
+        light_tokens,
+        (chart_palette or {}).get("light") if chart_palette else None,
+        layout["surfaceShape"],
+        is_dark=False,
+    )
+    native_dark = _build_native_mode_palette(
+        dark_tokens,
+        (chart_palette or {}).get("dark") if chart_palette else None,
+        layout["surfaceShape"],
+        is_dark=True,
+    )
+
     result = {
         "schema_version": 2,
         "id": theme_id,
@@ -401,6 +688,7 @@ def sanitize_theme_definition(raw_theme, source="local", fallback_id=None, valid
         "typography": typography,
         "backdrop": backdrop,
         "preview": {"light": preview_light, "dark": preview_dark},
+        "native_palette": {"light": native_light, "dark": native_dark},
         "backgroundEffect": bg_effect,
         "tokens": {
             "light": light_tokens,
@@ -966,10 +1254,12 @@ def get_themes_catalog_payload(base_dir=None):
         "pack_file": PACK_FILENAME,
         "pack_sha256": (active_pack or {}).get("pack_sha256", ""),
         "default_theme": default_theme,
+        "default_interface": DEFAULT_INTERFACE_ID,
         "source": "github" if (ota_pack or ota_loose_count > 0) else "local",
         "synced_at": meta.get("synced_at") or None,
         "loose_themes_count": ota_loose_count,
         "github_base_url": GITHUB_THEMES_BASE_URL,
+        "interfaces": get_interfaces_catalog(),
         "assets": merged_assets,
         "themes": ordered,
     }

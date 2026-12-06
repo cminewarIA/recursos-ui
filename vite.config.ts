@@ -5647,6 +5647,64 @@ function realOsTelemetryMiddleware(): Plugin {
           return;
         }
 
+        if (!isViteModuleImport && url === '/api/ui/appearance') {
+          const validIfaces = new Set([
+            'editorial-dock',
+            'pro-sidebar',
+            'tactical-corner',
+            'top-command',
+            'right-modular',
+            'kiosk-dense',
+          ]);
+          const gAny = globalThis as unknown as {
+            __devUiAppearance?: { theme_id: string; interface_id: string; color_mode: string; updated_at: number };
+          };
+          if (!gAny.__devUiAppearance) {
+            gAny.__devUiAppearance = {
+              theme_id: 'alethia-matrix',
+              interface_id: 'editorial-dock',
+              color_mode: 'system',
+              updated_at: 0,
+            };
+          }
+          if (req.method === 'POST') {
+            let bodyBuf = '';
+            req.on('data', (chunk) => {
+              if (bodyBuf.length < 16384) bodyBuf += chunk.toString('utf-8');
+            });
+            req.on('end', () => {
+              try {
+                const parsed = JSON.parse(bodyBuf || '{}') as Record<string, unknown>;
+                const cur = gAny.__devUiAppearance!;
+                if (typeof parsed.theme_id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(parsed.theme_id.trim().toLowerCase())) {
+                  cur.theme_id = parsed.theme_id.trim().toLowerCase();
+                }
+                if (typeof parsed.interface_id === 'string' && validIfaces.has(parsed.interface_id.trim().toLowerCase())) {
+                  cur.interface_id = parsed.interface_id.trim().toLowerCase();
+                }
+                if (typeof parsed.color_mode === 'string' && ['system', 'light', 'dark'].includes(parsed.color_mode.trim().toLowerCase())) {
+                  cur.color_mode = parsed.color_mode.trim().toLowerCase();
+                }
+                cur.updated_at = Math.max(Date.now(), cur.updated_at + 1);
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+                res.end(JSON.stringify({ ok: true, ...cur }));
+              } catch {
+                res.statusCode = 400;
+                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+              }
+            });
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.end(JSON.stringify({ ok: true, ...gAny.__devUiAppearance }));
+          return;
+        }
+
         if (
           !isViteModuleImport &&
           (url === '/api/themes/pack' || url === '/themes/themes-pack.rcpack.gz')

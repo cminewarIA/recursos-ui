@@ -19,6 +19,11 @@ from gi.repository import Adw, Gdk, Gtk
 
 from native_core import i18n_t
 
+try:
+    from native_theme import get_active_cairo_palette as _get_theme_cairo_palette
+except Exception:
+    _get_theme_cairo_palette = None
+
 # Contornos vectoriales simplificados de continentes (lat, lon) para renderizado offline ultrarrápido
 _WORLD_POLYGONS = [
     [
@@ -87,6 +92,14 @@ def _is_dark_mode():
 
 
 def _semantic_rgb(level="nominal", dark=False):
+    if callable(_get_theme_cairo_palette):
+        try:
+            pal = _get_theme_cairo_palette(dark)
+            if level in pal:
+                return pal[level]
+            return pal.get("nominal", (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26))
+        except Exception:
+            pass
     if level == "critical":
         return (0.98, 0.44, 0.48) if dark else (0.78, 0.14, 0.18)
     if level == "warning":
@@ -98,6 +111,21 @@ def _semantic_rgb(level="nominal", dark=False):
     if level == "secondary":
         return (0.68, 0.56, 0.98) if dark else (0.44, 0.28, 0.78)
     return (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26)
+
+
+def _fg_muted_rgb(dark=False):
+    if callable(_get_theme_cairo_palette):
+        try:
+            pal = _get_theme_cairo_palette(dark)
+            return pal.get("fg", (0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)), pal.get(
+                "muted", (0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)
+            )
+        except Exception:
+            pass
+    return (
+        ((0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)),
+        ((0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)),
+    )
 
 
 def _level_for_pct(pct):
@@ -202,8 +230,7 @@ class RadialGaugeWidget(Gtk.DrawingArea):
             cr.arc(cx, cy, radius, start_ang, active_end)
             cr.stroke()
 
-        fg = (0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)
-        muted = (0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)
+        fg, muted = _fg_muted_rgb(dark)
 
         cr.select_font_face("monospace", 0, 1)
         cr.set_font_size(max(13.0, radius * 0.38))
@@ -407,10 +434,10 @@ class AreaChartWidget(Gtk.DrawingArea):
 
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
-        fg = (0.94, 0.95, 0.94) if dark else (0.12, 0.14, 0.13)
-        muted = (0.64, 0.68, 0.66) if dark else (0.42, 0.46, 0.44)
+        fg, muted = _fg_muted_rgb(dark)
         grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
-        card_bg = (0.11, 0.14, 0.12, 0.92) if dark else (0.98, 0.98, 0.97, 0.94)
+        surf_rgb = _semantic_rgb("surface", dark)
+        card_bg = (surf_rgb[0], surf_rgb[1], surf_rgb[2], 0.95)
 
         has_right = self._dual_right and any(s["axis"] == "right" for s in self._series_list)
         pad_l = 42.0
@@ -720,10 +747,13 @@ class StackedAreaChartWidget(Gtk.DrawingArea):
 
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
-        fg = (0.94, 0.95, 0.94) if dark else (0.12, 0.14, 0.13)
-        muted = (0.64, 0.68, 0.66) if dark else (0.42, 0.46, 0.44)
+        fg, muted = _fg_muted_rgb(dark)
         grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
-        pal = _STACK_PALETTE_DARK if dark else _STACK_PALETTE_LIGHT
+        base_pal = list(_STACK_PALETTE_DARK if dark else _STACK_PALETTE_LIGHT)
+        base_pal[0] = _semantic_rgb("nominal", dark)
+        base_pal[1] = _semantic_rgb("info", dark)
+        base_pal[2] = _semantic_rgb("secondary", dark)
+        pal = base_pal
 
         n = self._sample_count()
         if n < 2 or not self._series:
@@ -858,8 +888,7 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
 
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
-        fg = (0.94, 0.95, 0.94) if dark else (0.12, 0.14, 0.13)
-        muted = (0.64, 0.68, 0.66) if dark else (0.42, 0.46, 0.44)
+        fg, muted = _fg_muted_rgb(dark)
         track = (1.0, 1.0, 1.0, 0.09) if dark else (0.0, 0.0, 0.0, 0.08)
 
         if not self._items:
