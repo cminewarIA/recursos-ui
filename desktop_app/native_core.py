@@ -148,6 +148,7 @@ class NativeClientLogBuffer:
         self._crash_file = os.path.join(self._cache_dir, "last_crash.log")
         self._installed = False
         self._tls = threading.local()
+        self._last_dedup_map = collections.OrderedDict()
 
     def _load_previous_crash_unlocked(self):
         if not os.path.isfile(self._crash_file):
@@ -171,6 +172,14 @@ class NativeClientLogBuffer:
             clean_lvl = "INFO"
         clean_tag = re.sub(r"[^a-zA-Z0-9._:/-]", "", str(tag or "ubuntu").strip())[:48] or "ubuntu"
         now_ts = float(ts_val) if ts_val is not None else time.time()
+        dedup_key = (clean_lvl, clean_tag, clean_msg)
+        prev_ts = self._last_dedup_map.get(dedup_key)
+        if prev_ts is not None and (now_ts - prev_ts) < 10.0:
+            return None
+        self._last_dedup_map[dedup_key] = now_ts
+        self._last_dedup_map.move_to_end(dedup_key)
+        while len(self._last_dedup_map) > 64:
+            self._last_dedup_map.popitem(last=False)
         seq = self._next_seq
         self._next_seq += 1
         entry = {

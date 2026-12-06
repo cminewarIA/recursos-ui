@@ -9,6 +9,7 @@ import argparse
 import os
 import sys
 import threading
+import time
 
 # Evitar que GStreamer seleccione decodificadores CUDA nvcodec sin soporte en esta sesión
 _NVDEC_DEMOTE_RANKS = (
