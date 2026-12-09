@@ -11,6 +11,7 @@ import {
   Globe,
   HardDrive,
   Home,
+  Languages,
   Laptop,
   Layers,
   MapPin,
@@ -168,6 +169,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         subTab: 'media',
         icon: <ScanFace className="h-4 w-4 text-[#1e6b38] dark:text-[#c6f19d]" />,
         hint: 'Immich · IA · Vídeos',
+      },
+      {
+        id: 'nav-dubbing',
+        title: t('apps.dubbing.title'),
+        category: t('nav.programas'),
+        tab: 'programas',
+        subTab: 'media',
+        icon: <Languages className="h-4 w-4 text-[#1e6b38] dark:text-[#c6f19d]" />,
+        hint: 'Whisper · Qwen · XTTS-v2',
       },
       {
         id: 'nav-bots',

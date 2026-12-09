@@ -191,7 +191,7 @@ def _resolve_uid_name(uids_val):
 DOCKER_CACHE = []
 DOCKER_LOCK = threading.Lock()
 SYSTEMD_CACHE = []
-EXTRAS_CACHE = {"torrents": [], "torrent_stats": {}, "emby": {}, "parental": {}, "videoface": {}}
+EXTRAS_CACHE = {"torrents": [], "torrent_stats": {}, "emby": {}, "parental": {}, "videoface": {}, "dubbing": {}}
 
 DISKS_CACHE = []
 DISKS_LOCK = threading.Lock()
@@ -3244,6 +3244,29 @@ def init_geoip_history_db():
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_videoface_group_clusters_group ON videoface_group_clusters(group_no, observations DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS dubbing_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    action TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    ok INTEGER NOT NULL DEFAULT 1,
+                    message TEXT DEFAULT ''
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_dubbing_events_ts ON dubbing_events(ts DESC);")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS dubbing_snapshots (
+                    ts REAL PRIMARY KEY,
+                    service_state TEXT DEFAULT '',
+                    dubbed_videos INTEGER DEFAULT 0,
+                    pending_videos INTEGER DEFAULT 0,
+                    total_videos INTEGER DEFAULT 0,
+                    error_videos INTEGER DEFAULT 0,
+                    skipped_videos INTEGER DEFAULT 0
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_dubbing_snapshots_ts ON dubbing_snapshots(ts DESC);")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS device_series_history (
                     ts REAL NOT NULL,
@@ -15685,6 +15708,1674 @@ def execute_videoface_action(action, params):
 
     return False, "Acción no permitida."
 
+
+# ==============================================================================
+# GESTIÓN Y EDITOR DE DOBLAJE IA (ImmichDubbing)
+# ==============================================================================
+DUBBING_BATCH_LOCK = threading.Lock()
+DUBBING_BATCH_STATE = {
+    "running": False,
+    "mode": "",
+    "video_id": None,
+    "pid": None,
+    "last_started_at": 0.0,
+    "last_finished_at": 0.0,
+    "last_ok": None,
+    "last_message": "",
+}
+_DUBBING_META_LOCK = threading.Lock()
+_DUBBING_UNIT_EXISTS_CACHE = {"ts": 0.0, "unit": "", "exists": False}
+_DUBBING_UNIT_ENV_CACHE = {"ts": 0.0, "unit": "", "env": {}}
+_DUBBING_LAST_SNAPSHOT = {"ts": 0.0, "sig": None}
+_DUBBING_RES_CACHE = {
+    "ts": 0.0,
+    "data": None,
+    "cgroup_dir": "",
+    "cgroup_ts": 0.0,
+    "cpu_usage_usec": None,
+    "cpu_ts": 0.0,
+    "last_cpu_pct": 0.0,
+    "pmon_ts": 0.0,
+    "pmon_map": {},
+    "gpu_total_mb": None,
+}
+_DUBBING_SERVICE_START_CACHE = {"ts": 0.0, "unit": "", "active": False, "started_at": None}
+
+
+def _discover_dubbing_config():
+    """Descubre dinámicamente el motor de doblaje IA local sin hardcoding."""
+    env_dir = os.environ.get("RECURSOS_DUBBING_DIR", "").strip()
+    service_candidates = [
+        env_dir,
+        os.path.abspath(os.path.join(BASE_DIR, "..", "immich-dubbing")),
+        os.path.expanduser("~/servicios/immich-dubbing"),
+        "/opt/immich-dubbing",
+    ]
+    service_dir = next(
+        (
+            d for d in service_candidates
+            if d and os.path.isdir(d) and os.path.isfile(os.path.join(d, "batch_processor.py"))
+        ),
+        "",
+    )
+    script_path = os.path.join(service_dir, "batch_processor.py") if service_dir else ""
+
+    env_data_dir = os.environ.get("RECURSOS_DUBBING_DATA_DIR", "").strip()
+    data_candidates = [
+        env_data_dir,
+        "/mnt/almacenamiento/servicios/immich-dubbing",
+        os.path.expanduser("~/servicios/immich-dubbing"),
+        service_dir,
+    ]
+    data_dir = ""
+    for d in data_candidates:
+        if d and os.path.isdir(d) and (
+            os.path.isfile(os.path.join(d, "db", "dubbing.db"))
+            or os.path.isdir(os.path.join(d, "backups"))
+        ):
+            data_dir = d
+            break
+    if not data_dir:
+        data_dir = next((d for d in data_candidates if d and os.path.isdir(d)), "")
+
+    db_path = os.path.join(data_dir, "db", "dubbing.db") if data_dir else ""
+    if not (db_path and os.path.isfile(db_path)) and service_dir:
+        alt_db = os.path.join(service_dir, "db", "dubbing.db")
+        if os.path.isfile(alt_db):
+            db_path = alt_db
+
+    backups_dir = os.path.join(data_dir, "backups") if data_dir else ""
+    thumbs_dir = os.path.join(data_dir, "web_thumbs") if data_dir else ""
+
+    py_candidates = [
+        os.environ.get("RECURSOS_DUBBING_PYTHON", "").strip(),
+        os.path.join(data_dir, ".venv", "bin", "python") if data_dir else "",
+        os.path.join(service_dir, ".venv", "bin", "python") if service_dir else "",
+        shutil.which("python3") or sys.executable,
+    ]
+    python_bin = next((p for p in py_candidates if p and os.path.isfile(p) and os.access(p, os.X_OK)), sys.executable)
+
+    log_candidates = [
+        os.environ.get("RECURSOS_DUBBING_LOG", "").strip(),
+        "/mnt/almacenamiento/logs/immich-dubbing/batch_dubbing.log",
+        os.path.join(data_dir, "batch_dubbing.log") if data_dir else "",
+        os.path.join(service_dir, "batch_dubbing.log") if service_dir else "",
+    ]
+    log_file = next((p for p in log_candidates if p and os.path.isfile(p)), "")
+    if not log_file and os.path.isdir("/mnt/almacenamiento/logs/immich-dubbing"):
+        log_file = "/mnt/almacenamiento/logs/immich-dubbing/batch_dubbing.log"
+
+    unit_name = os.environ.get("RECURSOS_DUBBING_UNIT", "immich-dubbing.service").strip() or "immich-dubbing.service"
+    now_mono = time.monotonic()
+    if (now_mono - _DUBBING_UNIT_EXISTS_CACHE["ts"]) > 30.0 or _DUBBING_UNIT_EXISTS_CACHE["unit"] != unit_name:
+        unit_exists = False
+        try:
+            chk = subprocess.run(
+                ["systemctl", "list-unit-files", unit_name],
+                capture_output=True, text=True, timeout=2,
+            )
+            unit_exists = unit_name in (chk.stdout or "")
+        except Exception:
+            unit_exists = False
+        _DUBBING_UNIT_EXISTS_CACHE.update({"ts": now_mono, "unit": unit_name, "exists": unit_exists})
+    unit_exists = bool(_DUBBING_UNIT_EXISTS_CACHE["exists"])
+
+    unit_env = {}
+    if unit_exists:
+        if (now_mono - _DUBBING_UNIT_ENV_CACHE["ts"]) > 30.0 or _DUBBING_UNIT_ENV_CACHE["unit"] != unit_name:
+            parsed_env = {}
+            try:
+                ev_res = subprocess.run(
+                    ["systemctl", "show", "-p", "Environment", "--value", unit_name],
+                    capture_output=True, text=True, timeout=2,
+                )
+                if ev_res.returncode == 0 and ev_res.stdout.strip():
+                    for tok in shlex.split(ev_res.stdout.strip()):
+                        if "=" in tok:
+                            k, v = tok.split("=", 1)
+                            parsed_env[k.strip()] = v.strip()
+            except Exception:
+                parsed_env = {}
+            _DUBBING_UNIT_ENV_CACHE.update({"ts": now_mono, "unit": unit_name, "env": parsed_env})
+        unit_env = dict(_DUBBING_UNIT_ENV_CACHE.get("env") or {})
+
+    w_model = (unit_env.get("DUBBING_WHISPER_MODEL") or os.environ.get("DUBBING_WHISPER_MODEL", "") or "large-v3").strip()
+    w_beam = (unit_env.get("DUBBING_BEAM_SIZE") or os.environ.get("DUBBING_BEAM_SIZE", "") or "5").strip()
+    w_dev = (unit_env.get("DUBBING_DEVICE") or os.environ.get("DUBBING_DEVICE", "") or "auto").strip()
+    o_model = (unit_env.get("DUBBING_OLLAMA_MODEL") or os.environ.get("DUBBING_OLLAMA_MODEL", "") or "qwen2.5:3b").strip()
+    o_url = (unit_env.get("DUBBING_OLLAMA_URL") or os.environ.get("RECURSOS_OLLAMA_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+    w_profile = f"{w_model} (beam {w_beam} · VAD · {w_dev})"
+
+    installed = bool(script_path and os.path.isfile(script_path))
+    return {
+        "installed": installed,
+        "service_dir": service_dir,
+        "script_path": script_path,
+        "data_dir": data_dir,
+        "db_path": db_path,
+        "backups_dir": backups_dir,
+        "thumbs_dir": thumbs_dir,
+        "python_bin": python_bin,
+        "log_file": log_file,
+        "unit_name": unit_name if unit_exists else "",
+        "ollama_url": o_url,
+        "ollama_model": o_model,
+        "whisper_model": w_profile,
+        "whisper_model_name": w_model,
+    }
+
+
+def _check_ollama_online(ollama_url):
+    if not ollama_url:
+        return False
+    try:
+        req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=1.2) as res:
+            return 200 <= res.status < 300
+    except Exception:
+        return False
+
+
+def record_dubbing_event(action, detail="", ok=True, message=""):
+    try:
+        init_geoip_history_db()
+        with GEOIP_HISTORY_DB_LOCK:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            try:
+                conn.execute(
+                    "INSERT INTO dubbing_events (ts, action, detail, ok, message) VALUES (?, ?, ?, ?, ?)",
+                    (time.time(), str(action)[:40], str(detail)[:160], 1 if ok else 0, str(message)[:400]),
+                )
+                conn.execute(
+                    "DELETE FROM dubbing_events WHERE id NOT IN (SELECT id FROM dubbing_events ORDER BY ts DESC LIMIT 200)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+
+def _sync_dubbing_to_history_db(summary):
+    """Persiste snapshots históricos de progreso de doblaje en SQLite WAL."""
+    if not summary or not summary.get("installed"):
+        return
+    now_ts = time.time()
+    sig = (
+        summary.get("service_state"),
+        summary.get("dubbed_videos"),
+        summary.get("pending_videos"),
+        summary.get("total_videos"),
+        summary.get("error_videos"),
+        summary.get("skipped_videos"),
+    )
+    should_snap = (sig != _DUBBING_LAST_SNAPSHOT["sig"]) or ((now_ts - _DUBBING_LAST_SNAPSHOT["ts"]) >= 60.0)
+    if not should_snap:
+        return
+    try:
+        init_geoip_history_db()
+        with GEOIP_HISTORY_DB_LOCK:
+            conn = sqlite3.connect(RECURSOS_HISTORY_DB_FILE, timeout=5.0)
+            try:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO dubbing_snapshots
+                        (ts, service_state, dubbed_videos, pending_videos, total_videos, error_videos, skipped_videos)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        now_ts,
+                        str(summary.get("service_state") or ""),
+                        int(summary.get("dubbed_videos") or 0),
+                        int(summary.get("pending_videos") or 0),
+                        int(summary.get("total_videos") or 0),
+                        int(summary.get("error_videos") or 0),
+                        int(summary.get("skipped_videos") or 0),
+                    ),
+                )
+                conn.execute(
+                    "DELETE FROM dubbing_snapshots WHERE ts NOT IN (SELECT ts FROM dubbing_snapshots ORDER BY ts DESC LIMIT 10000)"
+                )
+                _DUBBING_LAST_SNAPSHOT["ts"] = now_ts
+                _DUBBING_LAST_SNAPSHOT["sig"] = sig
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+
+def _get_dubbing_service_started_at(unit_name):
+    if not unit_name:
+        return None
+    now_mono = time.monotonic()
+    with _DUBBING_META_LOCK:
+        if (
+            (now_mono - _DUBBING_SERVICE_START_CACHE["ts"]) < 15.0
+            and _DUBBING_SERVICE_START_CACHE["unit"] == unit_name
+            and _DUBBING_SERVICE_START_CACHE["started_at"] is not None
+        ):
+            return _DUBBING_SERVICE_START_CACHE["started_at"]
+    started_ts = None
+    try:
+        res = subprocess.run(
+            ["systemctl", "show", "-p", "ActiveEnterTimestampMonotonic", "-p", "ActiveEnterTimestamp", unit_name],
+            capture_output=True, text=True, timeout=2,
+        )
+        raw_out = res.stdout or ""
+        mono_us = None
+        for line in raw_out.splitlines():
+            if line.startswith("ActiveEnterTimestampMonotonic="):
+                val = line.split("=", 1)[1].strip()
+                if val.isdigit() and int(val) > 0:
+                    mono_us = int(val)
+        if mono_us is not None:
+            uptime_sec = time.monotonic()
+            now_epoch = time.time()
+            delta_s = uptime_sec - (mono_us / 1_000_000.0)
+            if delta_s >= 0:
+                started_ts = now_epoch - delta_s
+        if started_ts is None:
+            for line in raw_out.splitlines():
+                if line.startswith("ActiveEnterTimestamp="):
+                    val = line.split("=", 1)[1].strip()
+                    if val:
+                        dt_res = subprocess.run(["date", "-d", val, "+%s"], capture_output=True, text=True, timeout=2)
+                        s_val = (dt_res.stdout or "").strip()
+                        if s_val.isdigit():
+                            started_ts = float(s_val)
+    except Exception:
+        started_ts = None
+    with _DUBBING_META_LOCK:
+        _DUBBING_SERVICE_START_CACHE.update({
+            "ts": now_mono,
+            "unit": unit_name,
+            "started_at": started_ts,
+        })
+    return started_ts
+
+
+def _get_dubbing_resource_usage(unit_name, cfg, svc_active, batch_running):
+    """Mide en tiempo real CPU, RAM, GPU, VRAM e hilos/procesos de ImmichDubbing."""
+    now_mono = time.monotonic()
+    with _DUBBING_META_LOCK:
+        cached = _DUBBING_RES_CACHE.get("data")
+        if cached is not None and (now_mono - _DUBBING_RES_CACHE.get("ts", 0.0)) < 1.5:
+            return dict(cached)
+        cg_dir = _DUBBING_RES_CACHE.get("cgroup_dir", "")
+        cg_ts = _DUBBING_RES_CACHE.get("cgroup_ts", 0.0)
+
+    if unit_name and ((now_mono - cg_ts) >= 15.0 or not cg_dir or not os.path.isdir(cg_dir)):
+        resolved_cg = ""
+        try:
+            res = subprocess.run(
+                ["systemctl", "show", "-p", "ControlGroup", "--value", unit_name],
+                capture_output=True, text=True, timeout=2,
+            )
+            rel = (res.stdout or "").strip()
+            if rel.startswith("/"):
+                cand = os.path.join("/sys/fs/cgroup", rel.lstrip("/"))
+                if os.path.isdir(cand):
+                    resolved_cg = cand
+        except Exception:
+            resolved_cg = ""
+        with _DUBBING_META_LOCK:
+            _DUBBING_RES_CACHE["cgroup_dir"] = resolved_cg
+            _DUBBING_RES_CACHE["cgroup_ts"] = now_mono
+        cg_dir = resolved_cg
+
+    pids = set()
+    if cg_dir and svc_active:
+        try:
+            with open(os.path.join(cg_dir, "cgroup.procs"), "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.isdigit():
+                        pids.add(int(s))
+        except Exception:
+            pass
+
+    batch_pid = DUBBING_BATCH_STATE.get("pid") if batch_running else None
+    if batch_pid:
+        try:
+            bpid = int(batch_pid)
+            pids.add(bpid)
+            for child in psutil.Process(bpid).children(recursive=True):
+                pids.add(int(child.pid))
+        except Exception:
+            pass
+
+    if not pids and (svc_active or batch_running):
+        svc_dir_norm = os.path.abspath(cfg.get("service_dir") or "") if cfg.get("service_dir") else ""
+        try:
+            for proc in psutil.process_iter(["pid", "cmdline", "cwd"]):
+                info = proc.info
+                cmd_str = " ".join(info.get("cmdline") or [])
+                cwd_str = str(info.get("cwd") or "")
+                if (
+                    (svc_dir_norm and (svc_dir_norm in cmd_str or cwd_str.startswith(svc_dir_norm)))
+                    or "batch_processor.py" in cmd_str
+                ):
+                    pids.add(int(info["pid"]))
+        except Exception:
+            pass
+
+    with GPU_LOCK:
+        gpu_avail = bool(GPU_CACHE.get("available"))
+        vram_total_mb = GPU_CACHE.get("vram_total_mb")
+        gpu_procs_map = dict(GPU_CACHE.get("gpu_procs_map") or {})
+
+    if pids and not gpu_procs_map and shutil.which("nvidia-smi"):
+        with _DUBBING_META_LOCK:
+            pmon_ts = _DUBBING_RES_CACHE.get("pmon_ts", 0.0)
+            pmon_cached = dict(_DUBBING_RES_CACHE.get("pmon_map") or {})
+            cached_gpu_total = _DUBBING_RES_CACHE.get("gpu_total_mb")
+        if (now_mono - pmon_ts) >= 3.0:
+            raw_pmon = _nvidia_pmon_snapshot()
+            built_map = {}
+            for p_id, info in (raw_pmon or {}).items():
+                built_map[int(p_id)] = {
+                    "vram_mb": float(info.get("vram_mb") or 0.0),
+                    "gpu_util_percent": info.get("gpu_util"),
+                    "mem_util_percent": info.get("mem_util"),
+                }
+            if cached_gpu_total is None:
+                try:
+                    tout = subprocess.check_output(
+                        ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                        timeout=2,
+                    ).decode("utf-8", errors="ignore").strip().splitlines()
+                    if tout:
+                        cached_gpu_total = float(tout[0].strip())
+                except Exception:
+                    cached_gpu_total = None
+            with _DUBBING_META_LOCK:
+                _DUBBING_RES_CACHE["pmon_ts"] = now_mono
+                _DUBBING_RES_CACHE["pmon_map"] = built_map
+                if cached_gpu_total:
+                    _DUBBING_RES_CACHE["gpu_total_mb"] = cached_gpu_total
+            gpu_procs_map = built_map
+        else:
+            gpu_procs_map = pmon_cached
+        if gpu_procs_map:
+            gpu_avail = True
+        if not vram_total_mb and cached_gpu_total:
+            vram_total_mb = cached_gpu_total
+            gpu_avail = True
+
+    cpu_cores = max(1, int(os.cpu_count() or 1))
+    try:
+        ram_total_mb = round(psutil.virtual_memory().total / 1048576.0, 1)
+    except Exception:
+        ram_total_mb = None
+
+    if not pids and not svc_active and not batch_running:
+        idle_payload = {
+            "active": False,
+            "cpu_pct": 0.0,
+            "cpu_norm_pct": 0.0,
+            "cpu_cores": cpu_cores,
+            "ram_mb": 0.0,
+            "ram_limit_mb": None,
+            "ram_total_mb": ram_total_mb,
+            "ram_pct": 0.0 if ram_total_mb else None,
+            "gpu_available": gpu_avail,
+            "gpu_util_pct": 0.0 if gpu_avail else None,
+            "gpu_mem_util_pct": 0.0 if gpu_avail else None,
+            "vram_mb": 0.0,
+            "vram_total_mb": round(float(vram_total_mb), 1) if vram_total_mb else None,
+            "vram_pct": 0.0 if vram_total_mb else None,
+            "pids_count": 0,
+            "tasks_count": 0,
+        }
+        with _DUBBING_META_LOCK:
+            _DUBBING_RES_CACHE["cpu_usage_usec"] = None
+            _DUBBING_RES_CACHE["last_cpu_pct"] = 0.0
+            _DUBBING_RES_CACHE["ts"] = now_mono
+            _DUBBING_RES_CACHE["data"] = dict(idle_payload)
+        return idle_payload
+
+    cpu_pct = 0.0
+    used_cg_cpu = False
+    if svc_active and cg_dir and os.path.isfile(os.path.join(cg_dir, "cpu.stat")):
+        u1 = _read_cgroup_cpu_usage_usec(cg_dir)
+        t1 = time.monotonic()
+        if u1 is not None:
+            used_cg_cpu = True
+            with _DUBBING_META_LOCK:
+                prev_u = _DUBBING_RES_CACHE.get("cpu_usage_usec")
+                prev_t = _DUBBING_RES_CACHE.get("cpu_ts", 0.0)
+                prev_pct = float(_DUBBING_RES_CACHE.get("last_cpu_pct") or 0.0)
+            if prev_u is None or prev_t <= 0.0 or u1 < prev_u:
+                time.sleep(0.12)
+                u2 = _read_cgroup_cpu_usage_usec(cg_dir)
+                t2 = time.monotonic()
+                dt = max(0.01, t2 - t1)
+                if u2 is not None and u2 >= u1:
+                    cpu_pct = round(max(0.0, ((u2 - u1) / (dt * 1_000_000.0)) * 100.0), 1)
+                    u1, t1 = u2, t2
+                with _DUBBING_META_LOCK:
+                    _DUBBING_RES_CACHE["cpu_usage_usec"] = u1
+                    _DUBBING_RES_CACHE["cpu_ts"] = t1
+                    _DUBBING_RES_CACHE["last_cpu_pct"] = cpu_pct
+            else:
+                dt = t1 - prev_t
+                if dt >= 0.2:
+                    cpu_pct = round(max(0.0, ((u1 - prev_u) / (dt * 1_000_000.0)) * 100.0), 1)
+                    with _DUBBING_META_LOCK:
+                        _DUBBING_RES_CACHE["cpu_usage_usec"] = u1
+                        _DUBBING_RES_CACHE["cpu_ts"] = t1
+                        _DUBBING_RES_CACHE["last_cpu_pct"] = cpu_pct
+                else:
+                    cpu_pct = prev_pct
+
+    if not used_cg_cpu and pids:
+        proc_cpu_map = {}
+        try:
+            with METRICS_LOCK:
+                for p in (METRICS_CACHE.get("system_processes") or []):
+                    pid_k = p.get("pid")
+                    if pid_k is not None:
+                        proc_cpu_map[int(pid_k)] = float(p.get("cpu_percent") or 0.0)
+        except Exception:
+            proc_cpu_map = {}
+        for pid in pids:
+            if pid in proc_cpu_map:
+                cpu_pct += proc_cpu_map[pid]
+            else:
+                try:
+                    cpu_pct += float(psutil.Process(pid).cpu_percent(interval=None) or 0.0)
+                except Exception:
+                    pass
+        cpu_pct = round(max(0.0, cpu_pct), 1)
+
+    cpu_norm_pct = round(min(100.0, cpu_pct / float(cpu_cores)), 1)
+
+    ram_mb = 0.0
+    ram_bytes = _read_cgroup_int(cg_dir, "memory.current") if (svc_active and cg_dir) else None
+    if ram_bytes is not None:
+        ram_mb = round(ram_bytes / 1048576.0, 1)
+    elif pids:
+        rss_sum = 0
+        for pid in pids:
+            try:
+                rss_sum += int(psutil.Process(pid).memory_info().rss)
+            except Exception:
+                pass
+        ram_mb = round(rss_sum / 1048576.0, 1)
+
+    ram_limit_bytes = None
+    if svc_active and cg_dir:
+        ram_limit_bytes = _read_cgroup_int(cg_dir, "memory.max")
+        if not ram_limit_bytes or ram_limit_bytes <= 0:
+            ram_limit_bytes = _read_cgroup_int(cg_dir, "memory.high")
+    ram_limit_mb = round(ram_limit_bytes / 1048576.0, 1) if (ram_limit_bytes and ram_limit_bytes > 0) else None
+    ram_denom = ram_limit_mb if (ram_limit_mb and ram_limit_mb > 0) else ram_total_mb
+    ram_pct = round(min(100.0, (ram_mb / float(ram_denom)) * 100.0), 1) if (ram_denom and ram_denom > 0) else None
+
+    pids_count = len(pids)
+    tasks_count = _read_cgroup_int(cg_dir, "pids.current") if (svc_active and cg_dir) else None
+    if tasks_count is None:
+        t_sum = 0
+        for pid in pids:
+            try:
+                t_sum += int(psutil.Process(pid).num_threads())
+            except Exception:
+                t_sum += 1
+        tasks_count = max(pids_count, t_sum)
+
+    vram_mb = 0.0
+    gpu_util_vals = []
+    gpu_mem_vals = []
+    matched_gpu_proc = False
+    for pid in pids:
+        ginfo = gpu_procs_map.get(pid) or gpu_procs_map.get(int(pid))
+        if ginfo:
+            matched_gpu_proc = True
+            vram_mb += float(ginfo.get("vram_mb") or 0.0)
+            if ginfo.get("gpu_util_percent") is not None:
+                gpu_util_vals.append(float(ginfo["gpu_util_percent"]))
+            if ginfo.get("mem_util_percent") is not None:
+                gpu_mem_vals.append(float(ginfo["mem_util_percent"]))
+
+    gpu_util_pct = (
+        round(min(100.0, sum(gpu_util_vals)), 1)
+        if gpu_util_vals
+        else (0.0 if (matched_gpu_proc or gpu_avail) else None)
+    )
+    gpu_mem_util_pct = (
+        round(min(100.0, sum(gpu_mem_vals)), 1)
+        if gpu_mem_vals
+        else (0.0 if (matched_gpu_proc or gpu_avail) else None)
+    )
+    vram_total_clean = round(float(vram_total_mb), 1) if vram_total_mb else None
+    vram_pct = round(min(100.0, (vram_mb / float(vram_total_clean)) * 100.0), 1) if (vram_total_clean and vram_total_clean > 0) else None
+
+    payload = {
+        "active": bool(pids_count > 0 or svc_active or batch_running),
+        "cpu_pct": cpu_pct,
+        "cpu_norm_pct": cpu_norm_pct,
+        "cpu_cores": cpu_cores,
+        "ram_mb": ram_mb,
+        "ram_limit_mb": ram_limit_mb,
+        "ram_total_mb": ram_total_mb,
+        "ram_pct": ram_pct,
+        "gpu_available": gpu_avail,
+        "gpu_util_pct": gpu_util_pct,
+        "gpu_mem_util_pct": gpu_mem_util_pct,
+        "vram_mb": round(vram_mb, 1),
+        "vram_total_mb": vram_total_clean,
+        "vram_pct": vram_pct,
+        "pids_count": pids_count,
+        "tasks_count": int(tasks_count or 0),
+    }
+    with _DUBBING_META_LOCK:
+        _DUBBING_RES_CACHE["ts"] = now_mono
+        _DUBBING_RES_CACHE["data"] = dict(payload)
+    return payload
+
+
+def _parse_dubbing_sqlite_ts(ts_str):
+    s = str(ts_str or "").strip()
+    if not s:
+        return None
+    try:
+        import datetime
+        dt = datetime.datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+        return dt.replace(tzinfo=datetime.timezone.utc).timestamp()
+    except Exception:
+        return None
+
+
+def _compute_dubbing_progress(cur, cfg, svc_active, unit_name):
+    now_ts = time.time()
+    batch_running = bool(DUBBING_BATCH_STATE.get("running"))
+    batch_mode = str(DUBBING_BATCH_STATE.get("mode") or "")
+    batch_started_at = float(DUBBING_BATCH_STATE.get("last_started_at") or 0.0) if batch_running else 0.0
+
+    counts = {
+        "DUBBED": 0,
+        "PENDING": 0,
+        "IN_PROGRESS": 0,
+        "DUBBING": 0,
+        "ERROR": 0,
+        "SKIPPED_ALREADY_ES": 0,
+        "SKIPPED_NO_AUDIO": 0,
+        "SKIPPED_NO_SPEECH": 0,
+    }
+    current_filename = ""
+    avg_sec_per_video = None
+    videos_per_min = None
+    videos_per_hour = None
+
+    if cur is not None:
+        try:
+            for r in cur.execute("SELECT status, COUNT(*) FROM videos GROUP BY status").fetchall():
+                st = str(r[0] or "").strip().upper()
+                counts[st] = counts.get(st, 0) + int(r[1] or 0)
+            active_row = cur.execute(
+                "SELECT filename FROM videos WHERE status IN ('DUBBING', 'IN_PROGRESS') ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if active_row and active_row[0] and (svc_active or batch_running):
+                current_filename = str(active_row[0])
+
+            # Velocidad real usando tiempos recientes entre doblajes
+            ts_rows = cur.execute(
+                "SELECT updated_at FROM videos WHERE status = 'DUBBED' AND updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT 30"
+            ).fetchall()
+            epochs = sorted(
+                t for t in (_parse_dubbing_sqlite_ts(r[0]) for r in ts_rows) if t is not None
+            )
+            deltas = []
+            for a, b in zip(epochs, epochs[1:]):
+                dt = b - a
+                if 3.0 <= dt <= 7200.0:
+                    deltas.append(dt)
+            if deltas:
+                avg_sec = sum(deltas) / float(len(deltas))
+                if avg_sec > 0:
+                    avg_sec_per_video = round(avg_sec, 1)
+                    videos_per_min = round(60.0 / avg_sec, 2)
+                    videos_per_hour = round(3600.0 / avg_sec, 1)
+        except Exception:
+            pass
+
+    dubbed = counts.get("DUBBED", 0)
+    pending = counts.get("PENDING", 0)
+    in_prog = counts.get("IN_PROGRESS", 0) + counts.get("DUBBING", 0)
+    errors = counts.get("ERROR", 0)
+    skipped = (
+        counts.get("SKIPPED_ALREADY_ES", 0)
+        + counts.get("SKIPPED_NO_AUDIO", 0)
+        + counts.get("SKIPPED_NO_SPEECH", 0)
+    )
+    total = sum(counts.values())
+    processed = max(0, total - pending)
+    progress_pct = round((processed / float(total)) * 100.0, 1) if total > 0 else 0.0
+
+    started_at = _get_dubbing_service_started_at(unit_name) if svc_active else (batch_started_at if batch_running else None)
+    elapsed_sec = round(max(0.0, now_ts - started_at), 1) if (started_at and now_ts >= started_at) else 0.0
+
+    eta_sec = None
+    if pending == 0 and total > 0:
+        eta_sec = 0.0
+    elif pending > 0 and avg_sec_per_video and avg_sec_per_video > 0:
+        # Solo una fracción (~30%) de los pendientes acaba requiriendo XTTS; estimación conservadora con velocidad reciente
+        eta_sec = round(pending * avg_sec_per_video, 1)
+
+    is_active = bool(batch_running or svc_active)
+    mode = batch_mode or ("daemon" if svc_active else "idle")
+    return {
+        "active": is_active,
+        "mode": mode,
+        "started_at": started_at,
+        "updated_at": now_ts,
+        "elapsed_sec": elapsed_sec,
+        "eta_sec": eta_sec,
+        "total_videos": total,
+        "processed_videos": processed,
+        "dubbed_videos": dubbed,
+        "pending_videos": pending,
+        "in_progress_videos": in_prog,
+        "skipped_videos": skipped,
+        "error_videos": errors,
+        "progress_pct": progress_pct,
+        "videos_per_min": videos_per_min,
+        "videos_per_hour": videos_per_hour,
+        "sec_per_video": avg_sec_per_video,
+        "current_filename": current_filename,
+        "counts": counts,
+    }
+
+
+def get_dubbing_summary():
+    """Resumen ligero de ImmichDubbing para /api/metrics."""
+    cfg = _discover_dubbing_config()
+    if not cfg["installed"]:
+        return {
+            "installed": False,
+            "service_unit": "",
+            "service_active": False,
+            "service_state": "not_installed",
+            "ollama_online": False,
+            "ollama_model": "",
+            "whisper_model": "",
+            "total_videos": 0,
+            "dubbed_videos": 0,
+            "pending_videos": 0,
+            "skipped_videos": 0,
+            "error_videos": 0,
+            "progress_pct": 0.0,
+            "batch_running": False,
+            "batch_mode": "",
+            "last_log_line": "",
+            "scan_progress": None,
+            "resource_usage": None,
+        }
+
+    unit_name = cfg["unit_name"]
+    svc_state = "unknown"
+    svc_active = False
+    if unit_name:
+        try:
+            res = subprocess.run(["systemctl", "is-active", unit_name], capture_output=True, text=True, timeout=2)
+            svc_state = (res.stdout or res.stderr or "inactive").strip()
+            svc_active = (res.returncode == 0 and svc_state == "active")
+        except Exception:
+            svc_state = "unknown"
+    else:
+        svc_state = "no_systemd"
+
+    ollama_ok = _check_ollama_online(cfg["ollama_url"])
+    tail = _tail_text_lines(cfg.get("log_file", ""), max_lines=1)
+    last_log_line = tail[-1] if tail else ""
+
+    scan_progress = None
+    db_path = cfg.get("db_path", "")
+    if db_path and os.path.isfile(db_path):
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+            scan_progress = _compute_dubbing_progress(conn.cursor(), cfg, svc_active, unit_name)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    if scan_progress is None:
+        scan_progress = _compute_dubbing_progress(None, cfg, svc_active, unit_name)
+
+    batch_running = bool(DUBBING_BATCH_STATE.get("running"))
+    resource_usage = _get_dubbing_resource_usage(unit_name, cfg, svc_active, batch_running)
+
+    summary = {
+        "installed": True,
+        "service_unit": unit_name,
+        "service_active": svc_active,
+        "service_state": svc_state,
+        "ollama_online": ollama_ok,
+        "ollama_model": cfg.get("ollama_model", "qwen2.5:3b"),
+        "whisper_model": cfg.get("whisper_model", "base"),
+        "total_videos": scan_progress["total_videos"],
+        "dubbed_videos": scan_progress["dubbed_videos"],
+        "pending_videos": scan_progress["pending_videos"],
+        "skipped_videos": scan_progress["skipped_videos"],
+        "error_videos": scan_progress["error_videos"],
+        "progress_pct": scan_progress["progress_pct"],
+        "batch_running": batch_running,
+        "batch_mode": str(DUBBING_BATCH_STATE.get("mode") or ""),
+        "last_log_line": last_log_line,
+        "scan_progress": scan_progress,
+        "resource_usage": resource_usage,
+    }
+    _sync_dubbing_to_history_db(summary)
+    return summary
+
+
+def _find_dubbing_backup(cfg, video_path):
+    backups_dir = cfg.get("backups_dir", "")
+    if not backups_dir or not os.path.isdir(backups_dir) or not video_path:
+        return ""
+    filename = os.path.basename(video_path)
+    base_name, ext = os.path.splitext(filename)
+    pattern = os.path.join(backups_dir, f"{glob.escape(base_name)}_*.original{glob.escape(ext)}")
+    for cand in sorted(glob.glob(pattern)):
+        if os.path.isfile(cand) and os.path.getsize(cand) > 10000:
+            return cand
+    return ""
+
+
+def get_dubbing_full_status(status_filter="DUBBED", query="", limit=200, offset=0):
+    """Devuelve estado completo, vídeos filtrados, logs y eventos recientes de ImmichDubbing."""
+    cfg = _discover_dubbing_config()
+    summary = get_dubbing_summary()
+    videos_list = []
+    total_filtered = 0
+    counts = dict((summary.get("scan_progress") or {}).get("counts") or {})
+
+    status_key = str(status_filter or "DUBBED").strip().upper()
+    q_clean = str(query or "").strip().lower()
+    try:
+        lim = max(1, min(500, int(limit)))
+    except Exception:
+        lim = 200
+    try:
+        off = max(0, int(offset))
+    except Exception:
+        off = 0
+
+    db_path = cfg.get("db_path", "")
+    if cfg["installed"] and db_path and os.path.isfile(db_path):
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.5)
+            conn.row_factory = sqlite3.Row
+            where_clauses = []
+            sql_params = []
+            if status_key == "SKIPPED":
+                where_clauses.append("status LIKE 'SKIPPED%'")
+            elif status_key == "IN_PROGRESS":
+                where_clauses.append("status IN ('IN_PROGRESS', 'DUBBING')")
+            elif status_key and status_key != "ALL":
+                where_clauses.append("status = ?")
+                sql_params.append(status_key)
+
+            if q_clean:
+                where_clauses.append("(lower(filename) LIKE ? OR lower(folder) LIKE ? OR lower(COALESCE(detected_lang, '')) LIKE ?)")
+                like_q = f"%{q_clean}%"
+                sql_params.extend([like_q, like_q, like_q])
+
+            where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+            row_cnt = conn.execute(f"SELECT COUNT(*) FROM videos {where_sql}", tuple(sql_params)).fetchone()
+            total_filtered = int(row_cnt[0] or 0) if row_cnt else 0
+
+            rows = conn.execute(
+                f"""
+                SELECT rowid AS video_id, path, folder, filename, size, has_audio,
+                       detected_lang, lang_prob, dialogue_count, status, error_msg, updated_at
+                FROM videos
+                {where_sql}
+                ORDER BY updated_at DESC, filename ASC
+                LIMIT ? OFFSET ?
+                """,
+                tuple(sql_params) + (lim, off),
+            ).fetchall()
+
+            for r in rows:
+                vpath = str(r["path"] or "")
+                videos_list.append({
+                    "video_id": int(r["video_id"]),
+                    "filename": str(r["filename"] or os.path.basename(vpath)),
+                    "folder": str(r["folder"] or "."),
+                    "size": int(r["size"] or 0),
+                    "has_audio": bool(r["has_audio"] if r["has_audio"] is not None else True),
+                    "detected_lang": str(r["detected_lang"] or ""),
+                    "lang_prob": round(float(r["lang_prob"]), 2) if r["lang_prob"] is not None else None,
+                    "dialogue_count": int(r["dialogue_count"] or 0),
+                    "status": str(r["status"] or "PENDING"),
+                    "error_msg": str(r["error_msg"] or ""),
+                    "updated_at": str(r["updated_at"] or ""),
+                    "has_backup": bool(_find_dubbing_backup(cfg, vpath)),
+                })
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    recent_events = []
+    history_snapshots = []
+    try:
+        if os.path.isfile(RECURSOS_HISTORY_DB_FILE):
+            with GEOIP_HISTORY_DB_LOCK:
+                hconn = sqlite3.connect(f"file:{RECURSOS_HISTORY_DB_FILE}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    hconn.row_factory = sqlite3.Row
+                    for ev in hconn.execute(
+                        "SELECT ts, action, detail, ok, message FROM dubbing_events ORDER BY ts DESC LIMIT 15"
+                    ).fetchall():
+                        recent_events.append({
+                            "ts": float(ev["ts"]),
+                            "action": str(ev["action"]),
+                            "detail": str(ev["detail"] or ""),
+                            "ok": bool(ev["ok"]),
+                            "message": str(ev["message"] or ""),
+                        })
+                    for sn in hconn.execute(
+                        "SELECT ts, service_state, dubbed_videos, pending_videos, total_videos, error_videos, skipped_videos FROM dubbing_snapshots ORDER BY ts DESC LIMIT 48"
+                    ).fetchall():
+                        history_snapshots.append({
+                            "ts": float(sn["ts"]),
+                            "service_state": str(sn["service_state"] or ""),
+                            "dubbed_videos": int(sn["dubbed_videos"] or 0),
+                            "pending_videos": int(sn["pending_videos"] or 0),
+                            "total_videos": int(sn["total_videos"] or 0),
+                            "error_videos": int(sn["error_videos"] or 0),
+                            "skipped_videos": int(sn["skipped_videos"] or 0),
+                        })
+                finally:
+                    hconn.close()
+    except Exception:
+        pass
+
+    logs = _tail_text_lines(cfg.get("log_file", ""), max_lines=60)
+    return {
+        "ok": True,
+        "summary": summary,
+        "videos": videos_list,
+        "total_filtered": total_filtered,
+        "counts": counts,
+        "logs": logs,
+        "recent_events": recent_events,
+        "history_snapshots": history_snapshots,
+        "batch_state": dict(DUBBING_BATCH_STATE),
+    }
+
+
+def _get_dubbing_video_row(cfg, video_id):
+    try:
+        vid = int(video_id)
+        if vid <= 0:
+            return None
+    except Exception:
+        return None
+    db_path = cfg.get("db_path", "")
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        r = conn.execute(
+            """
+            SELECT rowid AS video_id, path, folder, filename, size, detected_lang,
+                   lang_prob, dialogue_count, status, error_msg, updated_at
+            FROM videos WHERE rowid = ?
+            """,
+            (vid,),
+        ).fetchone()
+        if not r:
+            return None
+        vpath = str(r["path"] or "")
+        if not vpath or not os.path.isfile(vpath):
+            return None
+        return {
+            "video_id": int(r["video_id"]),
+            "path": vpath,
+            "folder": str(r["folder"] or "."),
+            "filename": str(r["filename"] or os.path.basename(vpath)),
+            "size": int(r["size"] or 0),
+            "detected_lang": str(r["detected_lang"] or ""),
+            "lang_prob": round(float(r["lang_prob"]), 2) if r["lang_prob"] is not None else None,
+            "dialogue_count": int(r["dialogue_count"] or 0),
+            "status": str(r["status"] or "PENDING"),
+            "error_msg": str(r["error_msg"] or ""),
+            "updated_at": str(r["updated_at"] or ""),
+        }
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _parse_srt_ts_to_sec(raw_ts):
+    s = str(raw_ts or "").strip().replace(",", ".")
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            return round(float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2]), 3)
+        if len(parts) == 2:
+            return round(float(parts[0]) * 60.0 + float(parts[1]), 3)
+        return round(float(s), 3)
+    except Exception:
+        return 0.0
+
+
+def _parse_srt_text(raw_srt):
+    text = str(raw_srt or "").replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    blocks = re.split(r"\n\s*\n", text.strip()) if text.strip() else []
+    segments = []
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = 0
+        if "-->" not in lines[0] and len(lines) > 1 and "-->" in lines[1]:
+            ts_idx = 1
+        if "-->" not in lines[ts_idx]:
+            continue
+        ts_line = lines[ts_idx]
+        left, right = ts_line.split("-->", 1)
+        start_sec = max(0.0, _parse_srt_ts_to_sec(left.strip().split(" ")[0]))
+        end_sec = max(start_sec + 0.1, _parse_srt_ts_to_sec(right.strip().split(" ")[0]))
+        body = " ".join(lines[ts_idx + 1:]).strip()
+        if body:
+            segments.append({
+                "seq": len(segments) + 1,
+                "start_sec": round(start_sec, 2),
+                "end_sec": round(end_sec, 2),
+                "text_orig": "",
+                "text_es": body,
+            })
+    return segments
+
+
+def _format_ts_generic(sec_raw, sep=","):
+    sec = max(0.0, float(sec_raw or 0.0))
+    hrs = int(sec // 3600)
+    mins = int((sec % 3600) // 60)
+    secs = int(sec % 60)
+    ms = int(round((sec - int(sec)) * 1000.0))
+    if ms >= 1000:
+        ms -= 1000
+        secs += 1
+    if secs >= 60:
+        secs -= 60
+        mins += 1
+    if mins >= 60:
+        mins -= 60
+        hrs += 1
+    return f"{hrs:02d}:{mins:02d}:{secs:02d}{sep}{ms:03d}"
+
+
+def _segments_to_srt(segments):
+    out = []
+    for idx, seg in enumerate(segments, 1):
+        st = max(0.0, float(seg.get("start_sec", 0.0)))
+        en = max(st + 0.05, float(seg.get("end_sec", st + 1.0)))
+        txt = str(seg.get("text_es") or "").strip()
+        if not txt:
+            continue
+        out.append(f"{idx}\n{_format_ts_generic(st, ',')} --> {_format_ts_generic(en, ',')}\n{txt}\n")
+    return "\n".join(out)
+
+
+def _segments_to_vtt(segments):
+    out = ["WEBVTT\n"]
+    for idx, seg in enumerate(segments, 1):
+        st = max(0.0, float(seg.get("start_sec", 0.0)))
+        en = max(st + 0.05, float(seg.get("end_sec", st + 1.0)))
+        txt = str(seg.get("text_es") or "").strip()
+        if not txt:
+            continue
+        out.append(f"{idx}\n{_format_ts_generic(st, '.')} --> {_format_ts_generic(en, '.')}\n{txt}\n")
+    return "\n".join(out)
+
+
+def _probe_dubbing_media_info(video_path):
+    res_info = {"duration_sec": 0.0, "audio_tracks": [], "subtitle_tracks": []}
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration:stream=index,codec_type,codec_name,disposition,tags",
+                "-of", "json", video_path,
+            ],
+            capture_output=True, text=True, timeout=6,
+        )
+        if out.returncode == 0:
+            data = json.loads(out.stdout or "{}")
+            fmt = data.get("format") or {}
+            try:
+                res_info["duration_sec"] = round(float(fmt.get("duration") or 0.0), 2)
+            except Exception:
+                res_info["duration_sec"] = 0.0
+            for s in (data.get("streams") or []):
+                ct = s.get("codec_type")
+                tags = s.get("tags") or {}
+                item = {
+                    "index": int(s.get("index") or 0),
+                    "codec": str(s.get("codec_name") or ""),
+                    "language": str(tags.get("language") or ""),
+                    "title": str(tags.get("title") or ""),
+                }
+                if ct == "audio":
+                    res_info["audio_tracks"].append(item)
+                elif ct == "subtitle":
+                    res_info["subtitle_tracks"].append(item)
+    except Exception:
+        pass
+    return res_info
+
+
+def get_dubbing_video_detail(video_id):
+    """Devuelve detalle completo, pistas, estado backup y líneas editables de traducción."""
+    cfg = _discover_dubbing_config()
+    if not cfg["installed"]:
+        return {"ok": False, "error": "ImmichDubbing no está instalado."}
+    row = _get_dubbing_video_row(cfg, video_id)
+    if not row:
+        return {"ok": False, "error": "Vídeo no encontrado en la biblioteca de doblaje."}
+
+    vpath = row["path"]
+    media_info = _probe_dubbing_media_info(vpath)
+    segments = []
+
+    db_path = cfg.get("db_path", "")
+    if db_path and os.path.isfile(db_path):
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            conn.row_factory = sqlite3.Row
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_segments'"
+            ).fetchone()
+            if has_tbl:
+                seg_rows = conn.execute(
+                    "SELECT seq, start_sec, end_sec, text_orig, text_es FROM video_segments WHERE video_path = ? ORDER BY seq ASC",
+                    (vpath,),
+                ).fetchall()
+                for sr in seg_rows:
+                    segments.append({
+                        "seq": int(sr["seq"]),
+                        "start_sec": round(float(sr["start_sec"]), 2),
+                        "end_sec": round(float(sr["end_sec"]), 2),
+                        "text_orig": str(sr["text_orig"] or ""),
+                        "text_es": str(sr["text_es"] or ""),
+                    })
+        except Exception:
+            segments = []
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    if not segments and media_info["subtitle_tracks"]:
+        try:
+            ext_sub = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", vpath, "-map", "0:s:0", "-f", "srt", "-"],
+                capture_output=True, text=True, timeout=12,
+            )
+            if ext_sub.returncode == 0 and ext_sub.stdout:
+                segments = _parse_srt_text(ext_sub.stdout)
+        except Exception:
+            pass
+
+    has_backup = bool(_find_dubbing_backup(cfg, vpath))
+    has_original_audio = has_backup or (len(media_info["audio_tracks"]) >= 2)
+
+    return {
+        "ok": True,
+        "video": {
+            "video_id": row["video_id"],
+            "filename": row["filename"],
+            "folder": row["folder"],
+            "size": row["size"],
+            "detected_lang": row["detected_lang"],
+            "lang_prob": row["lang_prob"],
+            "dialogue_count": max(row["dialogue_count"], len(segments)),
+            "status": row["status"],
+            "error_msg": row["error_msg"],
+            "updated_at": row["updated_at"],
+            "duration_sec": media_info["duration_sec"],
+            "audio_tracks": media_info["audio_tracks"],
+            "subtitle_tracks": media_info["subtitle_tracks"],
+            "has_backup": has_backup,
+            "has_original_audio": has_original_audio,
+        },
+        "segments": segments,
+    }
+
+
+def get_dubbing_thumb_jpeg(video_id):
+    cfg = _discover_dubbing_config()
+    row = _get_dubbing_video_row(cfg, video_id)
+    if not row:
+        return None
+    vpath = row["path"]
+    thumbs_dir = cfg.get("thumbs_dir") or ""
+    if not thumbs_dir:
+        return None
+    try:
+        os.makedirs(thumbs_dir, exist_ok=True)
+        mtime_tag = int(os.path.getmtime(vpath))
+    except Exception:
+        mtime_tag = 0
+    cache_name = hashlib.sha1(f"{vpath}:{mtime_tag}".encode("utf-8")).hexdigest() + ".jpg"
+    thumb_path = os.path.join(thumbs_dir, cache_name)
+    if os.path.isfile(thumb_path) and os.path.getsize(thumb_path) > 200:
+        try:
+            with open(thumb_path, "rb") as tf:
+                return tf.read()
+        except Exception:
+            pass
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-ss", "2", "-i", vpath,
+                "-frames:v", "1", "-vf", "scale=320:-2",
+                "-q:v", "4", thumb_path,
+            ],
+            capture_output=True, timeout=10,
+        )
+        if not os.path.isfile(thumb_path) or os.path.getsize(thumb_path) < 200:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-i", vpath,
+                    "-frames:v", "1", "-vf", "scale=320:-2",
+                    "-q:v", "4", thumb_path,
+                ],
+                capture_output=True, timeout=10,
+            )
+        if os.path.isfile(thumb_path) and os.path.getsize(thumb_path) > 200:
+            with open(thumb_path, "rb") as tf:
+                return tf.read()
+    except Exception:
+        return None
+    return None
+
+
+def get_dubbing_subtitles_vtt(video_id):
+    detail = get_dubbing_video_detail(video_id)
+    if not detail.get("ok"):
+        return None
+    return _segments_to_vtt(detail.get("segments") or [])
+
+
+def _resolve_dubbing_playback_file(cfg, video_id, track="dubbed"):
+    row = _get_dubbing_video_row(cfg, video_id)
+    if not row:
+        return None, ""
+    vpath = row["path"]
+    ext = os.path.splitext(vpath)[1].lower()
+    mime_map = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+        ".avi": "video/x-msvideo",
+    }
+    if str(track or "dubbed").strip().lower() == "original":
+        backup = _find_dubbing_backup(cfg, vpath)
+        if backup:
+            bext = os.path.splitext(backup)[1].lower()
+            return backup, mime_map.get(bext, "video/mp4")
+        info = _probe_dubbing_media_info(vpath)
+        if len(info.get("audio_tracks") or []) >= 2:
+            thumbs_dir = cfg.get("thumbs_dir") or ""
+            if thumbs_dir:
+                os.makedirs(thumbs_dir, exist_ok=True)
+                try:
+                    mt = int(os.path.getmtime(vpath))
+                except Exception:
+                    mt = 0
+                orig_cache = os.path.join(thumbs_dir, f"orig_{row['video_id']}_{mt}{ext or '.mp4'}")
+                if not (os.path.isfile(orig_cache) and os.path.getsize(orig_cache) > 10000):
+                    tmp_orig = orig_cache + ".tmp" + (ext or ".mp4")
+                    try:
+                        res = subprocess.run(
+                            ["ffmpeg", "-y", "-v", "error", "-i", vpath, "-map", "0:v:0", "-map", "0:a:1", "-c", "copy", tmp_orig],
+                            capture_output=True, timeout=25,
+                        )
+                        if res.returncode == 0 and os.path.isfile(tmp_orig) and os.path.getsize(tmp_orig) > 10000:
+                            os.replace(tmp_orig, orig_cache)
+                    except Exception:
+                        pass
+                    finally:
+                        if os.path.exists(tmp_orig):
+                            try:
+                                os.remove(tmp_orig)
+                            except OSError:
+                                pass
+                if os.path.isfile(orig_cache) and os.path.getsize(orig_cache) > 10000:
+                    return orig_cache, mime_map.get(ext, "video/mp4")
+    return vpath, mime_map.get(ext, "video/mp4")
+
+
+def _save_dubbing_subtitles_fast(cfg, row, clean_segments):
+    """Guarda segmentos en SQLite y actualiza la pista de subtítulos en el vídeo sin recodificar vídeo/audio."""
+    vpath = row["path"]
+    db_path = cfg.get("db_path", "")
+    ext = os.path.splitext(vpath)[1].lower()
+    sub_codec = "mov_text" if ext in (".mp4", ".m4v", ".mov") else ("webvtt" if ext == ".webm" else "srt")
+    data_dir = cfg.get("data_dir") or os.path.dirname(vpath)
+    tmp_dir = os.path.join(data_dir, "temp")
+    os.makedirs(tmp_dir, exist_ok=True)
+
+    srt_content = _segments_to_srt(clean_segments)
+    fd_s, srt_tmp = tempfile.mkstemp(prefix="dub_sub_", suffix=".srt", dir=tmp_dir)
+    out_tmp = os.path.join(tmp_dir, f"remux_sub_{row['video_id']}_{int(time.time())}{ext or '.mp4'}")
+    try:
+        with os.fdopen(fd_s, "w", encoding="utf-8") as sf_out:
+            sf_out.write(srt_content)
+
+        # Backup previo si no existe ninguno
+        backups_dir = cfg.get("backups_dir", "")
+        if backups_dir and os.path.isdir(backups_dir) and not _find_dubbing_backup(cfg, vpath):
+            bname = os.path.splitext(row["filename"])[0]
+            bpath = os.path.join(backups_dir, f"{bname}_{int(time.time())}.original{ext}")
+            shutil.copy2(vpath, bpath)
+
+        if clean_segments:
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", vpath, "-i", srt_tmp,
+                "-map", "0:v:0", "-map", "0:a", "-map", "1:s:0",
+                "-c:v", "copy", "-c:a", "copy", "-c:s", sub_codec,
+                "-metadata:s:s:0", "language=spa",
+                "-metadata:s:s:0", "title=Español",
+                "-disposition:s:0", "default",
+                out_tmp,
+            ]
+        else:
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", vpath,
+                "-map", "0:v:0", "-map", "0:a",
+                "-c:v", "copy", "-c:a", "copy",
+                out_tmp,
+            ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if res.returncode != 0 or not os.path.isfile(out_tmp) or os.path.getsize(out_tmp) < 10000:
+            return False, (res.stderr or "Error remultiplexando subtítulos")[:250]
+
+        shutil.move(out_tmp, vpath)
+        if db_path and os.path.isfile(db_path):
+            conn = sqlite3.connect(db_path, timeout=15.0)
+            try:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS video_segments (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        video_path TEXT NOT NULL,
+                        seq INTEGER NOT NULL,
+                        start_sec REAL NOT NULL,
+                        end_sec REAL NOT NULL,
+                        text_orig TEXT DEFAULT '',
+                        text_es TEXT NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(video_path, seq)
+                    )
+                """)
+                conn.execute("DELETE FROM video_segments WHERE video_path = ?", (vpath,))
+                for seq, seg in enumerate(clean_segments, 1):
+                    conn.execute(
+                        "INSERT INTO video_segments (video_path, seq, start_sec, end_sec, text_orig, text_es, updated_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                        (vpath, seq, float(seg["start_sec"]), float(seg["end_sec"]), str(seg.get("text_orig") or ""), str(seg["text_es"])),
+                    )
+                conn.execute(
+                    "UPDATE videos SET dialogue_count = ?, updated_at = CURRENT_TIMESTAMP WHERE path = ?",
+                    (len(clean_segments), vpath),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return True, "Subtítulos guardados y sincronizados en el vídeo."
+    except Exception as exc:
+        return False, str(exc)[:250]
+    finally:
+        for fp in (srt_tmp, out_tmp):
+            if fp and os.path.exists(fp):
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+
+
+def execute_dubbing_action(action, params):
+    """Ejecuta acciones de control, lote y edición sobre ImmichDubbing."""
+    cfg = _discover_dubbing_config()
+    if not cfg["installed"]:
+        return False, "ImmichDubbing no está instalado en este servidor."
+
+    action = str(action or "").strip().lower()
+    py_bin = cfg.get("python_bin", sys.executable)
+    script_path = cfg.get("script_path", "")
+    svc_dir = cfg.get("service_dir", "")
+
+    if action == "start_ollama":
+        try:
+            res = subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=20)
+            ok = (res.returncode == 0)
+            msg = "Servicio Ollama iniciado." if ok else (res.stderr.strip() or "Error iniciando Ollama")
+        except Exception as exc:
+            ok, msg = False, str(exc)[:200]
+        record_dubbing_event("start_ollama", "ollama.service", ok, msg)
+        return ok, msg
+
+    if action in ("start", "stop", "restart"):
+        unit = cfg.get("unit_name", "")
+        if not unit:
+            return False, "No se detectó la unidad systemd immich-dubbing.service."
+        if action in ("start", "restart") and not _check_ollama_online(cfg.get("ollama_url", "")):
+            try:
+                subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
+            except Exception:
+                pass
+        try:
+            res = subprocess.run(["sudo", "systemctl", action, unit], capture_output=True, text=True, timeout=25)
+            ok = (res.returncode == 0)
+            msg = f"Servicio {unit}: {action}" if ok else (res.stderr.strip() or res.stdout.strip() or "Error systemctl")
+        except Exception as exc:
+            ok, msg = False, f"Error ejecutando systemctl {action}: {str(exc)[:200]}"
+        record_dubbing_event(action, unit, ok, msg)
+        return ok, msg
+
+    if action == "scan_library":
+        try:
+            res = subprocess.run(
+                [py_bin, script_path, "--scan-only"],
+                cwd=svc_dir, capture_output=True, text=True, timeout=90,
+            )
+            ok = (res.returncode == 0)
+            msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:] or ("Biblioteca escaneada" if ok else "Error escaneando NAS")
+        except Exception as exc:
+            ok, msg = False, str(exc)[:250]
+        record_dubbing_event("scan_library", "", ok, msg)
+        return ok, msg
+
+    if action == "process_batch":
+        try:
+            limit = max(1, min(20, int((params or {}).get("limit", 5))))
+        except Exception:
+            limit = 5
+        if not DUBBING_BATCH_LOCK.acquire(blocking=False):
+            return False, "Ya hay un lote o re-doblaje en ejecución."
+        if not _check_ollama_online(cfg.get("ollama_url", "")):
+            try:
+                subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
+            except Exception:
+                pass
+
+        def _run_dub_batch():
+            DUBBING_BATCH_STATE.update({
+                "running": True,
+                "mode": "batch",
+                "video_id": None,
+                "last_started_at": time.time(),
+                "last_message": f"Procesando lote de hasta {limit} vídeo(s)...",
+            })
+            ok_b = False
+            msg_b = ""
+            try:
+                proc = subprocess.Popen(
+                    [py_bin, "-u", script_path, "--limit", str(limit)],
+                    cwd=svc_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                DUBBING_BATCH_STATE["pid"] = proc.pid
+                out_s, err_s = proc.communicate(timeout=3600)
+                ok_b = (proc.returncode == 0)
+                msg_b = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or ("Lote completado" if ok_b else "Error en lote")
+            except Exception as exc:
+                msg_b = str(exc)[:300]
+            finally:
+                DUBBING_BATCH_STATE.update({
+                    "running": False,
+                    "mode": "",
+                    "video_id": None,
+                    "pid": None,
+                    "last_finished_at": time.time(),
+                    "last_ok": ok_b,
+                    "last_message": msg_b,
+                })
+                record_dubbing_event("process_batch", f"limit={limit}", ok_b, msg_b)
+                DUBBING_BATCH_LOCK.release()
+
+        threading.Thread(target=_run_dub_batch, daemon=True).start()
+        return True, f"Procesamiento en lote ({limit} vídeo(s)) iniciado en segundo plano."
+
+    if action == "save_translation":
+        row = _get_dubbing_video_row(cfg, (params or {}).get("video_id"))
+        if not row:
+            return False, "Vídeo no encontrado en la biblioteca de doblaje."
+        raw_segs = (params or {}).get("segments")
+        if not isinstance(raw_segs, list):
+            return False, "Lista de frases inválida."
+        redub_audio = bool((params or {}).get("redub_audio", False))
+
+        clean_segs = []
+        for idx, item in enumerate(raw_segs):
+            if not isinstance(item, dict):
+                continue
+            es_txt = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(item.get("text_es") or "")).strip()[:500]
+            if not es_txt:
+                continue
+            try:
+                st = max(0.0, float(item.get("start_sec", 0.0)))
+                en = max(st + 0.1, float(item.get("end_sec", st + 1.0)))
+            except Exception:
+                continue
+            orig_txt = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(item.get("text_orig") or "")).strip()[:500]
+            clean_segs.append({
+                "seq": len(clean_segs) + 1,
+                "start_sec": round(st, 2),
+                "end_sec": round(en, 2),
+                "text_orig": orig_txt,
+                "text_es": es_txt,
+            })
+        clean_segs.sort(key=lambda s: (s["start_sec"], s["seq"]))
+
+        if not redub_audio:
+            ok_s, msg_s = _save_dubbing_subtitles_fast(cfg, row, clean_segs)
+            record_dubbing_event("save_subtitles", row["filename"], ok_s, msg_s)
+            return ok_s, msg_s
+
+        if not clean_segs:
+            return False, "Añade al menos una frase para poder re-doblar el audio."
+        if not DUBBING_BATCH_LOCK.acquire(blocking=False):
+            return False, "Ya hay otro proceso de doblaje o re-doblaje en curso."
+
+        data_dir = cfg.get("data_dir") or svc_dir
+        tmp_dir = os.path.join(data_dir, "temp")
+        os.makedirs(tmp_dir, exist_ok=True)
+        fd_j, json_tmp = tempfile.mkstemp(prefix="dub_segs_", suffix=".json", dir=tmp_dir)
+        with os.fdopen(fd_j, "w", encoding="utf-8") as jf:
+            json.dump(clean_segs, jf, ensure_ascii=False)
+
+        def _run_redub():
+            DUBBING_BATCH_STATE.update({
+                "running": True,
+                "mode": "redub",
+                "video_id": row["video_id"],
+                "last_started_at": time.time(),
+                "last_message": f"Re-doblando voz IA en {row['filename']}...",
+            })
+            ok_r = False
+            msg_r = ""
+            try:
+                proc = subprocess.Popen(
+                    [py_bin, "-u", script_path, "--redub-video", row["path"], "--segments-json", json_tmp],
+                    cwd=svc_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                DUBBING_BATCH_STATE["pid"] = proc.pid
+                out_s, err_s = proc.communicate(timeout=1800)
+                ok_r = (proc.returncode == 0)
+                msg_r = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or (f"Audio IA actualizado: {row['filename']}" if ok_r else "Error en re-doblaje")
+            except Exception as exc:
+                msg_r = str(exc)[:300]
+            finally:
+                if os.path.exists(json_tmp):
+                    try:
+                        os.remove(json_tmp)
+                    except OSError:
+                        pass
+                DUBBING_BATCH_STATE.update({
+                    "running": False,
+                    "mode": "",
+                    "video_id": None,
+                    "pid": None,
+                    "last_finished_at": time.time(),
+                    "last_ok": ok_r,
+                    "last_message": msg_r,
+                })
+                record_dubbing_event("redub_video", row["filename"], ok_r, msg_r)
+                DUBBING_BATCH_LOCK.release()
+
+        threading.Thread(target=_run_redub, daemon=True).start()
+        return True, f"Re-doblaje neuronal iniciado para {row['filename']}."
+
+    if action == "requeue_video":
+        row = _get_dubbing_video_row(cfg, (params or {}).get("video_id"))
+        if not row:
+            return False, "Vídeo no encontrado."
+        db_path = cfg.get("db_path", "")
+        try:
+            conn = sqlite3.connect(db_path, timeout=10.0)
+            try:
+                conn.execute(
+                    "UPDATE videos SET status = 'PENDING', error_msg = NULL, updated_at = CURRENT_TIMESTAMP WHERE path = ?",
+                    (row["path"],),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            record_dubbing_event("requeue_video", row["filename"], True, "Devuelto a cola PENDING")
+            return True, f"{row['filename']} devuelto a cola pendiente."
+        except Exception as exc:
+            return False, str(exc)[:200]
+
+    if action == "restore_original":
+        row = _get_dubbing_video_row(cfg, (params or {}).get("video_id"))
+        if not row:
+            return False, "Vídeo no encontrado."
+        backup_path = _find_dubbing_backup(cfg, row["path"])
+        if not backup_path:
+            return False, "No existe copia original en backups para este vídeo."
+        db_path = cfg.get("db_path", "")
+        try:
+            shutil.copy2(backup_path, row["path"])
+            conn = sqlite3.connect(db_path, timeout=10.0)
+            try:
+                has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_segments'").fetchone()
+                if has_tbl:
+                    conn.execute("DELETE FROM video_segments WHERE video_path = ?", (row["path"],))
+                conn.execute(
+                    "UPDATE videos SET status = 'PENDING', dialogue_count = 0, error_msg = NULL, updated_at = CURRENT_TIMESTAMP WHERE path = ?",
+                    (row["path"],),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            record_dubbing_event("restore_original", row["filename"], True, "Restaurado original del backup")
+            return True, f"Vídeo original restaurado: {row['filename']}."
+        except Exception as exc:
+            record_dubbing_event("restore_original", row["filename"], False, str(exc)[:200])
+            return False, str(exc)[:250]
+
+    return False, "Acción de doblaje no permitida."
+
+
+def _stream_local_video_file(handler, file_path, content_type):
+    """Sirve un archivo de vídeo local con soporte HTTP Range (206 Partial Content) y HEAD."""
+    if not file_path or not os.path.isfile(file_path):
+        handler.send_response(404)
+        handler.send_security_headers()
+        handler.end_headers()
+        return
+    try:
+        total_size = os.path.getsize(file_path)
+        range_hdr = (handler.headers.get("Range") or "").strip()
+        start_pos = 0
+        end_pos = max(0, total_size - 1)
+        is_partial = False
+
+        if range_hdr and range_hdr.startswith("bytes="):
+            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
+            if m:
+                s_str, e_str = m.group(1), m.group(2)
+                if s_str:
+                    start_pos = int(s_str)
+                    end_pos = int(e_str) if e_str else max(0, total_size - 1)
+                elif e_str:
+                    tail_len = int(e_str)
+                    start_pos = max(0, total_size - tail_len)
+                    end_pos = max(0, total_size - 1)
+                if total_size == 0 or start_pos >= total_size or start_pos > end_pos:
+                    handler.send_response(416)
+                    handler.send_header("Content-Range", f"bytes */{total_size}")
+                    handler.send_security_headers()
+                    handler.end_headers()
+                    return
+                end_pos = min(end_pos, total_size - 1)
+                is_partial = True
+
+        chunk_len = max(0, (end_pos - start_pos + 1)) if total_size > 0 else 0
+        handler.send_response(206 if is_partial else 200)
+        handler.send_header("Content-Type", content_type or "video/mp4")
+        handler.send_header("Accept-Ranges", "bytes")
+        handler.send_header("Content-Length", str(chunk_len))
+        if is_partial:
+            handler.send_header("Content-Range", f"bytes {start_pos}-{end_pos}/{total_size}")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_security_headers()
+        handler.end_headers()
+        if handler.command == "HEAD" or chunk_len == 0:
+            return
+
+        with open(file_path, "rb") as vf:
+            vf.seek(start_pos)
+            remaining = chunk_len
+            while remaining > 0:
+                buf = vf.read(min(65536, remaining))
+                if not buf:
+                    break
+                try:
+                    handler.wfile.write(buf)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(buf)
+    except Exception:
+        try:
+            handler.send_response(500)
+            handler.send_security_headers()
+            handler.end_headers()
+        except Exception:
+            pass
+
 def fetch_docker_worker():
     global DOCKER_CACHE
     while True:
@@ -15982,6 +17673,7 @@ def fetch_docker_worker():
                 pass
 
             videoface_summary = get_videoface_summary()
+            dubbing_summary = get_dubbing_summary()
 
             with DOCKER_LOCK:
                 DOCKER_CACHE = sorted_c
@@ -15991,6 +17683,7 @@ def fetch_docker_worker():
                 EXTRAS_CACHE["emby"] = emby_data
                 EXTRAS_CACHE["parental"] = parental_info
                 EXTRAS_CACHE["videoface"] = videoface_summary
+                EXTRAS_CACHE["dubbing"] = dubbing_summary
         except Exception:
             pass
         time.sleep(3.5)
@@ -19250,6 +20943,7 @@ def background_collector():
                 emby_act = dict(EXTRAS_CACHE.get("emby", {}))
                 parental_acts = dict(EXTRAS_CACHE.get("parental", {}))
                 videoface_act = dict(EXTRAS_CACHE.get("videoface", {}))
+                dubbing_act = dict(EXTRAS_CACHE.get("dubbing", {}))
 
             with TELEGRAM_BOT_LOCK:
                 telegram_bot_act = dict(TELEGRAM_BOT_CACHE)
@@ -19277,6 +20971,7 @@ def background_collector():
                 "torrent_stats": torrent_stats_act,
                 "emby": emby_act,
                 "videoface": videoface_act,
+                "dubbing": dubbing_act,
                 "parental_control": parental_acts,
                 "system_processes": cached_procs,
                 "wifi_clients": wifi_data.get("clients", []),
@@ -19381,6 +21076,8 @@ VALID_WEB_PREFIXES = (
     "/multimedia",
     "/media",
     "/videoface",
+    "/doblaje",
+    "/dubbing",
     "/descargas",
     "/downloads",
     "/procesos",
@@ -20724,6 +22421,116 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
+            return
+
+        # 1f. ESTADO, REPRODUCCIÓN Y EDITOR DE DOBLAJE IA (ImmichDubbing)
+        elif clean_path == "/api/dubbing/status":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            st_filter = str((qs.get("status") or ["DUBBED"])[0])
+            q_val = str((qs.get("q") or [""])[0])
+            lim_val = (qs.get("limit") or ["200"])[0]
+            off_val = (qs.get("offset") or ["0"])[0]
+            dub_payload = get_dubbing_full_status(st_filter, q_val, lim_val, off_val)
+            resp = json.dumps(dub_payload).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            if auth.get("new_token"):
+                self.send_header('Set-Cookie', get_cookie_header_value(self, auth["new_token"]))
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        elif clean_path == "/api/dubbing/detail":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            vid = (qs.get("video_id") or ["0"])[0]
+            detail_payload = get_dubbing_video_detail(vid)
+            resp = json.dumps(detail_payload).encode('utf-8')
+            self.send_response(200 if detail_payload.get("ok") else 404)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        elif clean_path == "/api/dubbing/thumb":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            vid = (qs.get("video_id") or ["0"])[0]
+            jpeg_bytes = get_dubbing_thumb_jpeg(vid)
+            if not jpeg_bytes:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'private, max-age=300')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(jpeg_bytes)))
+            self.end_headers()
+            self.wfile.write(jpeg_bytes)
+            return
+
+        elif clean_path == "/api/dubbing/subtitles":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            vid = (qs.get("video_id") or ["0"])[0]
+            vtt_txt = get_dubbing_subtitles_vtt(vid)
+            if vtt_txt is None:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            raw_vtt = vtt_txt.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/vtt; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(raw_vtt)))
+            self.end_headers()
+            self.wfile.write(raw_vtt)
+            return
+
+        elif clean_path == "/api/dubbing/video":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            vid = (qs.get("video_id") or ["0"])[0]
+            track = str((qs.get("track") or ["dubbed"])[0])
+            cfg = _discover_dubbing_config()
+            if not cfg["installed"]:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            vpath, ctype = _resolve_dubbing_playback_file(cfg, vid, track=track)
+            _stream_local_video_file(self, vpath, ctype)
             return
 
         # 1e. ESTADO COMPLETO Y MINIATURAS DE IMMICH VIDEOFACE
@@ -22803,6 +24610,32 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             out_payload = {"ok": ok, "success": ok, "message": msg, "error": "" if ok else msg}
             if isinstance(extra, dict):
                 out_payload.update(extra)
+            resp = json.dumps(out_payload).encode('utf-8')
+            self.send_response(200 if ok else 400)
+            self.send_header('Content-Type', 'application/json')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        # Acciones sobre ImmichDubbing (Zero-Trust)
+        elif clean_path == "/api/dubbing/action":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body, err_code = self._read_json_body(max_bytes=524288)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            data = body if isinstance(body, dict) else {}
+            ok, msg = execute_dubbing_action(data.get("action"), data)
+            out_payload = {"ok": ok, "success": ok, "message": msg, "error": "" if ok else msg}
             resp = json.dumps(out_payload).encode('utf-8')
             self.send_response(200 if ok else 400)
             self.send_header('Content-Type', 'application/json')

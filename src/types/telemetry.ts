@@ -1499,6 +1499,137 @@ export interface VideoFaceStatusPayload {
   };
 }
 
+export interface DubbingResourceUsage {
+  active: boolean;
+  cpu_pct?: number;
+  cpu_norm_pct?: number;
+  cpu_cores?: number;
+  ram_mb?: number;
+  ram_limit_mb?: number | null;
+  ram_total_mb?: number | null;
+  ram_pct?: number | null;
+  gpu_available?: boolean;
+  gpu_util_pct?: number | null;
+  gpu_mem_util_pct?: number | null;
+  vram_mb?: number;
+  vram_total_mb?: number | null;
+  vram_pct?: number | null;
+  pids_count?: number;
+  tasks_count?: number;
+}
+
+export interface DubbingScanProgress {
+  active: boolean;
+  mode: string;
+  started_at?: number | null;
+  updated_at?: number;
+  elapsed_sec?: number;
+  eta_sec?: number | null;
+  total_videos?: number;
+  processed_videos?: number;
+  dubbed_videos?: number;
+  pending_videos?: number;
+  in_progress_videos?: number;
+  skipped_videos?: number;
+  error_videos?: number;
+  progress_pct?: number;
+  videos_per_min?: number | null;
+  videos_per_hour?: number | null;
+  sec_per_video?: number | null;
+  current_filename?: string;
+  counts?: Record<string, number>;
+}
+
+export interface DubbingSummary {
+  installed: boolean;
+  service_unit?: string;
+  service_active?: boolean;
+  service_state?: string;
+  ollama_online?: boolean;
+  ollama_model?: string;
+  whisper_model?: string;
+  total_videos?: number;
+  dubbed_videos?: number;
+  pending_videos?: number;
+  skipped_videos?: number;
+  error_videos?: number;
+  progress_pct?: number;
+  batch_running?: boolean;
+  batch_mode?: string;
+  last_log_line?: string;
+  scan_progress?: DubbingScanProgress | null;
+  resource_usage?: DubbingResourceUsage | null;
+}
+
+export interface DubbingVideoItem {
+  video_id: number;
+  filename: string;
+  folder: string;
+  size: number;
+  has_audio?: boolean;
+  detected_lang?: string;
+  lang_prob?: number | null;
+  dialogue_count: number;
+  status: string;
+  error_msg?: string;
+  updated_at?: string;
+  has_backup?: boolean;
+}
+
+export interface DubbingSegmentItem {
+  seq: number;
+  start_sec: number;
+  end_sec: number;
+  text_orig: string;
+  text_es: string;
+}
+
+export interface DubbingVideoDetailPayload {
+  ok: boolean;
+  error?: string;
+  video?: DubbingVideoItem & {
+    duration_sec?: number;
+    has_original_audio?: boolean;
+    audio_tracks?: Array<{ index: number; codec: string; language: string; title: string }>;
+    subtitle_tracks?: Array<{ index: number; codec: string; language: string; title: string }>;
+  };
+  segments?: DubbingSegmentItem[];
+}
+
+export interface DubbingStatusPayload {
+  ok: boolean;
+  summary: DubbingSummary;
+  videos: DubbingVideoItem[];
+  total_filtered: number;
+  counts: Record<string, number>;
+  logs: string[];
+  recent_events?: Array<{
+    ts: number;
+    action: string;
+    detail?: string;
+    ok: boolean;
+    message?: string;
+  }>;
+  history_snapshots?: Array<{
+    ts: number;
+    service_state: string;
+    dubbed_videos: number;
+    pending_videos: number;
+    total_videos: number;
+    error_videos: number;
+    skipped_videos: number;
+  }>;
+  batch_state?: {
+    running?: boolean;
+    mode?: string;
+    video_id?: number | null;
+    last_started_at?: number;
+    last_finished_at?: number;
+    last_ok?: boolean | null;
+    last_message?: string;
+  };
+}
+
 export interface MetricsPayload {
   system?: SystemInfo;
   cpu?: CpuInfo;
@@ -1513,6 +1644,7 @@ export interface MetricsPayload {
   torrent_stats?: TorrentStats;
   emby?: EmbyData;
   videoface?: VideoFaceSummary;
+  dubbing?: DubbingSummary;
   system_processes?: SystemProcess[];
   wifi_clients?: WifiClient[];
   wifi_summary?: WifiSummary;

@@ -1687,6 +1687,449 @@ class VideoFaceGroupDialog(Adw.Dialog):
         _run_bg(_req, _done)
 
 
+class VideoDubbingDialog(Adw.Dialog):
+    """Inspector nativo GTK 4 de ImmichDubbing: reproductor multi-pista, subtítulos y editor de frases."""
+
+    def __init__(self, parent_widget, conn, video_item, tex_cache, on_updated, on_toast):
+        vname = str(video_item.get("filename") or "Vídeo")
+        super().__init__(
+            title=i18n_t("apps.dubbing.modal_title", fallback="Reproductor y Editor de Traducción"),
+            content_width=900,
+            content_height=760,
+        )
+        self.parent_widget = parent_widget
+        self.conn = conn
+        self.video_item = dict(video_item)
+        self.video_id = int(video_item.get("video_id") or 0)
+        self.tex_cache = tex_cache if isinstance(tex_cache, dict) else {}
+        self.on_updated = on_updated
+        self.on_toast = on_toast
+
+        self._segments = []
+        self._detail = {}
+        self._track = "dubbed"
+        self._busy = False
+        self._media_file = None
+        self._media_pic = None
+        self._media_ctrl = None
+        self._lbl_sub = None
+        self._sub_timer_id = None
+        self._tmp_files = []
+        self._pending_seek_sec = 0.0
+        self._seg_rows_box = None
+        self._btn_save_subs = None
+        self._btn_save_redub = None
+        self._btn_restore = None
+        self._btn_trk_orig = None
+        self._btn_trk_dub = None
+
+        tb = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        tb.add_top_bar(hb)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        clamp = Adw.Clamp(maximum_size=920)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.body.set_margin_top(12)
+        self.body.set_margin_bottom(16)
+        self.body.set_margin_start(14)
+        self.body.set_margin_end(14)
+        clamp.set_child(self.body)
+        sc.set_child(clamp)
+        tb.set_content(sc)
+        self.set_child(tb)
+
+        self.connect("closed", self._on_closed)
+        self._load_detail()
+
+    def _on_closed(self, _dlg):
+        if self._sub_timer_id:
+            try:
+                GLib.source_remove(self._sub_timer_id)
+            except Exception:
+                pass
+            self._sub_timer_id = None
+        if self._media_file is not None:
+            try:
+                self._media_file.set_playing(False)
+                self._media_file.clear()
+            except Exception:
+                pass
+            self._media_file = None
+        for p in self._tmp_files:
+            try:
+                if p and os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        self._tmp_files.clear()
+
+    def _load_video_track(self, track):
+        self._track = track
+        if self._btn_trk_dub is not None:
+            self._btn_trk_dub.set_sensitive(track != "dubbed")
+        if self._btn_trk_orig is not None:
+            self._btn_trk_orig.set_sensitive(track != "original")
+
+        def _dl():
+            suffix = os.path.splitext(str(self.video_item.get("filename") or ".mp4"))[1] or ".mp4"
+            return self.conn.api_download_to_temp(
+                f"/api/dubbing/video?video_id={self.video_id}&track={urllib.parse.quote(track)}",
+                suffix=suffix,
+                timeout=60.0,
+            )
+
+        def _done(res):
+            tmp_path, code, _err = res if isinstance(res, tuple) and len(res) == 3 else (None, 0, "Error")
+            if tmp_path:
+                self._tmp_files.append(tmp_path)
+            if int(code or 0) < 200 or int(code or 0) >= 300 or not tmp_path:
+                self.on_toast(i18n_t("apps.videoface.video_err_http", params={"code": code}, fallback=f"Error cargando vídeo ({code})"))
+                return
+            try:
+                _ensure_gstreamer_safe_decoders()
+                if self._media_file is None:
+                    mf = Gtk.MediaFile.new_for_filename(tmp_path)
+                    self._media_file = mf
+                    if self._media_pic is not None:
+                        self._media_pic.set_paintable(mf)
+                    if self._media_ctrl is not None:
+                        self._media_ctrl.set_media_stream(mf)
+                else:
+                    was_playing = False
+                    try:
+                        self._pending_seek_sec = max(0.0, float(self._media_file.get_timestamp() or 0) / 1_000_000.0)
+                        was_playing = bool(self._media_file.get_playing())
+                        self._media_file.set_playing(False)
+                    except Exception:
+                        pass
+                    self._media_file.set_filename(tmp_path)
+                    if self._pending_seek_sec > 0.1:
+                        sec_to = self._pending_seek_sec
+                        GLib.timeout_add(350, lambda: (self._seek_media(sec_to), False)[1])
+                    if was_playing:
+                        self._media_file.play()
+                if not self._sub_timer_id:
+                    self._sub_timer_id = GLib.timeout_add(250, self._tick_subtitle)
+            except Exception as exc:
+                self.on_toast(str(exc))
+
+        _run_bg(_dl, _done)
+
+    def _seek_media(self, sec):
+        if self._media_file is None:
+            return
+        try:
+            self._media_file.seek(int(max(0.0, float(sec)) * 1_000_000))
+        except Exception:
+            pass
+
+    def _tick_subtitle(self):
+        if self._media_file is None or self._lbl_sub is None:
+            return False
+        try:
+            cur_s = max(0.0, float(self._media_file.get_timestamp() or 0) / 1_000_000.0)
+        except Exception:
+            cur_s = 0.0
+        active_txt = "—"
+        for seg in self._segments:
+            st = float(seg.get("start_sec") or 0.0)
+            en = float(seg.get("end_sec") or 0.0)
+            if st <= cur_s <= en:
+                active_txt = str(seg.get("text_es") or "").strip() or "—"
+                break
+        self._lbl_sub.set_text(active_txt)
+        return True
+
+    def _rebuild_segments_ui(self):
+        if self._seg_rows_box is None:
+            return
+        while True:
+            ch = self._seg_rows_box.get_first_child()
+            if ch is None:
+                break
+            self._seg_rows_box.remove(ch)
+        if not self._segments:
+            lbl_empty = Gtk.Label(
+                label=i18n_t("apps.dubbing.segments_empty", fallback="Sin líneas de subtítulos guardadas. Puedes añadir una manualmente."),
+                xalign=0,
+            )
+            lbl_empty.add_css_class("dim-label")
+            lbl_empty.set_wrap(True)
+            self._seg_rows_box.append(lbl_empty)
+            return
+
+        for idx, seg in enumerate(self._segments):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.set_margin_top(6)
+            card.set_margin_bottom(6)
+            card.set_margin_start(8)
+            card.set_margin_end(8)
+
+            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            lbl_idx = _make_mono_label(f"#{idx + 1}", ["dim-label"])
+            top_r.append(lbl_idx)
+
+            ent_st = Gtk.Entry()
+            ent_st.set_width_chars(7)
+            ent_st.set_text(f"{float(seg.get('start_sec') or 0.0):.2f}")
+            ent_st.connect("changed", lambda e, i=idx: self._on_seg_num(i, "start_sec", e.get_text()))
+            top_r.append(Gtk.Label(label=i18n_t("apps.dubbing.seg_start", fallback="Inicio (s)")))
+            top_r.append(ent_st)
+
+            ent_en = Gtk.Entry()
+            ent_en.set_width_chars(7)
+            ent_en.set_text(f"{float(seg.get('end_sec') or 0.0):.2f}")
+            ent_en.connect("changed", lambda e, i=idx: self._on_seg_num(i, "end_sec", e.get_text()))
+            top_r.append(Gtk.Label(label=i18n_t("apps.dubbing.seg_end", fallback="Fin (s)")))
+            top_r.append(ent_en)
+
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            top_r.append(spacer)
+
+            btn_jump = Gtk.Button(icon_name="media-playback-start-symbolic")
+            btn_jump.set_tooltip_text(i18n_t("apps.dubbing.seg_jump", fallback="Ir a este segundo"))
+            btn_jump.connect("clicked", lambda _b, i=idx: (self._seek_media(self._segments[i]["start_sec"]), self._media_file.play() if self._media_file else None))
+            top_r.append(btn_jump)
+
+            btn_del = Gtk.Button(icon_name="user-trash-symbolic")
+            btn_del.add_css_class("destructive-action")
+            btn_del.set_tooltip_text(i18n_t("apps.dubbing.seg_delete", fallback="Eliminar línea"))
+            btn_del.connect("clicked", lambda _b, i=idx: self._delete_seg(i))
+            top_r.append(btn_del)
+            card.append(top_r)
+
+            orig_t = str(seg.get("text_orig") or "").strip()
+            if orig_t:
+                lbl_orig = Gtk.Label(label=f"{i18n_t('apps.dubbing.seg_orig', fallback='Original')}: {orig_t}", xalign=0)
+                lbl_orig.add_css_class("caption")
+                lbl_orig.add_css_class("dim-label")
+                lbl_orig.set_wrap(True)
+                card.append(lbl_orig)
+
+            ent_es = Gtk.Entry()
+            ent_es.set_hexpand(True)
+            ent_es.set_placeholder_text(i18n_t("apps.dubbing.seg_es", fallback="Traducción / voz en español"))
+            ent_es.set_text(str(seg.get("text_es") or ""))
+            ent_es.connect("changed", lambda e, i=idx: self._segments[i].__setitem__("text_es", e.get_text()))
+            card.append(ent_es)
+
+            self._seg_rows_box.append(_make_card_frame(card))
+
+    def _on_seg_num(self, idx, key, raw_txt):
+        if idx < 0 or idx >= len(self._segments):
+            return
+        try:
+            self._segments[idx][key] = max(0.0, float(str(raw_txt).replace(",", ".")))
+        except Exception:
+            pass
+
+    def _delete_seg(self, idx):
+        if 0 <= idx < len(self._segments):
+            self._segments.pop(idx)
+            self._rebuild_segments_ui()
+
+    def _add_seg(self):
+        cur_s = 0.0
+        if self._media_file is not None:
+            try:
+                cur_s = max(0.0, float(self._media_file.get_timestamp() or 0) / 1_000_000.0)
+            except Exception:
+                cur_s = 0.0
+        self._segments.append({
+            "seq": len(self._segments) + 1,
+            "start_sec": round(cur_s, 2),
+            "end_sec": round(cur_s + 2.5, 2),
+            "text_orig": "",
+            "text_es": "",
+        })
+        self._rebuild_segments_ui()
+
+    def _save(self, redub_audio):
+        if self._busy:
+            return
+        clean = []
+        for idx, s in enumerate(self._segments):
+            txt = str(s.get("text_es") or "").strip()
+            if not txt:
+                continue
+            st = max(0.0, float(s.get("start_sec") or 0.0))
+            en = max(st + 0.1, float(s.get("end_sec") or st + 1.0))
+            clean.append({
+                "seq": idx + 1,
+                "start_sec": round(st, 2),
+                "end_sec": round(en, 2),
+                "text_orig": str(s.get("text_orig") or "").strip(),
+                "text_es": txt,
+            })
+        if redub_audio and not clean:
+            self.on_toast(i18n_t("apps.dubbing.segments_empty", fallback="Añade al menos una frase."))
+            return
+
+        self._busy = True
+        if self._btn_save_subs:
+            self._btn_save_subs.set_sensitive(False)
+        if self._btn_save_redub:
+            self._btn_save_redub.set_sensitive(False)
+
+        def _req():
+            return self.conn.api_post(
+                "/api/dubbing/action",
+                {
+                    "action": "save_translation",
+                    "video_id": self.video_id,
+                    "segments": clean,
+                    "redub_audio": bool(redub_audio),
+                },
+                timeout=180.0,
+            )
+
+        def _done(res):
+            self._busy = False
+            if self._btn_save_subs:
+                self._btn_save_subs.set_sensitive(True)
+            if self._btn_save_redub:
+                self._btn_save_redub.set_sensitive(True)
+            if _is_http_ok(res):
+                self._segments = clean
+                self._rebuild_segments_ui()
+                self.on_toast(
+                    _resp_msg(
+                        res,
+                        i18n_t(
+                            "apps.dubbing.redub_started" if redub_audio else "apps.dubbing.save_subs_ok",
+                            fallback="Cambios aplicados",
+                        ),
+                    )
+                )
+                if callable(self.on_updated):
+                    self.on_updated()
+            else:
+                self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error")))
+
+        _run_bg(_req, _done)
+
+    def _restore_original(self):
+        if self._busy:
+            return
+
+        def _do():
+            self._busy = True
+            _run_bg(
+                lambda: self.conn.api_post("/api/dubbing/action", {"action": "restore_original", "video_id": self.video_id}, timeout=60.0),
+                lambda res: (
+                    setattr(self, "_busy", False),
+                    self.on_toast(_resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Original restaurado"))),
+                    self.on_updated() if (_is_http_ok(res) and callable(self.on_updated)) else None,
+                    self.close() if _is_http_ok(res) else None,
+                ),
+            )
+
+        _confirm_action(
+            self,
+            i18n_t("apps.dubbing.restore_confirm_title", fallback="¿Restaurar el vídeo original sin doblar?"),
+            i18n_t("apps.dubbing.restore_confirm_body", fallback="Se restaurará la copia original del NAS."),
+            i18n_t("apps.dubbing.btn_restore_orig", fallback="Restaurar original"),
+            _do,
+        )
+
+    def _load_detail(self):
+        def _req():
+            d, code = self.conn.api_get(f"/api/dubbing/detail?video_id={self.video_id}", timeout=15.0)
+            return d if code == 200 and isinstance(d, dict) and d.get("ok") else None
+
+        def _done(res):
+            if not res:
+                self.body.append(Gtk.Label(label=i18n_t("apps.dubbing.modal_error", fallback="No se pudo cargar el detalle del vídeo.")))
+                return
+            self._detail = res.get("video") or self.video_item
+            self._segments = list(res.get("segments") or [])
+
+            hdr = Gtk.Label(label=str(self._detail.get("filename") or ""), xalign=0)
+            hdr.add_css_class("title-3")
+            hdr.set_ellipsize(3)
+            self.body.append(hdr)
+
+            # Conmutador pista doblada vs original
+            trk_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self._btn_trk_dub = Gtk.Button(label=i18n_t("apps.dubbing.track_dubbed", fallback="Audio doblado (ES)"))
+            self._btn_trk_dub.connect("clicked", lambda _b: self._load_video_track("dubbed"))
+            trk_box.append(self._btn_trk_dub)
+            if self._detail.get("has_original_audio"):
+                self._btn_trk_orig = Gtk.Button(label=i18n_t("apps.dubbing.track_original", fallback="Audio original"))
+                self._btn_trk_orig.connect("clicked", lambda _b: self._load_video_track("original"))
+                trk_box.append(self._btn_trk_orig)
+            btn_ext = Gtk.Button(label=i18n_t("apps.videoface.video_open_external", fallback="Abrir externo"))
+            btn_ext.connect("clicked", lambda _b: self._open_external())
+            trk_box.append(btn_ext)
+            self.body.append(trk_box)
+
+            # Reproductor nativo GTK 4
+            player_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self._media_pic = Gtk.Picture()
+            self._media_pic.set_size_request(-1, 300)
+            self._media_pic.set_can_shrink(True)
+            self._media_pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+            self._media_ctrl = Gtk.MediaControls()
+            player_box.append(self._media_pic)
+            player_box.append(self._media_ctrl)
+
+            self._lbl_sub = Gtk.Label(label="—", xalign=0)
+            self._lbl_sub.set_wrap(True)
+            self._lbl_sub.add_css_class("heading")
+            self._lbl_sub.set_margin_top(4)
+            self._lbl_sub.set_margin_bottom(4)
+            player_box.append(self._lbl_sub)
+            self.body.append(_make_card_frame(player_box))
+
+            # Cabecera editor + botón añadir frase
+            ed_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            lbl_ed = Gtk.Label(
+                label=i18n_t("apps.dubbing.segments_title", params={"count": len(self._segments)}, fallback=f"Líneas de traducción ({len(self._segments)})"),
+                xalign=0,
+            )
+            lbl_ed.add_css_class("heading")
+            lbl_ed.set_hexpand(True)
+            ed_hdr.append(lbl_ed)
+            btn_add = Gtk.Button(label=i18n_t("apps.dubbing.seg_add", fallback="Añadir frase"))
+            btn_add.connect("clicked", lambda _b: self._add_seg())
+            ed_hdr.append(btn_add)
+            self.body.append(ed_hdr)
+
+            self._seg_rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.body.append(self._seg_rows_box)
+            self._rebuild_segments_ui()
+
+            # Botones finales Guardar / Re-doblar / Restaurar original
+            act_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            if self._detail.get("has_backup"):
+                self._btn_restore = Gtk.Button(label=i18n_t("apps.dubbing.btn_restore_orig", fallback="Restaurar original"))
+                self._btn_restore.add_css_class("destructive-action")
+                self._btn_restore.connect("clicked", lambda _b: self._restore_original())
+                act_box.append(self._btn_restore)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            act_box.append(sp)
+            self._btn_save_subs = Gtk.Button(label=i18n_t("apps.dubbing.btn_save_subs", fallback="Guardar subtítulos"))
+            self._btn_save_subs.connect("clicked", lambda _b: self._save(False))
+            act_box.append(self._btn_save_subs)
+            self._btn_save_redub = Gtk.Button(label=i18n_t("apps.dubbing.btn_save_redub", fallback="Guardar y re-doblar audio IA"))
+            self._btn_save_redub.add_css_class("suggested-action")
+            self._btn_save_redub.connect("clicked", lambda _b: self._save(True))
+            act_box.append(self._btn_save_redub)
+            self.body.append(act_box)
+
+            self._load_video_track("dubbed")
+
+        _run_bg(_req, _done)
+
+    def _open_external(self):
+        if self._tmp_files and os.path.exists(self._tmp_files[-1]):
+            Gio.AppInfo.launch_default_for_uri(f"file://{self._tmp_files[-1]}", None)
+
+
 class OverviewView(Gtk.Box):
     """Vista Inicio: Hero ejecutivo, anillos clicables, 4 gráficas dual-axis expandibles, discos y aparatos."""
 
@@ -3798,6 +4241,14 @@ class ProgramsView(Gtk.Box):
         self._vf_groups_rendered = False
         self._vf_last_summary_sig = None
         self._vf_prev_batch_running = False
+        self._dub_status = {}
+        self._dub_filter = "DUBBED"
+        self._dub_search = ""
+        self._dub_loading = False
+        self._dub_busy = False
+        self._dub_last_sig = None
+        self._dub_prev_batch_running = False
+        self._dub_list_rendered = False
 
         sc, body = _make_scrolled_clamp()
         self.append(sc)
@@ -4117,6 +4568,154 @@ class ProgramsView(Gtk.Box):
         )
         self.videoface_tech_grp.add(self.videoface_tech_list)
         media_box.append(self.videoface_tech_grp)
+
+        # --- Traducción y Doblaje IA de Vídeos (ImmichDubbing) ---
+        self.dubbing_grp = Adw.PreferencesGroup(
+            title=i18n_t("apps.dubbing.title", fallback="Doblaje IA de Vídeos (ImmichDubbing)")
+        )
+        self._dub_row_main = Adw.ActionRow(title="Cargando estado...", subtitle="")
+        self._dub_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._dub_btn_toggle = Gtk.Button(label=i18n_t("apps.dubbing.btn_start", fallback="Iniciar doblaje"))
+        self._dub_btn_toggle.set_valign(Gtk.Align.CENTER)
+        self._dub_toggle_act = "start"
+        self._dub_btn_toggle.connect("clicked", lambda _b: self._on_dub_toggle_clicked())
+        self._dub_btn_rst = Gtk.Button(label=i18n_t("apps.dubbing.btn_restart", fallback="Reiniciar"))
+        self._dub_btn_rst.set_valign(Gtk.Align.CENTER)
+        self._dub_btn_rst.connect("clicked", lambda _b: self._dubbing_action("restart"))
+        self._dub_btn_batch = Gtk.Button(label=i18n_t("apps.dubbing.btn_batch", fallback="Doblar lote (5)"))
+        self._dub_btn_batch.set_valign(Gtk.Align.CENTER)
+        self._dub_btn_batch.connect("clicked", lambda _b: self._dubbing_action("process_batch", {"limit": 5}))
+        self._dub_btn_scan = Gtk.Button(label=i18n_t("apps.dubbing.btn_scan", fallback="Buscar vídeos nuevos"))
+        self._dub_btn_scan.set_valign(Gtk.Align.CENTER)
+        self._dub_btn_scan.connect("clicked", lambda _b: self._dubbing_action("scan_library"))
+        self._dub_btn_ollama = Gtk.Button(label=i18n_t("apps.dubbing.btn_start_ollama", fallback="Iniciar Ollama"))
+        self._dub_btn_ollama.set_valign(Gtk.Align.CENTER)
+        self._dub_btn_ollama.connect("clicked", lambda _b: self._dubbing_action("start_ollama"))
+        self._dub_btn_ref = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self._dub_btn_ref.set_valign(Gtk.Align.CENTER)
+        self._dub_btn_ref.set_tooltip_text(i18n_t("apps.dubbing.btn_refresh", fallback="Actualizar"))
+        self._dub_btn_ref.connect("clicked", lambda _b: self.refresh_dubbing_status())
+        for _b in (
+            self._dub_btn_toggle, self._dub_btn_rst, self._dub_btn_batch,
+            self._dub_btn_scan, self._dub_btn_ollama, self._dub_btn_ref,
+        ):
+            self._dub_btn_box.append(_b)
+        self._dub_row_main.add_suffix(self._dub_btn_box)
+        self.dubbing_grp.add(self._dub_row_main)
+        media_box.append(self.dubbing_grp)
+
+        # Tarjeta progreso + cgroup v2 ImmichDubbing
+        self._dub_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._dub_prog_card.set_margin_top(10)
+        self._dub_prog_card.set_margin_bottom(10)
+        self._dub_prog_card.set_margin_start(12)
+        self._dub_prog_card.set_margin_end(12)
+        dub_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._dub_lbl_prog_title = Gtk.Label(
+            label=i18n_t("apps.dubbing.progress_title", fallback="Progreso del doblaje"), xalign=0
+        )
+        self._dub_lbl_prog_title.add_css_class("heading")
+        self._dub_lbl_prog_title.set_hexpand(True)
+        self._dub_lbl_prog_pct = _make_mono_label("0%", ["heading"])
+        dub_top.append(self._dub_lbl_prog_title)
+        dub_top.append(self._dub_lbl_prog_pct)
+        self._dub_prog_card.append(dub_top)
+
+        self._dub_pbar = Gtk.ProgressBar()
+        self._dub_prog_card.append(self._dub_pbar)
+
+        self._dub_lbl_cur_file = Gtk.Label(label="", xalign=0)
+        self._dub_lbl_cur_file.add_css_class("monospace")
+        self._dub_lbl_cur_file.add_css_class("dim-label")
+        self._dub_lbl_cur_file.set_ellipsize(3)
+        self._dub_lbl_cur_file.set_visible(False)
+        self._dub_prog_card.append(self._dub_lbl_cur_file)
+
+        self._dub_lbl_kpis = _make_mono_label("", ["caption"])
+        self._dub_lbl_kpis.set_wrap(True)
+        self._dub_prog_card.append(self._dub_lbl_kpis)
+
+        self._dub_res_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._dub_res_lbl_hdr = Gtk.Label(
+            label=i18n_t("apps.videoface.res_title", fallback="Consumo de recursos"), xalign=0
+        )
+        self._dub_res_lbl_hdr.add_css_class("caption")
+        self._dub_res_lbl_hdr.add_css_class("dim-label")
+        self._dub_res_box.append(self._dub_res_lbl_hdr)
+        dub_res_grid = Gtk.FlowBox()
+        dub_res_grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        dub_res_grid.set_homogeneous(True)
+        dub_res_grid.set_min_children_per_line(2)
+        dub_res_grid.set_max_children_per_line(4)
+        dub_res_grid.set_row_spacing(6)
+        dub_res_grid.set_column_spacing(6)
+        self._dub_tile_cpu, self._dub_res_cpu_val, self._dub_res_cpu_bar, self._dub_res_cpu_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_cpu", fallback="CPU")
+        )
+        self._dub_tile_ram, self._dub_res_ram_val, self._dub_res_ram_bar, self._dub_res_ram_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_ram", fallback="RAM")
+        )
+        self._dub_tile_gpu, self._dub_res_gpu_val, self._dub_res_gpu_bar, self._dub_res_gpu_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_gpu", fallback="GPU")
+        )
+        self._dub_tile_vram, self._dub_res_vram_val, self._dub_res_vram_bar, self._dub_res_vram_sub = _make_vf_res_tile(
+            i18n_t("apps.videoface.res_vram", fallback="VRAM")
+        )
+        for _rt in (self._dub_tile_cpu, self._dub_tile_ram, self._dub_tile_gpu, self._dub_tile_vram):
+            dub_res_grid.append(_rt)
+        self._dub_res_box.append(dub_res_grid)
+        self._dub_prog_card.append(self._dub_res_box)
+
+        self._dub_prog_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._dub_prog_frame.add_css_class("card")
+        self._dub_prog_frame.append(self._dub_prog_card)
+        self._dub_prog_frame.set_visible(False)
+        media_box.append(self._dub_prog_frame)
+
+        # Lista y filtros de vídeos traducidos / cola
+        self.dubbing_videos_grp = Adw.PreferencesGroup(
+            title=i18n_t("apps.dubbing.videos_title", fallback="Biblioteca de vídeos traducidos y cola")
+        )
+        dub_ctl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dub_flt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._dub_flt_btns = {}
+        for fid, fkey, fdef in (
+            ("DUBBED", "apps.dubbing.filter_dubbed", "Doblados"),
+            ("PENDING", "apps.dubbing.filter_pending", "Pendientes"),
+            ("ERROR", "apps.dubbing.filter_error", "Errores"),
+            ("SKIPPED", "apps.dubbing.filter_skipped", "Omitidos"),
+            ("ALL", "apps.dubbing.filter_all", "Todos"),
+        ):
+            fb = Gtk.ToggleButton(label=i18n_t(fkey, fallback=fdef))
+            fb.set_active(fid == self._dub_filter)
+            fb.connect("toggled", self._on_dub_filter_toggled, fid)
+            self._dub_flt_btns[fid] = fb
+            dub_flt_row.append(fb)
+        dub_ctl_box.append(dub_flt_row)
+
+        self._dub_search_entry = Gtk.SearchEntry()
+        self._dub_search_entry.set_placeholder_text(
+            i18n_t("apps.dubbing.search_placeholder", fallback="Buscar por nombre, carpeta o idioma...")
+        )
+        self._dub_search_entry.connect("search-changed", self._on_dub_search_changed)
+        dub_ctl_box.append(self._dub_search_entry)
+
+        self.dubbing_videos_list = Gtk.ListBox()
+        self.dubbing_videos_list.add_css_class("boxed-list")
+        self.dubbing_videos_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        dub_ctl_box.append(self.dubbing_videos_list)
+        self.dubbing_videos_grp.add(dub_ctl_box)
+        media_box.append(self.dubbing_videos_grp)
+
+        self.dubbing_tech_list = Gtk.ListBox()
+        self.dubbing_tech_list.add_css_class("boxed-list")
+        self.dubbing_tech_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.dubbing_tech_grp = Adw.PreferencesGroup(
+            title=i18n_t("apps.dubbing.technical_toggle", fallback="Registro en vivo y actividad de doblaje")
+        )
+        self.dubbing_tech_grp.add(self.dubbing_tech_list)
+        media_box.append(self.dubbing_tech_grp)
+
         self.stack.add_named(media_box, "media")
 
         # --- Bot Telegram ---
@@ -4213,6 +4812,7 @@ class ProgramsView(Gtk.Box):
             self.refresh_process_history()
         elif tid == "media":
             self.refresh_videoface_status()
+            self.refresh_dubbing_status()
         elif tid == "bots":
             self.refresh_telegram()
 
@@ -5190,6 +5790,338 @@ class ProgramsView(Gtk.Box):
             exp_logs.add_row(row_l)
         self.videoface_tech_list.append(exp_logs)
 
+    def refresh_dubbing_status(self):
+        if self._dub_loading:
+            return
+        self._dub_loading = True
+        self._dub_btn_ref.set_sensitive(False)
+
+        def _req():
+            qs = urllib.parse.urlencode({
+                "status": self._dub_filter,
+                "q": self._dub_search,
+                "limit": 120,
+                "offset": 0,
+            })
+            d, code = self.conn.api_get(f"/api/dubbing/status?{qs}", timeout=12.0)
+            return d if code == 200 and isinstance(d, dict) and d.get("ok") else None
+
+        def _done(res):
+            self._dub_loading = False
+            self._dub_btn_ref.set_sensitive(True)
+            if res:
+                self._dub_status = res
+                self._render_dubbing(force_list=True)
+
+        _run_bg(_req, _done)
+
+    def _on_dub_filter_toggled(self, btn, fid):
+        if not btn.get_active():
+            if self._dub_filter == fid:
+                btn.set_active(True)
+            return
+        if self._dub_filter == fid:
+            return
+        self._dub_filter = fid
+        for k, b in self._dub_flt_btns.items():
+            if k != fid and b.get_active():
+                b.set_active(False)
+        self.refresh_dubbing_status()
+
+    def _on_dub_search_changed(self, entry):
+        self._dub_search = entry.get_text().strip()
+        self.refresh_dubbing_status()
+
+    def _on_dub_toggle_clicked(self):
+        act = self._dub_toggle_act
+        if act == "stop":
+            _confirm_action(
+                self,
+                i18n_t("apps.dubbing.btn_stop", fallback="Detener doblaje"),
+                i18n_t("apps.dubbing.subtitle", fallback="Se detendrá el motor de doblaje IA."),
+                i18n_t("apps.dubbing.btn_stop", fallback="Detener"),
+                lambda: self._dubbing_action("stop"),
+            )
+        else:
+            self._dubbing_action("start")
+
+    def _dubbing_action(self, action, extra=None):
+        if self._dub_busy:
+            return
+        self._dub_busy = True
+        self._set_dub_buttons_sensitive()
+        payload = {"action": action}
+        if isinstance(extra, dict):
+            payload.update(extra)
+
+        def _done(res):
+            self._dub_busy = False
+            self.on_toast(
+                _resp_msg(res, i18n_t("apps.videoface.action_ok", fallback="Acción completada"))
+                if _is_http_ok(res)
+                else _resp_msg(res, i18n_t("apps.videoface.action_error", fallback="Error"))
+            )
+            self.refresh_dubbing_status()
+
+        _run_bg(
+            lambda: self.conn.api_post("/api/dubbing/action", payload, timeout=30.0),
+            _done,
+        )
+
+    def _set_dub_buttons_sensitive(self, batch_running=False):
+        busy = self._dub_busy
+        self._dub_btn_toggle.set_sensitive(not busy)
+        self._dub_btn_rst.set_sensitive(not busy)
+        self._dub_btn_batch.set_sensitive((not busy) and (not batch_running))
+        self._dub_btn_scan.set_sensitive(not busy)
+        self._dub_btn_ollama.set_sensitive(not busy)
+        self._dub_btn_ref.set_sensitive(not self._dub_loading)
+
+    def _open_dubbing_modal(self, v):
+        dlg = VideoDubbingDialog(
+            parent_widget=self,
+            conn=self.conn,
+            video_item=v,
+            tex_cache=self._vf_tex_cache,
+            on_updated=self.refresh_dubbing_status,
+            on_toast=self.on_toast,
+        )
+        dlg.present(self)
+
+    def _render_dubbing(self, metrics_dub=None, force_list=False):
+        st = self._dub_status if isinstance(self._dub_status, dict) and self._dub_status.get("ok") else {}
+        st_sum = st.get("summary") or {}
+        if isinstance(metrics_dub, dict) and metrics_dub:
+            dub = dict(st_sum)
+            dub.update(metrics_dub)
+            if not dub.get("scan_progress") and st_sum.get("scan_progress"):
+                dub["scan_progress"] = st_sum.get("scan_progress")
+            if not dub.get("resource_usage") and st_sum.get("resource_usage"):
+                dub["resource_usage"] = st_sum.get("resource_usage")
+        else:
+            dub = st_sum
+
+        batch_now = bool(dub.get("batch_running"))
+        if self._dub_prev_batch_running and not batch_now:
+            self.refresh_dubbing_status()
+        self._dub_prev_batch_running = batch_now
+
+        sp = dub.get("scan_progress") if isinstance(dub.get("scan_progress"), dict) else {}
+        ru = dub.get("resource_usage") if isinstance(dub.get("resource_usage"), dict) else {}
+        sig = (
+            bool(dub.get("installed")),
+            bool(dub.get("service_active")),
+            batch_now,
+            bool(dub.get("ollama_online")),
+            dub.get("dubbed_videos"),
+            dub.get("pending_videos"),
+            dub.get("error_videos"),
+            sp.get("current_filename"),
+            ru.get("cpu_pct"),
+            ru.get("ram_mb"),
+            ru.get("gpu_util_pct"),
+            ru.get("vram_mb"),
+        )
+        if not force_list and sig == self._dub_last_sig:
+            return
+        self._dub_last_sig = sig
+
+        if not dub.get("installed"):
+            self._dub_row_main.set_title(i18n_t("apps.dubbing.not_installed", fallback="ImmichDubbing no está instalado"))
+            self._dub_row_main.set_subtitle("")
+            self._dub_btn_box.set_visible(False)
+            self._dub_prog_frame.set_visible(False)
+            self.dubbing_videos_grp.set_visible(False)
+            self.dubbing_tech_grp.set_visible(False)
+            return
+
+        self._dub_btn_box.set_visible(True)
+        self.dubbing_videos_grp.set_visible(True)
+        self.dubbing_tech_grp.set_visible(True)
+
+        svc_on = bool(dub.get("service_active"))
+        oll_on = bool(dub.get("ollama_online"))
+        st_lbl = (
+            i18n_t("apps.dubbing.status_redubbing", fallback="Re-doblando IA…")
+            if (batch_now and dub.get("batch_mode") == "redub")
+            else (
+                i18n_t("apps.dubbing.status_batch", fallback="Doblado por lote")
+                if batch_now
+                else (
+                    i18n_t("apps.dubbing.status_active", fallback="Activo")
+                    if svc_on
+                    else i18n_t("apps.dubbing.status_inactive", fallback="Detenido")
+                )
+            )
+        )
+        oll_lbl = i18n_t("apps.dubbing.ollama_online" if oll_on else "apps.dubbing.ollama_offline", fallback=("Ollama conectado" if oll_on else "Ollama detenido"))
+        self._dub_row_main.set_title(f"{st_lbl} · {oll_lbl}")
+        self._dub_row_main.set_subtitle(
+            f"Whisper ({dub.get('whisper_model') or 'base'}) + {dub.get('ollama_model') or 'qwen2.5:3b'} + XTTS-v2 · "
+            f"Doblados: {dub.get('dubbed_videos', 0)} · Pendientes: {dub.get('pending_videos', 0)}"
+        )
+
+        self._dub_toggle_act = "stop" if svc_on else "start"
+        self._dub_btn_toggle.set_label(
+            i18n_t("apps.dubbing.btn_stop" if svc_on else "apps.dubbing.btn_start", fallback=("Detener doblaje" if svc_on else "Iniciar doblaje"))
+        )
+        self._dub_btn_ollama.set_visible(not oll_on)
+        self._set_dub_buttons_sensitive(batch_running=batch_now)
+
+        if sp or ru:
+            self._dub_prog_frame.set_visible(True)
+            pct = float(sp.get("progress_pct") or 0.0)
+            self._dub_pbar.set_fraction(max(0.0, min(1.0, pct / 100.0)))
+            self._dub_lbl_prog_pct.set_label(f"{pct:.1f}%")
+            cur_f = str(sp.get("current_filename") or "")
+            self._dub_lbl_cur_file.set_visible(bool(cur_f))
+            if cur_f:
+                self._dub_lbl_cur_file.set_label(f"Procesando: {cur_f}")
+            el_s = (
+                _fmt_vf_elapsed(_safe_finite_float(sp.get("elapsed_sec"), 0.0))
+                if (sp.get("active") or _safe_finite_float(sp.get("elapsed_sec"), 0.0) > 0.0)
+                else "—"
+            )
+            eta_raw = sp.get("eta_sec")
+            eta_s = (
+                _fmt_vf_elapsed(_safe_finite_float(eta_raw, 0.0))
+                if eta_raw is not None and _safe_finite_float(eta_raw, 0.0) > 0.0
+                else ("Completado" if int(dub.get("pending_videos") or 0) == 0 else "—")
+            )
+            spd_s = f"{sp['videos_per_hour']} víd/h" if sp.get("videos_per_hour") else (f"{sp['sec_per_video']} s/v" if sp.get("sec_per_video") else "—")
+            self._dub_lbl_kpis.set_label(
+                f"Doblados: {dub.get('dubbed_videos', 0)} · Pendientes: {dub.get('pending_videos', 0)} · "
+                f"Omitidos: {dub.get('skipped_videos', 0)} · Errores: {dub.get('error_videos', 0)} · "
+                f"Tiempo: {el_s} · ETA: {eta_s} · Vel: {spd_s}"
+            )
+            if ru:
+                self._dub_res_box.set_visible(True)
+                cpu_norm = _safe_finite_float(ru.get("cpu_norm_pct"), 0.0)
+                cpu_raw = _safe_finite_float(ru.get("cpu_pct"), 0.0)
+                self._dub_res_cpu_val.set_text(f"{cpu_norm:.1f}%")
+                self._dub_res_cpu_bar.set_fraction(max(0.0, min(1.0, cpu_norm / 100.0)))
+                self._dub_res_cpu_sub.set_text(f"{cpu_raw:.0f}% núcleos")
+
+                ram_mb = _safe_finite_float(ru.get("ram_mb"), 0.0)
+                ram_lim = ru.get("ram_limit_mb") or ru.get("ram_total_mb")
+                ram_pct = _safe_finite_float(ru.get("ram_pct"), 0.0)
+                self._dub_res_ram_val.set_text(_fmt_vf_mem_mb(ram_mb))
+                self._dub_res_ram_bar.set_fraction(max(0.0, min(1.0, ram_pct / 100.0)))
+                self._dub_res_ram_sub.set_text(
+                    f"/ {_fmt_vf_mem_mb(ram_lim)} ({ram_pct:.0f}%)" if ram_lim else f"{ram_pct:.0f}%"
+                )
+
+                g_avail = bool(ru.get("gpu_available") or ru.get("gpu_util_pct") is not None)
+                self._dub_tile_gpu.set_visible(g_avail)
+                self._dub_tile_vram.set_visible(g_avail)
+                if g_avail:
+                    gp = _safe_finite_float(ru.get("gpu_util_pct"), 0.0)
+                    vp = _safe_finite_float(ru.get("vram_pct"), 0.0)
+                    vr_mb = _safe_finite_float(ru.get("vram_mb"), 0.0)
+                    vr_tot = ru.get("vram_total_mb")
+                    self._dub_res_gpu_val.set_text(f"{gp:.0f}%")
+                    self._dub_res_gpu_bar.set_fraction(max(0.0, min(1.0, gp / 100.0)))
+                    self._dub_res_gpu_sub.set_text("CUDA" if gp > 0 else "CPU")
+                    self._dub_res_vram_val.set_text(_fmt_vf_mem_mb(vr_mb))
+                    self._dub_res_vram_bar.set_fraction(max(0.0, min(1.0, vp / 100.0)))
+                    self._dub_res_vram_sub.set_text(
+                        f"/ {_fmt_vf_mem_mb(vr_tot)} ({vp:.0f}%)" if vr_tot else f"{vp:.0f}%"
+                    )
+            else:
+                self._dub_res_box.set_visible(False)
+        else:
+            self._dub_prog_frame.set_visible(False)
+
+        if not force_list and self._dub_list_rendered:
+            return
+        self._dub_list_rendered = bool(st)
+        _clear_list_box(self.dubbing_videos_list)
+        _clear_list_box(self.dubbing_tech_list)
+
+        videos = st.get("videos") or []
+        self.dubbing_videos_grp.set_title(
+            f"{i18n_t('apps.dubbing.videos_title', fallback='Biblioteca de vídeos traducidos y cola')} ({st.get('total_filtered', len(videos))})"
+        )
+        if not videos:
+            self.dubbing_videos_list.append(
+                Adw.ActionRow(title=i18n_t("apps.dubbing.videos_empty", fallback="No hay vídeos para este filtro."))
+            )
+        else:
+            for v in videos:
+                vid = int(v.get("video_id") or 0)
+                lang = str(v.get("detected_lang") or "").upper()
+                dlg_cnt = int(v.get("dialogue_count") or 0)
+                st_str = str(v.get("status") or "")
+                row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                row_box.set_margin_top(6)
+                row_box.set_margin_bottom(6)
+                row_box.set_margin_start(10)
+                row_box.set_margin_end(10)
+
+                thumb = _vf_make_async_picture(
+                    self.conn,
+                    f"/api/dubbing/thumb?video_id={vid}",
+                    96,
+                    58,
+                    self._vf_tex_cache,
+                )
+                row_box.append(thumb)
+
+                info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                info_col.set_hexpand(True)
+                lbl_fn = Gtk.Label(label=str(v.get("filename") or ""), xalign=0)
+                lbl_fn.add_css_class("heading")
+                lbl_fn.set_ellipsize(3)
+                sub_p = [st_str]
+                if lang:
+                    sub_p.append(f"{lang} → ES")
+                if dlg_cnt > 0:
+                    sub_p.append(i18n_t("apps.dubbing.dialogues_badge", params={"count": dlg_cnt}, fallback=f"{dlg_cnt} frases"))
+                if v.get("folder") and v.get("folder") != ".":
+                    sub_p.append(str(v.get("folder")))
+                lbl_sub = Gtk.Label(label=" · ".join(sub_p), xalign=0)
+                lbl_sub.add_css_class("caption")
+                lbl_sub.add_css_class("dim-label")
+                lbl_sub.set_ellipsize(3)
+                info_col.append(lbl_fn)
+                info_col.append(lbl_sub)
+                row_box.append(info_col)
+
+                if st_str != "PENDING":
+                    btn_req = Gtk.Button(label=i18n_t("apps.dubbing.btn_requeue", fallback="Re-encolar"))
+                    btn_req.set_valign(Gtk.Align.CENTER)
+                    btn_req.connect("clicked", lambda _b, x=vid: self._dubbing_action("requeue_video", {"video_id": x}))
+                    row_box.append(btn_req)
+
+                btn_ed = Gtk.Button(label=i18n_t("apps.dubbing.btn_watch_edit", fallback="Ver y editar"))
+                btn_ed.add_css_class("suggested-action")
+                btn_ed.set_valign(Gtk.Align.CENTER)
+                btn_ed.connect("clicked", lambda _b, item=v: self._open_dubbing_modal(item))
+                row_box.append(btn_ed)
+
+                lr = Gtk.ListBoxRow()
+                lr.set_child(row_box)
+                self.dubbing_videos_list.append(lr)
+
+        logs = st.get("logs") or []
+        exp_logs = Adw.ExpanderRow(
+            title=i18n_t("apps.dubbing.logs_title", fallback="Registro del motor de doblaje"),
+            subtitle=GLib.markup_escape_text(str(dub.get("last_log_line") or i18n_t("apps.dubbing.logs_empty", fallback="Sin líneas todavía"))),
+        )
+        if logs:
+            lbl_log = Gtk.Label(label="\n".join(logs[-25:]), xalign=0)
+            lbl_log.set_selectable(True)
+            lbl_log.set_wrap(True)
+            lbl_log.add_css_class("monospace")
+            lbl_log.set_margin_top(6)
+            lbl_log.set_margin_bottom(6)
+            lbl_log.set_margin_start(10)
+            lbl_log.set_margin_end(10)
+            rl = Gtk.ListBoxRow()
+            rl.set_child(lbl_log)
+            exp_logs.add_row(rl)
+        self.dubbing_tech_list.append(exp_logs)
+
     def update_metrics(self, data):
         if not isinstance(data, dict):
             return
@@ -5240,6 +6172,9 @@ class ProgramsView(Gtk.Box):
         self._render_videoface(data.get("videoface") or {})
         if not self._vf_status and self.stack.get_visible_child_name() == "media" and not self._vf_loading:
             self.refresh_videoface_status()
+        self._render_dubbing(data.get("dubbing") or {})
+        if not self._dub_status and self.stack.get_visible_child_name() == "media" and not self._dub_loading:
+            self.refresh_dubbing_status()
 
 
 class SystemView(Gtk.Box):

@@ -156,7 +156,7 @@ export function normalizeSubTabForView(view: AppViewId, hint?: string): string |
     if (['processes', 'procesos', 'process'].includes(h)) return 'processes';
     if (['containers', 'contenedores', 'docker'].includes(h)) return 'containers';
     if (['services', 'servicios', 'systemd', 'aplicaciones'].includes(h)) return 'services';
-    if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces'].includes(h)) return 'media';
+    if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(h)) return 'media';
     if (['bots', 'bot', 'telegram'].includes(h)) return 'bots';
     return 'processes';
   }
@@ -211,7 +211,7 @@ export function resolveAppRoute(pathStr: string): AppRouteInfo {
   if (['procesos', 'processes'].includes(p0)) return { view: 'programas', subTab: 'processes' };
   if (['contenedores', 'containers', 'docker'].includes(p0)) return { view: 'programas', subTab: 'containers' };
   if (['aplicaciones', 'servicios', 'services', 'systemd'].includes(p0)) return { view: 'programas', subTab: 'services' };
-  if (['multimedia', 'media', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces'].includes(p0)) return { view: 'programas', subTab: 'media' };
+  if (['multimedia', 'media', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(p0)) return { view: 'programas', subTab: 'media' };
   if (['bots', 'bot', 'telegram'].includes(p0)) return { view: 'programas', subTab: 'bots' };
   if (['temas', 'themes', 'apariencia', 'appearance'].includes(p0)) return { view: 'mas', subTab: 'themes' };
   if (['consola', 'console', 'terminal'].includes(p0)) return { view: 'mas', subTab: 'console' };

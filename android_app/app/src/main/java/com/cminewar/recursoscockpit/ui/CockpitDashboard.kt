@@ -272,6 +272,7 @@ fun CockpitDashboard(
             GlobalSearchHit("Servicios Systemd", "Programas · Control de unidades", "Vista", 3, "services"),
             GlobalSearchHit("Multimedia (Emby y Torrents)", "Programas · Streams y descargas", "Vista", 3, "media"),
             GlobalSearchHit("ImmichVideoFace", "Programas · Caras IA, progreso y recursos", "Vista", 3, "media"),
+            GlobalSearchHit("Doblaje IA (ImmichDubbing)", "Programas · Traducción de vídeos, subtítulos y re-doblaje IA", "Vista", 3, "media"),
             GlobalSearchHit("Bot de Telegram", "Programas · Mensajes, avisos y lista blanca", "Vista", 3, "telegram"),
             GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
             GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),

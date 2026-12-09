@@ -779,6 +779,86 @@ class ApiService(
         }
     }
 
+    suspend fun downloadDubbingVideoToCache(
+        baseUrl: String,
+        videoId: Int,
+        track: String = "dubbed",
+        forceRefresh: Boolean = false,
+        timeoutMs: Long = 60000L
+    ): Pair<File?, Int> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty() || videoId <= 0) return@withContext Pair(null, 0)
+        val safeTrack = if (track == "original") "original" else "dubbed"
+        val cacheDir = File(context.cacheDir, "dubbing_cache").apply { mkdirs() }
+        val outFile = File(cacheDir, "dub_${videoId}_${safeTrack}.mp4")
+        if (!forceRefresh && outFile.isFile && outFile.length() > 1024L) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return@withContext Pair(outFile, 200)
+        }
+        val tmpFile = File.createTempFile("dub_", ".mp4.part", cacheDir)
+        val url = "$cleanBase/api/dubbing/video?video_id=$videoId&track=${android.net.Uri.encode(safeTrack)}"
+        try {
+            val reqBuilder = Request.Builder().url(url)
+            applyAuthAndTelemetryHeaders(reqBuilder, includeTelemetry = false)
+            val dlClient = client.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+            dlClient.newCall(reqBuilder.build()).execute().use { response ->
+                val code = response.code
+                if (!response.isSuccessful) {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                val body = response.body ?: run {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                var bytesWritten = 0L
+                val buf = ByteArray(16384)
+                FileOutputStream(tmpFile).use { fos ->
+                    body.byteStream().use { ins ->
+                        while (true) {
+                            ensureActive()
+                            val read = ins.read(buf)
+                            if (read <= 0) break
+                            fos.write(buf, 0, read)
+                            bytesWritten += read
+                        }
+                    }
+                }
+                if (bytesWritten <= 1024L) {
+                    tmpFile.delete()
+                    return@withContext Pair(null, code)
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                outFile.setLastModified(System.currentTimeMillis())
+                val cached = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
+                if (cached.size > 8) {
+                    cached.drop(8).forEach { old ->
+                        try {
+                            old.delete()
+                        } catch (_: Exception) {}
+                    }
+                }
+                Pair(outFile, code)
+            }
+        } catch (ce: CancellationException) {
+            tmpFile.delete()
+            throw ce
+        } catch (e: Exception) {
+            Log.w("RecursosCockpit", "Descarga vídeo doblaje $videoId ($safeTrack) falló: ${e.message}")
+            tmpFile.delete()
+            Pair(null, 0)
+        }
+    }
+
     suspend fun apiGetJsonArray(
         baseUrl: String,
         path: String,

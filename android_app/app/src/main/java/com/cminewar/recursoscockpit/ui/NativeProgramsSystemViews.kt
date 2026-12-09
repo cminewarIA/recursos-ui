@@ -427,6 +427,14 @@ fun NativeProgramsTab(
                         isDark = isDark,
                         onToast = onToast
                     )
+
+                    NativeDubbingSection(
+                        apiService = apiService,
+                        activeUrl = activeUrl,
+                        summaryFallback = rawMetrics?.optJSONObject("dubbing"),
+                        isDark = isDark,
+                        onToast = onToast
+                    )
                 }
 
                 "telegram" -> {

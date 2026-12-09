@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { COCKPIT_EASE, MorphPill, ViewStage } from './MotionPrimitives';
 import { ProcessHistoryStackedChart } from './ProcessHistoryStackedChart';
+import { VideoDubbingPanel } from './VideoDubbingPanel';
 import { VideoFacePanel } from './VideoFacePanel';
 import {
   getProcessCpuTrend,
@@ -45,7 +46,7 @@ function resolveAppsSubTab(hint?: string): AppsSubTab | undefined {
   if (['processes', 'procesos', 'process'].includes(h)) return 'processes';
   if (['containers', 'contenedores', 'docker'].includes(h)) return 'containers';
   if (['services', 'servicios', 'systemd', 'aplicaciones'].includes(h)) return 'services';
-  if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces'].includes(h)) return 'media';
+  if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(h)) return 'media';
   if (['bots', 'bot', 'telegram'].includes(h)) return 'bots';
   return undefined;
 }
@@ -716,6 +717,9 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
 
             {/* Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
             <VideoFacePanel summary={metrics?.videoface} theme={theme} onNotify={onNotify} />
+
+            {/* Traductor y Doblaje de Audio IA (ImmichDubbing) */}
+            <VideoDubbingPanel summary={metrics?.dubbing} theme={theme} onNotify={onNotify} />
           </div>
         )}
 

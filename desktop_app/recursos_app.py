@@ -726,6 +726,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services", None),
             ("Programas · Multimedia", "Emby, últimos añadidos y torrents", "programas", "media", None),
             ("Programas · ImmichVideoFace", "Reconocimiento facial de vídeos IA, progreso y recursos", "programas", "media", None),
+            ("Programas · Doblaje IA (ImmichDubbing)", "Traducción de audio, subtítulos y clonación XTTS-v2", "programas", "media", None),
             ("Programas · Bot de Telegram", "Mensajes, switches, lista blanca y actividad", "programas", "bots", None),
             ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates", None),
             ("Sistema · Certificados", "Dispositivos autorizados, detalles, renombrar y revocar", "sistema", "devices", None),
