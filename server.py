@@ -9791,14 +9791,14 @@ def _download_and_apply_github_tarball(out_lines):
                     continue
                 copied_files = 0
                 for root_dir, dirs, files in os.walk(src_root):
-                    dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", ".venv", "venv")]
+                    dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", ".venv", "venv", ".mtls_ca")]
                     rel_dir = os.path.relpath(root_dir, src_root)
                     dest_dir = BASE_DIR if rel_dir == "." else os.path.join(BASE_DIR, rel_dir)
                     os.makedirs(dest_dir, exist_ok=True)
                     for fname in files:
                         rel_file = fname if rel_dir == "." else os.path.join(rel_dir, fname)
                         norm_rel = rel_file.replace("\\", "/")
-                        if norm_rel in preserve_exact or norm_rel.endswith((".db", ".db-wal", ".db-shm", ".vault", "_dev.json")):
+                        if norm_rel in preserve_exact or norm_rel.startswith(".mtls_ca/") or norm_rel.endswith((".db", ".db-wal", ".db-shm", ".vault", "_dev.json", ".p12", ".key", ".pem")):
                             continue
                         src_f = os.path.join(root_dir, fname)
                         dst_f = os.path.join(dest_dir, fname)
@@ -11267,6 +11267,18 @@ def consolidate_devices_by_hardware(devices):
                 rv_mk_ts = raw_v.get("master_verified_at") or raw_v.get("last_seen") or now_fallback
                 if not target.get("master_verified_at") or rv_mk_ts > target.get("master_verified_at", ""):
                     target["master_verified_at"] = rv_mk_ts
+            # Preservar siempre los metadatos mTLS X.509 más recientes al fusionar entradas del mismo equipo
+            if raw_v.get("mtls_fingerprint") and not raw_v.get("mtls_revoked", False):
+                rv_mtls_ts = str(raw_v.get("mtls_issued_at") or "")
+                tg_mtls_ts = str(target.get("mtls_issued_at") or "")
+                if not target.get("mtls_fingerprint") or target.get("mtls_revoked", False) or rv_mtls_ts >= tg_mtls_ts:
+                    for mf in ("mtls_fingerprint", "mtls_serial", "mtls_issued_at", "mtls_expires_at", "mtls_revoked", "mtls_subject", "mtls_last_used_at", "verified_by_mtls"):
+                        if mf in raw_v:
+                            target[mf] = raw_v[mf]
+            elif raw_v.get("mtls_last_used_at") and str(raw_v.get("mtls_last_used_at")) > str(target.get("mtls_last_used_at") or ""):
+                target["mtls_last_used_at"] = raw_v["mtls_last_used_at"]
+            if raw_v.get("verified_by_mtls"):
+                target["verified_by_mtls"] = True
 
             if raw_v.get("custom_alias") and not target.get("custom_alias"):
                 target["custom_alias"] = raw_v["custom_alias"]
@@ -11981,11 +11993,295 @@ def _find_trusted_match_for_token(devices, candidate_token):
     return None, None, False
 
 
+MTLS_CA_DIR = os.path.join(BASE_DIR, ".mtls_ca")
+MTLS_CA_KEY_FILE = os.path.join(MTLS_CA_DIR, "ca.key")
+MTLS_CA_CERT_FILE = os.path.join(MTLS_CA_DIR, "ca.crt")
+MTLS_LOCK = threading.Lock()
+_MTLS_CA_CACHE = {"key": None, "cert": None, "mtime": -1.0}
+
+
+def _ensure_mtls_ca():
+    """Carga o crea automáticamente la Autoridad Certificadora privada mTLS (RSA 4096, 10 años)."""
+    from datetime import timezone, timedelta as _td
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    with MTLS_LOCK:
+        if os.path.isfile(MTLS_CA_KEY_FILE) and os.path.isfile(MTLS_CA_CERT_FILE):
+            try:
+                cur_mtime = os.path.getmtime(MTLS_CA_CERT_FILE)
+                if _MTLS_CA_CACHE["key"] is not None and _MTLS_CA_CACHE["cert"] is not None and _MTLS_CA_CACHE["mtime"] == cur_mtime:
+                    return _MTLS_CA_CACHE["key"], _MTLS_CA_CACHE["cert"]
+                with open(MTLS_CA_KEY_FILE, "rb") as kf:
+                    ca_key = serialization.load_pem_private_key(kf.read(), password=None)
+                with open(MTLS_CA_CERT_FILE, "rb") as cf:
+                    ca_cert = x509.load_pem_x509_certificate(cf.read())
+                _MTLS_CA_CACHE.update({"key": ca_key, "cert": ca_cert, "mtime": cur_mtime})
+                return ca_key, ca_cert
+            except Exception:
+                pass
+
+        os.makedirs(MTLS_CA_DIR, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(MTLS_CA_DIR, 0o700)
+        except OSError:
+            pass
+
+        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+        now_utc = datetime.now(timezone.utc)
+        subject = issuer = x509.Name([
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Recursos Cockpit"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "Recursos Cockpit Client CA"),
+        ])
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now_utc - _td(minutes=5))
+            .not_valid_after(now_utc + _td(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA256())
+        )
+
+        key_pem = ca_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        cert_pem = ca_cert.public_bytes(serialization.Encoding.PEM)
+
+        tmp_k = MTLS_CA_KEY_FILE + ".tmp"
+        fd_k = os.open(tmp_k, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd_k, "wb") as fk:
+            fk.write(key_pem)
+        os.chmod(tmp_k, 0o600)
+        os.replace(tmp_k, MTLS_CA_KEY_FILE)
+
+        tmp_c = MTLS_CA_CERT_FILE + ".tmp"
+        fd_c = os.open(tmp_c, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        with os.fdopen(fd_c, "wb") as fc:
+            fc.write(cert_pem)
+        os.chmod(tmp_c, 0o644)
+        os.replace(tmp_c, MTLS_CA_CERT_FILE)
+
+        _MTLS_CA_CACHE.update({"key": ca_key, "cert": ca_cert, "mtime": os.path.getmtime(MTLS_CA_CERT_FILE)})
+        return ca_key, ca_cert
+
+
+def issue_mtls_client_cert_p12(device_id, custom_password=""):
+    """Emite en memoria un certificado cliente TLS (.p12) único ligado al dispositivo físico."""
+    import base64 as _b64
+    from datetime import timezone, timedelta as _td
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    dev_id_req = str(device_id or "").strip()
+    if not dev_id_req:
+        return {"ok": False, "error": "ID de dispositivo requerido."}
+
+    with TRUST_LOCK:
+        devices = load_trusted_devices()
+        target_key = None
+        if dev_id_req in devices:
+            target_key = dev_id_req
+        else:
+            for k, v in devices.items():
+                if v.get("id") == dev_id_req or dev_id_req in (v.get("alias_ids") or []):
+                    target_key = k
+                    break
+        if not target_key or not _is_device_certified(devices.get(target_key)):
+            return {"ok": False, "error": "Dispositivo no encontrado o no certificado."}
+        dev_entry = devices[target_key]
+        canonical_id = str(dev_entry.get("id") or target_key)
+        dev_name_raw = str(dev_entry.get("custom_alias") or dev_entry.get("name") or canonical_id).strip()
+        dev_name_clean = re.sub(r"[^\w\s.\-()]", "", dev_name_raw).strip()[:48] or canonical_id
+
+    ca_key, ca_cert = _ensure_mtls_ca()
+    client_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now_utc = datetime.now(timezone.utc)
+    exp_utc = now_utc + _td(days=1095)
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Recursos Cockpit"),
+        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, dev_name_clean),
+        x509.NameAttribute(NameOID.COMMON_NAME, canonical_id),
+    ])
+    client_cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(client_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now_utc - _td(minutes=5))
+        .not_valid_after(exp_utc)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(client_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    clean_pwd = str(custom_password or "").strip()
+    if not clean_pwd:
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        clean_pwd = "".join(secrets.choice(alphabet) for _ in range(12))
+
+    friendly = f"Recursos Cockpit - {dev_name_clean}"
+    p12_bytes = pkcs12.serialize_key_and_certificates(
+        name=friendly.encode("utf-8"),
+        key=client_key,
+        cert=client_cert,
+        cas=[ca_cert],
+        encryption_algorithm=serialization.BestAvailableEncryption(clean_pwd.encode("utf-8")),
+    )
+    fp_hex = client_cert.fingerprint(hashes.SHA256()).hex().lower()
+    serial_hex = format(client_cert.serial_number, "x").upper()
+    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    exp_iso = exp_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+    with TRUST_LOCK:
+        devices = load_trusted_devices()
+        t_key = target_key if target_key in devices else next(
+            (k for k, v in devices.items() if v.get("id") == canonical_id or canonical_id in (v.get("alias_ids") or [])),
+            None,
+        )
+        if not t_key:
+            return {"ok": False, "error": "Dispositivo eliminado durante la emisión."}
+        devices[t_key]["mtls_fingerprint"] = fp_hex
+        devices[t_key]["mtls_serial"] = serial_hex
+        devices[t_key]["mtls_issued_at"] = now_iso
+        devices[t_key]["mtls_expires_at"] = exp_iso
+        devices[t_key]["mtls_revoked"] = False
+        devices[t_key]["mtls_subject"] = f"CN={canonical_id}"
+        save_trusted_devices(devices)
+
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", dev_name_clean).strip("-").lower()[:32] or canonical_id
+    return {
+        "ok": True,
+        "device_id": canonical_id,
+        "device_name": dev_name_raw,
+        "filename": f"recursos-cockpit-{safe_slug}.p12",
+        "import_password": clean_pwd,
+        "fingerprint": fp_hex,
+        "serial": serial_hex,
+        "issued_at": now_iso,
+        "expires_at": exp_iso,
+        "p12_base64": _b64.b64encode(p12_bytes).decode("ascii"),
+    }
+
+
+def revoke_mtls_client_cert(device_id):
+    """Revoca inmediatamente el certificado mTLS (.p12) de un dispositivo físico."""
+    dev_id_req = str(device_id or "").strip()
+    if not dev_id_req:
+        return False, "ID de dispositivo requerido."
+    with TRUST_LOCK:
+        devices = load_trusted_devices()
+        target_key = dev_id_req if dev_id_req in devices else next(
+            (k for k, v in devices.items() if v.get("id") == dev_id_req or dev_id_req in (v.get("alias_ids") or [])),
+            None,
+        )
+        if not target_key:
+            return False, "Dispositivo no encontrado."
+        devices[target_key]["mtls_revoked"] = True
+        devices[target_key]["mtls_fingerprint"] = ""
+        devices[target_key]["mtls_serial"] = ""
+        devices[target_key]["verified_by_mtls"] = False
+        save_trusted_devices(devices)
+        return True, "Certificado mTLS revocado."
+
+
+def _extract_verified_mtls_from_headers(handler):
+    """Lee cabeceras mTLS verificadas únicamente si el socket directo proviene de un proxy confiable."""
+    raw_direct = handler.client_address[0] if getattr(handler, "client_address", None) else ""
+    direct_ip = _normalize_ip_str(raw_direct)
+    if not _is_trusted_proxy_ip(direct_ip):
+        return None
+    hdrs = getattr(handler, "headers", None)
+    if not hdrs:
+        return None
+    raw_fp = str(hdrs.get("X-MTLS-Client-Fingerprint") or "").strip()
+    if not raw_fp or raw_fp.startswith("{"):
+        return None
+    fp = raw_fp.replace(":", "").replace(" ", "").lower()
+    if len(fp) != 64 or not all(ch in "0123456789abcdef" for ch in fp):
+        return None
+    return {
+        "fingerprint": fp,
+        "serial": str(hdrs.get("X-MTLS-Client-Serial") or "").strip(),
+        "subject": str(hdrs.get("X-MTLS-Client-Subject") or "").strip(),
+        "issuer": str(hdrs.get("X-MTLS-Client-Issuer") or "").strip(),
+    }
+
+
+def _find_trusted_match_for_mtls(devices, mtls_info):
+    if not mtls_info or not isinstance(devices, dict):
+        return None, None
+    cand_fp = str(mtls_info.get("fingerprint") or "").strip().lower()
+    if len(cand_fp) != 64:
+        return None, None
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for ex_id, ex_dev in devices.items():
+        if not isinstance(ex_dev, dict) or not ex_dev.get("trusted", False):
+            continue
+        if ex_dev.get("mtls_revoked", False):
+            continue
+        stored_fp = str(ex_dev.get("mtls_fingerprint") or "").replace(":", "").replace(" ", "").strip().lower()
+        if len(stored_fp) != 64:
+            continue
+        if not hmac.compare_digest(stored_fp, cand_fp):
+            continue
+        exp_at = str(ex_dev.get("mtls_expires_at") or "").strip()
+        if exp_at and exp_at < now_str:
+            continue
+        return ex_id, ex_dev
+    return None, None
+
+
 def _is_device_certified(entry):
     return bool(
         isinstance(entry, dict)
         and entry.get("trusted", False)
-        and (entry.get("verified_in_lan", False) or entry.get("verified_by_master_key", False))
+        and (
+            entry.get("verified_in_lan", False)
+            or entry.get("verified_by_master_key", False)
+            or (bool(entry.get("mtls_fingerprint")) and not entry.get("mtls_revoked", False))
+        )
     )
 
 
@@ -12031,6 +12327,9 @@ def check_trust_status(handler):
         device_entry = None
         token_needs_unification = False
 
+        verified_by_mtls = False
+        mtls_info = _extract_verified_mtls_from_headers(handler)
+
         for cand_tok in [t for t in (hdr_bearer, hdr_xtoken, cookie_token) if t]:
             m_id, m_dev, needs_uni = _find_trusted_match_for_token(devices, cand_tok)
             if m_id and _is_device_certified(m_dev):
@@ -12040,6 +12339,16 @@ def check_trust_status(handler):
                 verified_device_id, token_ts = parse_verified_device_token(cand_tok)
                 token_needs_unification = needs_uni
                 break
+
+        if mtls_info:
+            mtls_id, mtls_dev = _find_trusted_match_for_mtls(devices, mtls_info)
+            if mtls_id and mtls_dev:
+                verified_by_mtls = True
+                if not matched_id or matched_id != mtls_id:
+                    matched_id = mtls_id
+                    device_entry = mtls_dev
+                    verified_device_id = mtls_id
+                    token_needs_unification = True
 
         if not matched_id and is_local:
             matched_id, device_entry, token_needs_unification = find_device_by_id_or_physical(
@@ -12080,12 +12389,16 @@ def check_trust_status(handler):
                 device_entry["last_seen"] = now_iso
                 device_entry["verified_in_lan"] = True
                 device_entry["trusted"] = True
+                if verified_by_mtls:
+                    device_entry["verified_by_mtls"] = True
+                    device_entry["mtls_last_used_at"] = now_iso
                 enrich_device_entry(device_entry, ua, hdr_telemetry, norm_client_ip, is_local=True)
                 save_trusted_devices(devices)
                 return {
                     "is_local": True,
                     "is_trusted": True,
                     "verified_in_lan": True,
+                    "verified_by_mtls": verified_by_mtls,
                     "client_ip": norm_client_ip,
                     "device_info": device_entry,
                     "device_id": verified_device_id,
@@ -12126,10 +12439,13 @@ def check_trust_status(handler):
                     "token": new_token
                 }
         else:
-            # Petición desde el EXTERIOR (WAN): acceso permitido SOLO con certificado vigente (LAN o clave maestra)
+            # Petición desde el EXTERIOR (WAN): acceso permitido SOLO con certificado vigente (LAN, clave maestra o mTLS X.509)
             if _is_device_certified(device_entry):
                 device_entry["last_seen"] = now_iso
                 device_entry["last_external_ip"] = client_ip
+                if verified_by_mtls:
+                    device_entry["verified_by_mtls"] = True
+                    device_entry["mtls_last_used_at"] = now_iso
                 enrich_device_entry(device_entry, ua, hdr_telemetry, client_ip, is_local=False)
                 save_trusted_devices(devices)
                 return {
@@ -12137,6 +12453,7 @@ def check_trust_status(handler):
                     "is_trusted": True,
                     "verified_in_lan": bool(device_entry.get("verified_in_lan", False)),
                     "verified_by_master_key": bool(device_entry.get("verified_by_master_key", False)),
+                    "verified_by_mtls": verified_by_mtls,
                     "client_ip": client_ip,
                     "device_info": device_entry,
                     "device_id": verified_device_id,
@@ -12150,6 +12467,7 @@ def check_trust_status(handler):
                     "is_trusted": False,
                     "verified_in_lan": False,
                     "verified_by_master_key": False,
+                    "verified_by_mtls": False,
                     "client_ip": client_ip,
                     "device_info": None,
                     "device_id": None,
@@ -22563,6 +22881,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     "is_trusted": True,
                     "is_local": bool(auth.get("is_local")),
                     "verified_in_lan": bool(auth.get("verified_in_lan", True)),
+                    "verified_by_mtls": bool(auth.get("verified_by_mtls", False)),
                     "device_id": auth.get("device_id") or "",
                     "certificate_serial": auth.get("certificate_serial") or "",
                     "token": auth.get("token") or auth.get("new_token") or "",
@@ -22573,6 +22892,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     "is_trusted": False,
                     "is_local": False,
                     "verified_in_lan": False,
+                    "verified_by_mtls": False,
                     "status": "locked",
                 }
                 code = 403
@@ -23219,6 +23539,34 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(tile_bytes)
             return
 
+        elif clean_path == "/api/auth/mtls/ca":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            try:
+                _ensure_mtls_ca()
+                with open(MTLS_CA_CERT_FILE, "rb") as cf:
+                    ca_bytes = cf.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/x-pem-file')
+                self.send_header('Content-Disposition', 'attachment; filename="recursos-cockpit-ca.crt"')
+                self.send_header('Cache-Control', 'no-cache')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(ca_bytes)))
+                self.end_headers()
+                self.wfile.write(ca_bytes)
+            except Exception as exc:
+                err_b = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(err_b)))
+                self.end_headers()
+                self.wfile.write(err_b)
+            return
+
         # 2. LISTADO DE DISPOSITIVOS EMPAREJADOS CON IDENTIFICACIÓN COMPLETA DE HARDWARE
         elif clean_path == "/api/auth/devices":
             if not auth["is_trusted"]:
@@ -23303,6 +23651,13 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         "verified_in_lan": bool(v.get("verified_in_lan", False)),
                         "verified_by_master_key": bool(v.get("verified_by_master_key", False)),
                         "master_verified_at": (v.get("master_verified_at") or "") if v.get("verified_by_master_key") else "",
+                        "mtls_enabled": bool(v.get("mtls_fingerprint") and not v.get("mtls_revoked", False)),
+                        "mtls_fingerprint": str(v.get("mtls_fingerprint") or ""),
+                        "mtls_serial": str(v.get("mtls_serial") or ""),
+                        "mtls_issued_at": str(v.get("mtls_issued_at") or ""),
+                        "mtls_expires_at": str(v.get("mtls_expires_at") or ""),
+                        "mtls_last_used_at": str(v.get("mtls_last_used_at") or ""),
+                        "verified_by_mtls": bool(v.get("verified_by_mtls", False)),
                         "trusted": bool(v.get("trusted", True)),
                         "is_current": is_cur_dev,
                         "root_access": bool(tel.get("root_access", False)),
@@ -24102,6 +24457,62 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
             self.send_security_headers()
             self.send_header('Set-Cookie', get_cookie_header_value(self, issued_token))
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        # 2m. Emisión y revocación de certificados cliente TLS mTLS (.p12)
+        elif clean_path == "/api/auth/mtls/issue":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body, err_code = self._read_json_body(max_bytes=4096)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            dev_id = str((body or {}).get("id") or (body or {}).get("device_id") or "").strip()
+            custom_pwd = str((body or {}).get("password") or "").strip()
+            try:
+                out_obj = issue_mtls_client_cert_p12(dev_id, custom_password=custom_pwd)
+                http_code = 200 if out_obj.get("ok") else 400
+            except Exception as exc:
+                out_obj = {"ok": False, "error": str(exc)}
+                http_code = 500
+            resp = json.dumps(out_obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(http_code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        elif clean_path == "/api/auth/mtls/revoke":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            body, err_code = self._read_json_body(max_bytes=2048)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            dev_id = str((body or {}).get("id") or (body or {}).get("device_id") or "").strip()
+            ok_r, msg_r = revoke_mtls_client_cert(dev_id)
+            resp = json.dumps({"ok": ok_r, "success": ok_r, "message": msg_r, "error": "" if ok_r else msg_r}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200 if ok_r else 404)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_security_headers()
             self.send_header('Content-Length', str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
@@ -26057,6 +26468,10 @@ def run_server(port=None):
         except (TypeError, ValueError):
             port = 8085
     ACTIVE_SERVER_PORT = port
+    try:
+        _ensure_mtls_ca()
+    except Exception as _mtls_exc:
+        print(f"[-] Advertencia inicializando CA mTLS: {_mtls_exc}")
     install_service_console_tee()
     preload_telemetry_history_from_sqlite()
     record_service_console_log(

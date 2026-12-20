@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -250,6 +251,17 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'native' | 'web' | 'lan'>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
+  const [issuingMtlsId, setIssuingMtlsId] = useState<string | null>(null);
+  const [revokingMtlsId, setRevokingMtlsId] = useState<string | null>(null);
+  const [mtlsModal, setMtlsModal] = useState<{
+    deviceName: string;
+    filename: string;
+    importPassword: string;
+    fingerprint: string;
+    serial: string;
+    expiresAt: string;
+    p12Base64: string;
+  } | null>(null);
 
   // Ubuntu Native Desktop state (Ubuntu Native only)
   const [ubuntuControl, setUbuntuControl] = useState<UbuntuNativeControlPayload | null>(null);
@@ -685,6 +697,89 @@ export const MoreView: React.FC<MoreViewProps> = ({
       }
     } finally {
       setRevokingAll(false);
+    }
+  };
+
+  const triggerP12Download = (b64: string, filename: string) => {
+    try {
+      const binStr = window.atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: 'application/x-pkcs12' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'recursos-cockpit-client.p12';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch {
+      onNotify(t('status.signal_error'), true);
+    }
+  };
+
+  const handleIssueMtls = async (dev: TrustedDevice) => {
+    if (issuingMtlsId) return;
+    setIssuingMtlsId(dev.id);
+    try {
+      const res = await apiFetchJson<{
+        ok?: boolean;
+        filename?: string;
+        import_password?: string;
+        fingerprint?: string;
+        serial?: string;
+        expires_at?: string;
+        p12_base64?: string;
+        error?: string;
+      }>('/api/auth/mtls/issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: dev.id }),
+      });
+      if (res.ok && res.data?.ok && res.data.p12_base64) {
+        const fn = res.data.filename || `recursos-cockpit-${dev.id}.p12`;
+        const b64 = res.data.p12_base64;
+        triggerP12Download(b64, fn);
+        setMtlsModal({
+          deviceName: dev.name,
+          filename: fn,
+          importPassword: res.data.import_password || '',
+          fingerprint: res.data.fingerprint || '',
+          serial: res.data.serial || '',
+          expiresAt: res.data.expires_at || '',
+          p12Base64: b64,
+        });
+        onNotify(t('devices.mtls_issued_ok'));
+        void loadDevices();
+      } else {
+        onNotify(res.data?.error || res.error || t('status.signal_error'), true);
+      }
+    } finally {
+      setIssuingMtlsId(null);
+    }
+  };
+
+  const handleRevokeMtls = async (devId: string) => {
+    if (revokingMtlsId) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('devices.mtls_revoke_confirm'))) return;
+    setRevokingMtlsId(devId);
+    try {
+      const res = await apiFetchJson('/api/auth/mtls/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: devId }),
+      });
+      if (res.ok) {
+        onNotify(t('devices.mtls_revoked_ok'));
+        void loadDevices();
+      } else {
+        onNotify(res.error || t('status.signal_error'), true);
+      }
+    } finally {
+      setRevokingMtlsId(null);
     }
   };
 
@@ -2663,6 +2758,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
                             >
                               {provBadgeText}
                             </span>
+                            {dev.mtls_enabled && (
+                              <span
+                                className="cockpit-pill-violet inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap"
+                                title={dev.mtls_fingerprint || t('devices.mtls_status_active')}
+                              >
+                                <ShieldCheck className="h-3 w-3" />
+                                <span>{t('devices.mtls_badge')}</span>
+                              </span>
+                            )}
                           </div>
                         </header>
                       )}
@@ -2799,6 +2903,26 @@ export const MoreView: React.FC<MoreViewProps> = ({
                             >
                               {t('more.rename_btn')}
                             </button>
+                            <button
+                              type="button"
+                              disabled={issuingMtlsId === dev.id}
+                              onClick={() => void handleIssueMtls(dev)}
+                              className="cockpit-btn-accent inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>{dev.mtls_enabled ? t('devices.mtls_rotate_btn') : t('devices.mtls_issue_btn')}</span>
+                            </button>
+                            {dev.mtls_enabled && (
+                              <button
+                                type="button"
+                                disabled={revokingMtlsId === dev.id}
+                                onClick={() => void handleRevokeMtls(dev.id)}
+                                className="cockpit-subtile inline-flex min-h-[34px] items-center gap-1 px-2.5 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                              >
+                                <Lock className="h-3 w-3" />
+                                <span>{t('devices.mtls_revoke_btn')}</span>
+                              </button>
+                            )}
                             {!dev.is_current && (
                               <button
                                 type="button"
@@ -3015,6 +3139,14 @@ export const MoreView: React.FC<MoreViewProps> = ({
                                   root_access: hasRoot,
                                   root_method: rootMethod || 'none',
                                   hardware: dev.device_telemetry,
+                                  mtls: dev.mtls_enabled
+                                    ? {
+                                        serial: dev.mtls_serial,
+                                        fingerprint: dev.mtls_fingerprint,
+                                        expires_at: dev.mtls_expires_at,
+                                        last_used_at: dev.mtls_last_used_at || null,
+                                      }
+                                    : null,
                                 },
                                 null,
                                 2
@@ -3026,6 +3158,102 @@ export const MoreView: React.FC<MoreViewProps> = ({
                     </article>
                   );
                 })}
+              </div>
+            )}
+
+            {mtlsModal && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+                role="dialog"
+                aria-modal="true"
+                onClick={() => setMtlsModal(null)}
+              >
+                <div
+                  className="cockpit-bento w-full max-w-lg space-y-4 p-5 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                        {t('devices.mtls_modal_title')}
+                      </h3>
+                      <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                        {mtlsModal.deviceName} · {mtlsModal.filename}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMtlsModal(null)}
+                      className="cockpit-subtile inline-flex h-8 w-8 shrink-0 items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                      aria-label="Cerrar"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {t('devices.mtls_modal_desc')}
+                  </p>
+
+                  <div className="cockpit-subtile space-y-2 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {t('devices.mtls_password_label')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(mtlsModal.importPassword);
+                          onNotify(t('devices.mtls_copy_pwd'));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-[#c6f19d] dark:hover:bg-emerald-950/40"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>{t('devices.mtls_copy_pwd')}</span>
+                      </button>
+                    </div>
+                    <div className="select-all font-mono text-lg font-bold tracking-wider text-slate-900 dark:text-white">
+                      {mtlsModal.importPassword}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
+                    <div className="cockpit-subtile p-2.5">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {t('devices.mtls_expires_label')}
+                      </span>
+                      <span className="mt-0.5 block font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                        {mtlsModal.expiresAt}
+                      </span>
+                    </div>
+                    <div className="cockpit-subtile p-2.5">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {t('devices.mtls_fingerprint_label')}
+                      </span>
+                      <span
+                        className="mt-0.5 block truncate font-mono text-[10px] text-slate-700 dark:text-slate-200"
+                        title={mtlsModal.fingerprint}
+                      >
+                        {mtlsModal.fingerprint}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="rounded-xl border border-slate-200/70 bg-slate-950/[0.025] p-3 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
+                    {t('devices.mtls_install_hint')}
+                  </p>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerP12Download(mtlsModal.p12Base64, mtlsModal.filename)}
+                      className="cockpit-btn-accent inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t('devices.mtls_download_again')}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </section>

@@ -29,6 +29,7 @@ telemetry_history_dev.json
 nic_history_2h.json
 .auth_secret
 .admin_master_key
+.mtls_ca/
 .router_credentials.json
 auto_install_config.json
 .system_logs_ack.json

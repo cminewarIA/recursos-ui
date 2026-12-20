@@ -1,5 +1,10 @@
 package com.cminewar.recursoscockpit.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.security.KeyChain
+import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -570,6 +575,8 @@ fun NativeSystemTab(
     var devicesList by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var mtlsIssuedDialog by remember { mutableStateOf<JSONObject?>(null) }
+    var issuingMtlsId by remember { mutableStateOf<String?>(null) }
     var logsRes by remember { mutableStateOf<JSONObject?>(null) }
     var nativeLogsRes by remember { mutableStateOf<JSONObject?>(null) }
     var nlogPlatform by remember { mutableStateOf("all") }
@@ -776,31 +783,131 @@ fun NativeSystemTab(
                                 verMaster -> "Clave maestra WAN"
                                 else -> "Sin verificar LAN"
                             }
+                            val mtlsEnabled = d.optBoolean("mtls_enabled", false)
+                            val mtlsTag = if (mtlsEnabled) " · mTLS X.509" else ""
                             ElevatedCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(if (isCurr) "$nm (Actual)" else nm, fontWeight = FontWeight.Bold)
-                                            Text("$osInfo · $ip · ${d.optString("connection_mode", "")} · $verStr · $hwSrc · $rootStr", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("$osInfo · $ip · ${d.optString("connection_mode", "")} · $verStr · $hwSrc · $rootStr$mtlsTag", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        Row {
-                                            TextButton(onClick = { renameId = id; renameText = nm }) { Text("Renombrar", fontSize = 11.sp) }
-                                            if (!isCurr && id.isNotBlank()) {
-                                                TextButton(onClick = {
-                                                    confirmReq = Triple("Revocar $nm", "¿Revocar el acceso de este dispositivo?", {
-                                                        scope.launch {
-                                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/revoke", mapOf("id" to id))
-                                                            onToast(formatApiError(r, c, "Dispositivo revocado"))
-                                                            reloadDevices()
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FilledTonalButton(
+                                            enabled = issuingMtlsId != id && id.isNotBlank(),
+                                            onClick = {
+                                                scope.launch {
+                                                    issuingMtlsId = id
+                                                    val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/mtls/issue", mapOf("id" to id), timeoutMs = 20000L)
+                                                    issuingMtlsId = null
+                                                    if (c in 200..299 && r != null && r.optBoolean("ok", false)) {
+                                                        mtlsIssuedDialog = r
+                                                        onToast(I18nDictionary.t(ctx, "devices.mtls_issued_ok", "Certificado .p12 emitido correctamente"))
+                                                        reloadDevices()
+                                                    } else {
+                                                        onToast(formatApiError(r, c, "Error generando certificado .p12"))
+                                                    }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                if (mtlsEnabled) I18nDictionary.t(ctx, "devices.mtls_rotate_btn", "Renovar .p12")
+                                                else I18nDictionary.t(ctx, "devices.mtls_issue_btn", "Certificado .p12"),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        if (mtlsEnabled && id.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    confirmReq = Triple(
+                                                        "Revocar mTLS · $nm",
+                                                        I18nDictionary.t(ctx, "devices.mtls_revoke_confirm", "¿Revocar el certificado mTLS (.p12) de este dispositivo?"),
+                                                        {
+                                                            scope.launch {
+                                                                val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/mtls/revoke", mapOf("id" to id))
+                                                                onToast(formatApiError(r, c, I18nDictionary.t(ctx, "devices.mtls_revoked_ok", "Certificado mTLS revocado")))
+                                                                reloadDevices()
+                                                            }
                                                         }
-                                                    })
-                                                }) { Text("Revocar", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(I18nDictionary.t(ctx, "devices.mtls_revoke_btn", "Revocar mTLS"), fontSize = 11.sp)
                                             }
+                                        }
+                                        TextButton(onClick = { renameId = id; renameText = nm }) { Text("Renombrar", fontSize = 11.sp) }
+                                        if (!isCurr && id.isNotBlank()) {
+                                            TextButton(onClick = {
+                                                confirmReq = Triple("Revocar $nm", "¿Revocar el acceso de este dispositivo?", {
+                                                    scope.launch {
+                                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/auth/revoke", mapOf("id" to id))
+                                                        onToast(formatApiError(r, c, "Dispositivo revocado"))
+                                                        reloadDevices()
+                                                    }
+                                                })
+                                            }) { Text("Revocar", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    mtlsIssuedDialog?.let { m ->
+                        val pwd = m.optString("import_password", "")
+                        val devName = m.optString("device_name", "Recursos Cockpit")
+                        val expAt = m.optString("expires_at", "")
+                        val fp = m.optString("fingerprint", "")
+                        val b64 = m.optString("p12_base64", "")
+                        AlertDialog(
+                            onDismissRequest = { mtlsIssuedDialog = null },
+                            title = { Text(I18nDictionary.t(ctx, "devices.mtls_modal_title", "Certificado de cliente TLS (.p12)")) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(I18nDictionary.t(ctx, "devices.mtls_modal_desc", "Instala este archivo .p12 para iniciar sesión automáticamente sin mostrar la contraseña maestra."), style = MaterialTheme.typography.bodySmall)
+                                    Text("${I18nDictionary.t(ctx, "devices.mtls_password_label", "Contraseña")}: $pwd", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                    if (expAt.isNotBlank()) {
+                                        Text("${I18nDictionary.t(ctx, "devices.mtls_expires_label", "Válido hasta")}: $expAt", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                    if (fp.isNotBlank()) {
+                                        Text("SHA-256: ${fp.take(24)}…", fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("mtls_pwd", pwd))
+                                        onToast(I18nDictionary.t(ctx, "devices.mtls_copy_pwd", "Contraseña copiada"))
+                                    }) {
+                                        Text(I18nDictionary.t(ctx, "devices.mtls_copy_pwd", "Copiar contraseña"), fontSize = 12.sp)
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    try {
+                                        val p12Bytes = Base64.decode(b64, Base64.DEFAULT)
+                                        val intent = KeyChain.createInstallIntent()
+                                        intent.putExtra(KeyChain.EXTRA_PKCS12, p12Bytes)
+                                        intent.putExtra(KeyChain.EXTRA_NAME, "Recursos Cockpit - $devName")
+                                        ctx.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        onToast(e.message ?: "Error lanzando instalador de certificado")
+                                    }
+                                }) {
+                                    Text(I18nDictionary.t(ctx, "devices.mtls_install_android", "Instalar en Android"))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { mtlsIssuedDialog = null }) {
+                                    Text(I18nDictionary.t(ctx, "common.close", "Cerrar"))
+                                }
+                            }
+                        )
                     }
                 }
 

@@ -6942,9 +6942,33 @@ class SystemView(Gtk.Box):
                 else:
                     ver_s = "Sin verificar LAN"
                 root_s = " · Root" if dev.get("root_access") else ""
+                mtls_on = bool(dev.get("mtls_enabled"))
+                mtls_s = " · mTLS X.509" if mtls_on else ""
                 serial_s = dev.get("certificate_serial") or ""
-                sub = f"{dev.get('os_info') or dev.get('os_distro') or ''} · IP {ip_txt} ({mode_s}) · {ver_s} · {hw_src}{root_s} · {serial_s} · Clientes: {c_labels or dev.get('clients_count', 1)}".strip(" ·")
+                sub = f"{dev.get('os_info') or dev.get('os_distro') or ''} · IP {ip_txt} ({mode_s}) · {ver_s} · {hw_src}{root_s}{mtls_s} · {serial_s} · Clientes: {c_labels or dev.get('clients_count', 1)}".strip(" ·")
                 r = Adw.ActionRow(title=f"{name}{' (Este equipo)' if dev.get('is_current') else ''}", subtitle=sub)
+                btn_mtls = Gtk.Button(label="Renovar .p12" if mtls_on else "Certificado .p12")
+                btn_mtls.add_css_class("suggested-action")
+                btn_mtls.set_valign(Gtk.Align.CENTER)
+                btn_mtls.connect("clicked", lambda _b, tid=did, nm=str(name): self._issue_mtls_p12_dialog(tid, nm))
+                r.add_suffix(btn_mtls)
+                if mtls_on:
+                    btn_mtls_rev = Gtk.Button(label="Revocar mTLS")
+                    btn_mtls_rev.set_valign(Gtk.Align.CENTER)
+                    btn_mtls_rev.connect(
+                        "clicked",
+                        lambda _b, tid=did, nm=str(name): _confirm_action(
+                            self,
+                            f"¿Revocar certificado mTLS de {nm}?",
+                            i18n_t("devices.mtls_revoke_confirm", fallback="Dejará de iniciar sesión automáticamente mediante certificado cliente."),
+                            "Revocar mTLS",
+                            lambda: _run_bg(
+                                lambda: self.conn.api_post("/api/auth/mtls/revoke", {"id": tid}),
+                                lambda r2: (self.on_toast(i18n_t("devices.mtls_revoked_ok", fallback="Certificado mTLS revocado") if _is_http_ok(r2) else _resp_msg(r2, "Error")), self.refresh_auth_devices()),
+                            ),
+                        ),
+                    )
+                    r.add_suffix(btn_mtls_rev)
                 btn_ren = Gtk.Button(label="Renombrar")
                 btn_ren.set_valign(Gtk.Align.CENTER)
                 btn_ren.connect("clicked", lambda _b, tid=did, nm=str(name): self._open_rename_device_dialog(tid, nm))
@@ -6965,6 +6989,81 @@ class SystemView(Gtk.Box):
                     )
                     r.add_suffix(btn_rev)
                 self.auth_dev_list.append(r)
+
+        _run_bg(_req, _done)
+
+    def _issue_mtls_p12_dialog(self, dev_id, dev_name):
+        def _req():
+            return self.conn.api_post("/api/auth/mtls/issue", {"id": dev_id}, timeout=20.0)
+
+        def _done(res):
+            body = _resp_body(res)
+            if not _is_http_ok(res) or not isinstance(body, dict) or not body.get("ok") or not body.get("p12_base64"):
+                self.on_toast(_resp_msg(res, "Error generando certificado .p12"))
+                return
+            import base64 as _b64
+            fn = str(body.get("filename") or f"recursos-cockpit-{dev_id}.p12")
+            pwd = str(body.get("import_password") or "")
+            fp = str(body.get("fingerprint") or "")
+            exp = str(body.get("expires_at") or "")
+            dl_dir = os.path.expanduser("~/Descargas")
+            if not os.path.isdir(dl_dir):
+                dl_dir = os.path.expanduser("~/Downloads")
+            if not os.path.isdir(dl_dir):
+                dl_dir = os.path.expanduser("~")
+            out_path = os.path.join(dl_dir, fn)
+            try:
+                raw_p12 = _b64.b64decode(body["p12_base64"])
+                fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as wf:
+                    wf.write(raw_p12)
+                os.chmod(out_path, 0o600)
+            except Exception as exc:
+                self.on_toast(f"Error guardando .p12: {exc}")
+                return
+
+            dlg = Adw.AlertDialog(
+                heading=i18n_t("devices.mtls_modal_title", fallback="Certificado de cliente TLS (.p12)"),
+                body=(
+                    f"Dispositivo: {dev_name}\n"
+                    f"Archivo guardado: {out_path}\n"
+                    f"Contraseña de importación: {pwd}\n"
+                    f"Válido hasta: {exp}\n"
+                    f"Huella SHA-256: {fp[:24]}…\n\n"
+                    + i18n_t(
+                        "devices.mtls_install_hint",
+                        fallback="Ubuntu/Chrome: Ajustes → Privacidad y seguridad → Gestionar certificados → Tus certificados → Importar.",
+                    )
+                ),
+            )
+            dlg.add_response("close", "Cerrar")
+            dlg.add_response("copy", i18n_t("devices.mtls_copy_pwd", fallback="Copiar contraseña"))
+            can_nss = bool(shutil.which("pk12util") and os.path.isdir(os.path.expanduser("~/.pki/nssdb")))
+            if can_nss:
+                dlg.add_response("import_nss", "Importar en Chrome")
+            dlg.set_response_appearance("copy", Adw.ResponseAppearance.SUGGESTED)
+
+            def _on_resp(_d, resp_id):
+                if resp_id == "copy":
+                    try:
+                        Gdk.Display.get_default().get_clipboard().set(pwd)
+                        self.on_toast(i18n_t("devices.mtls_copy_pwd", fallback="Contraseña copiada"))
+                    except Exception:
+                        pass
+                elif resp_id == "import_nss":
+                    try:
+                        r_nss = subprocess.run(
+                            ["pk12util", "-i", out_path, "-d", f"sql:{os.path.expanduser('~/.pki/nssdb')}", "-W", pwd],
+                            capture_output=True, text=True, timeout=15,
+                        )
+                        self.on_toast("Certificado importado en Chrome/Chromium" if r_nss.returncode == 0 else (r_nss.stderr.strip() or "Error importando en NSS"))
+                    except Exception as e_nss:
+                        self.on_toast(str(e_nss))
+
+            dlg.connect("response", _on_resp)
+            dlg.present(self)
+            self.on_toast(i18n_t("devices.mtls_issued_ok", fallback="Certificado .p12 emitido correctamente"))
+            self.refresh_auth_devices()
 
         _run_bg(_req, _done)
 

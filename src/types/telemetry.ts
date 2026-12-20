@@ -1111,6 +1111,13 @@ export interface TrustedDevice {
   verified_in_lan?: boolean;
   verified_by_master_key?: boolean;
   master_verified_at?: string;
+  mtls_enabled?: boolean;
+  mtls_fingerprint?: string;
+  mtls_serial?: string;
+  mtls_issued_at?: string;
+  mtls_expires_at?: string;
+  mtls_last_used_at?: string;
+  verified_by_mtls?: boolean;
   trusted?: boolean;
   is_current?: boolean;
   client_version?: string;
