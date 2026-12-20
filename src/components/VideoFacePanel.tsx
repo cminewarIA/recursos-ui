@@ -670,6 +670,7 @@ const VideoFaceGroupModal: React.FC<{
   const clustersCount = gMeta?.clusters_count ?? initialGroup?.clusters_count ?? clusters.length;
   const observations = gMeta?.observations ?? initialGroup?.observations ?? 0;
   const bestDist = gMeta?.best_distance ?? initialGroup?.best_distance;
+  const suggestedCandidates = gMeta?.suggested_candidates ?? initialGroup?.suggested_candidates ?? [];
 
   const jumpToVideo = (assetId: string) => {
     setHighlightedAssetId(assetId);
@@ -1184,6 +1185,44 @@ const VideoFaceGroupModal: React.FC<{
 
         {/* Pie: confirmar y asignar nombre de Immich directamente desde el modal */}
         <div className="border-t border-slate-200/80 bg-slate-50/80 px-4 py-3 sm:px-5 dark:border-slate-800 dark:bg-[#0d190e]/80">
+          {suggestedCandidates.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <Sparkles className="h-3 w-3 text-[#1e6b38] dark:text-[#c6f19d]" />
+                <span>{t('apps.videoface.suggested_other')}:</span>
+              </span>
+              {suggestedCandidates.map((cand) => {
+                const badgeCls =
+                  cand.confidence === 'high'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/40 dark:text-emerald-300'
+                    : cand.confidence === 'medium'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:border-amber-400/40 dark:text-amber-300'
+                    : 'border-slate-300/80 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300';
+                return (
+                  <button
+                    key={cand.person_id}
+                    type="button"
+                    title={t('apps.videoface.suggested_hint')}
+                    onClick={() => {
+                      onAssignValueChange(cand.person_name);
+                      onCreateNewChange(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${badgeCls}`}
+                  >
+                    <AuthThumb
+                      url={`/api/videoface/person-thumb?person_id=${encodeURIComponent(cand.person_id)}`}
+                      enabled={Boolean(cand.has_thumb)}
+                      alt={cand.person_name}
+                      className="h-4 w-4 rounded-full object-cover"
+                      fallback={<User className="h-3 w-3 opacity-70" />}
+                    />
+                    <span>{cand.person_name}</span>
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">{cand.similarity_pct}%</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <p className="mb-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
             {t('apps.videoface.modal_assign_title')}
           </p>
@@ -1454,6 +1493,41 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
     setBulkSelected(new Set());
     setBulkFillName('');
     setBulkFillCreateNew(false);
+  };
+
+  const suggestedFillableGroups = useMemo(() => {
+    return groups.filter((grp) => {
+      const top = grp.suggested_candidates?.[0] ?? grp.suggested_person;
+      if (!top) return false;
+      if (top.confidence !== 'high' && top.confidence !== 'medium') return false;
+      const cur = (assignInputs[grp.group_no] || '').trim();
+      return !cur && !createNewFlags[grp.group_no];
+    });
+  }, [groups, assignInputs, createNewFlags]);
+
+  const fillEmptyWithSuggested = () => {
+    if (suggestedFillableGroups.length === 0) return;
+    setAssignInputs((prev) => {
+      const next = { ...prev };
+      for (const grp of suggestedFillableGroups) {
+        const top = grp.suggested_candidates?.[0] ?? grp.suggested_person;
+        if (top && !next[grp.group_no]?.trim()) {
+          next[grp.group_no] = top.person_name;
+        }
+      }
+      return next;
+    });
+    setCreateNewFlags((prev) => {
+      const next = { ...prev };
+      for (const grp of suggestedFillableGroups) {
+        next[grp.group_no] = false;
+      }
+      return next;
+    });
+    setBulkMode(true);
+    onNotify?.(
+      t('apps.videoface.suggested_filled_toast', { count: suggestedFillableGroups.length })
+    );
   };
 
   const clearDraftAssignments = () => {
@@ -1997,6 +2071,19 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
 
               {groups.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {suggestedFillableGroups.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={fillEmptyWithSuggested}
+                      className="cockpit-subtile inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>
+                        {t('apps.videoface.bulk_fill_suggested', { count: suggestedFillableGroups.length })}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busyAction !== null}
@@ -2213,6 +2300,53 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
                             )}
                           </div>
                         </div>
+                        {(grp.suggested_candidates?.length ?? 0) > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(grp.suggested_candidates ?? []).map((cand, cIdx) => {
+                              const badgeCls =
+                                cand.confidence === 'high'
+                                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/40 dark:text-emerald-300'
+                                  : cand.confidence === 'medium'
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:border-amber-400/40 dark:text-amber-300'
+                                  : 'border-slate-300/80 bg-slate-100/80 text-slate-600 hover:bg-slate-200/80 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300';
+                              return (
+                                <button
+                                  key={cand.person_id}
+                                  type="button"
+                                  title={t('apps.videoface.suggested_hint')}
+                                  onClick={() => {
+                                    setAssignInputs((prev) => ({
+                                      ...prev,
+                                      [grp.group_no]: cand.person_name,
+                                    }));
+                                    setCreateNewFlags((prev) => ({
+                                      ...prev,
+                                      [grp.group_no]: false,
+                                    }));
+                                  }}
+                                  className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${badgeCls}`}
+                                >
+                                  {cIdx === 0 && <Sparkles className="h-3 w-3 shrink-0" />}
+                                  <AuthThumb
+                                    url={`/api/videoface/person-thumb?person_id=${encodeURIComponent(cand.person_id)}`}
+                                    enabled={Boolean(cand.has_thumb)}
+                                    alt={cand.person_name}
+                                    className="h-3.5 w-3.5 shrink-0 rounded-full object-cover"
+                                    fallback={<User className="h-3 w-3 shrink-0 opacity-70" />}
+                                  />
+                                  <span className="truncate">
+                                    {cIdx === 0
+                                      ? t('apps.videoface.suggested_label', {
+                                          name: cand.person_name,
+                                          pct: cand.similarity_pct,
+                                        })
+                                      : `${cand.person_name} (${cand.similarity_pct}%)`}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         <div className="flex items-start gap-1.5">
                           <ImmichPersonAutocomplete
                             value={inputVal}

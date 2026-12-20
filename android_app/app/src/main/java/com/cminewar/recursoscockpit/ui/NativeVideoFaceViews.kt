@@ -976,12 +976,51 @@ internal fun VideoFaceGroupInspectorDialog(
 
                 // Pie fijo con autocompletado y botón Asignar
                 HorizontalDivider()
+                val modalSuggestedArr = gMeta?.optJSONArray("suggested_candidates")
+                    ?: initialGroup?.optJSONArray("suggested_candidates")
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (modalSuggestedArr != null && modalSuggestedArr.length() > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            for (si in 0 until modalSuggestedArr.length()) {
+                                val sc = modalSuggestedArr.optJSONObject(si) ?: continue
+                                val cName = sc.optString("person_name").trim()
+                                val cPct = sc.optInt("similarity_pct", 0)
+                                val cConf = sc.optString("confidence", "low")
+                                if (cName.isEmpty()) continue
+                                val chipColor = when (cConf) {
+                                    "high" -> Color(0xFF1E6B38)
+                                    "medium" -> Color(0xFFB45309)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                AssistChip(
+                                    onClick = {
+                                        onAssignValueChange(cName)
+                                        onCreateNewChange(false)
+                                    },
+                                    label = {
+                                        Text("$cName · $cPct%", fontSize = 11.sp, color = chipColor)
+                                    }
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = I18nDictionary.t(ctx, "apps.videoface.modal_assign_title", "Confirmar y asignar este grupo"),
                         fontSize = 11.sp,
@@ -1595,9 +1634,28 @@ internal fun NativeVideoFaceSection(
                 }
 
                 HorizontalDivider()
+                val fillableSuggested = remember(groupsList, assignInputs, createNewFlags) {
+                    buildList {
+                        groupsList.forEach { grp ->
+                            val gno = grp.optInt("group_no", 0)
+                            if (gno <= 0) return@forEach
+                            val cur = (assignInputs[gno] ?: "").trim()
+                            if (cur.isNotEmpty() || createNewFlags[gno] == true) return@forEach
+                            val arr = grp.optJSONArray("suggested_candidates")
+                            val top = if (arr != null && arr.length() > 0) arr.optJSONObject(0) else grp.optJSONObject("suggested_person")
+                            if (top != null) {
+                                val conf = top.optString("confidence", "")
+                                val cname = top.optString("person_name", "").trim()
+                                if ((conf == "high" || conf == "medium") && cname.isNotEmpty()) {
+                                    add(gno to cname)
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -1625,6 +1683,36 @@ internal fun NativeVideoFaceSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
+                        )
+                    }
+                }
+
+                if (fillableSuggested.isNotEmpty()) {
+                    OutlinedButton(
+                        enabled = !busyAction,
+                        onClick = {
+                            val nextInputs = assignInputs.toMutableMap()
+                            val nextFlags = createNewFlags.toMutableMap()
+                            fillableSuggested.forEach { (gno, cname) ->
+                                if (nextInputs[gno].isNullOrBlank()) nextInputs[gno] = cname
+                                nextFlags[gno] = false
+                            }
+                            assignInputs = nextInputs
+                            createNewFlags = nextFlags
+                            bulkMode = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            I18nDictionary.t(
+                                ctx,
+                                "apps.videoface.bulk_fill_suggested",
+                                "Rellenar sugeridos ({count})",
+                                mapOf("count" to fillableSuggested.size)
+                            ),
+                            fontSize = 12.sp
                         )
                     }
                 }
@@ -1891,6 +1979,56 @@ internal fun NativeVideoFaceSection(
                                                 fontSize = 11.sp,
                                                 fontFamily = FontFamily.Monospace,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val grpSuggArr = grp.optJSONArray("suggested_candidates")
+                                if (grpSuggArr != null && grpSuggArr.length() > 0) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        for (si in 0 until grpSuggArr.length()) {
+                                            val sc = grpSuggArr.optJSONObject(si) ?: continue
+                                            val cName = sc.optString("person_name").trim()
+                                            val cPct = sc.optInt("similarity_pct", 0)
+                                            val cConf = sc.optString("confidence", "low")
+                                            if (cName.isEmpty()) continue
+                                            val chipText = if (si == 0) {
+                                                I18nDictionary.t(ctx, "apps.videoface.suggested_label", "Sugerido: {name} ({pct}%)")
+                                                    .replace("{name}", cName)
+                                                    .replace("{pct}", "$cPct")
+                                            } else {
+                                                "$cName · $cPct%"
+                                            }
+                                            val chipTint = when (cConf) {
+                                                "high" -> Color(0xFF1E6B38)
+                                                "medium" -> Color(0xFFB45309)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            AssistChip(
+                                                onClick = {
+                                                    assignInputs = assignInputs + (gno to cName)
+                                                    createNewFlags = createNewFlags + (gno to false)
+                                                },
+                                                leadingIcon = if (si == 0) {
+                                                    {
+                                                        Icon(
+                                                            Icons.Filled.AutoAwesome,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp),
+                                                            tint = chipTint
+                                                        )
+                                                    }
+                                                } else null,
+                                                label = {
+                                                    Text(chipText, fontSize = 11.sp, color = chipTint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
                                             )
                                         }
                                     }

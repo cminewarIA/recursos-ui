@@ -881,6 +881,21 @@ class ImmichPersonAutocompleteBox(Gtk.Box):
     def get_resolved_text(self):
         return _vf_resolve_immich_name(self.entry.get_text(), self.people)
 
+    def set_value(self, text):
+        self._internal_update = True
+        try:
+            self.entry.set_text(str(text or ""))
+            self.entry.set_position(-1)
+        finally:
+            self._internal_update = False
+        if hasattr(self, "popover") and self.popover is not None:
+            try:
+                self.popover.popdown()
+            except Exception:
+                pass
+        if callable(self.on_change):
+            self.on_change(str(text or ""))
+
     def _set_text_with_selection(self, full_text, sel_start, sel_end):
         self._internal_update = True
         try:
@@ -1537,6 +1552,35 @@ class VideoFaceGroupDialog(Adw.Dialog):
             for w in (self._btn_sel_toggle, self._lbl_sel_count, self._btn_sel_all, self._btn_sel_none, self._btn_del_sel):
                 sel_bar.append(w)
             self.content_box.append(sel_bar)
+
+            sugg_cands = gmeta.get("suggested_candidates") or (self.initial_group or {}).get("suggested_candidates") or []
+            if sugg_cands:
+                sugg_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                lbl_sugg_hdr = Gtk.Label(
+                    label=f"{i18n_t('apps.videoface.suggested_other', fallback='Otras coincidencias')}:",
+                    xalign=0,
+                )
+                lbl_sugg_hdr.add_css_class("caption")
+                lbl_sugg_hdr.add_css_class("dim-label")
+                sugg_bar.append(lbl_sugg_hdr)
+                for cand in sugg_cands:
+                    cname = str(cand.get("person_name") or "").strip()
+                    cpct = int(cand.get("similarity_pct") or 0)
+                    conf = str(cand.get("confidence") or "low")
+                    if not cname:
+                        continue
+                    btn_s = Gtk.Button(label=f"{cname} · {cpct}%")
+                    btn_s.set_tooltip_text(i18n_t("apps.videoface.suggested_hint", fallback="Pulsa para rellenar este nombre"))
+                    if conf == "high":
+                        btn_s.add_css_class("suggested-action")
+                    elif conf == "medium":
+                        btn_s.add_css_class("accent")
+                    btn_s.connect(
+                        "clicked",
+                        lambda _b, n=cname: (self.person_autocomplete.set_value(n), self.chk_new.set_active(False)),
+                    )
+                    sugg_bar.append(btn_s)
+                self.content_box.append(sugg_bar)
 
             # Bloque 1: Todas las caras agrupadas
             faces_grp = Adw.PreferencesGroup(
@@ -4537,6 +4581,11 @@ class ProgramsView(Gtk.Box):
             title=i18n_t("apps.videoface.groups_title", fallback="Grupos faciales pendientes de asignar")
         )
         hdr_bulk_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._vf_btn_fill_suggested = Gtk.Button(
+            label=i18n_t("apps.videoface.bulk_fill_suggested", params={"count": 0}, fallback="Rellenar sugeridos (0)")
+        )
+        self._vf_btn_fill_suggested.set_visible(False)
+        self._vf_btn_fill_suggested.connect("clicked", lambda _b: self._fill_vf_suggested())
         self._vf_btn_bulk_mode = Gtk.ToggleButton(
             label=i18n_t("apps.videoface.bulk_mode_btn", fallback="Nombrar varias")
         )
@@ -4552,6 +4601,7 @@ class ProgramsView(Gtk.Box):
         )
         self._vf_btn_bulk_clear.set_visible(False)
         self._vf_btn_bulk_clear.connect("clicked", lambda _b: self._clear_vf_bulk_drafts())
+        hdr_bulk_box.append(self._vf_btn_fill_suggested)
         hdr_bulk_box.append(self._vf_btn_bulk_mode)
         hdr_bulk_box.append(self._vf_btn_bulk_apply)
         hdr_bulk_box.append(self._vf_btn_bulk_clear)
@@ -5099,6 +5149,18 @@ class ProgramsView(Gtk.Box):
         self._vf_btn_bulk_apply.set_visible(cnt > 0)
         self._vf_btn_bulk_apply.set_sensitive((not busy) and cnt > 0)
         self._vf_btn_bulk_clear.set_visible(cnt > 0)
+        if hasattr(self, "_vf_btn_fill_suggested") and self._vf_btn_fill_suggested is not None:
+            fillable = self._get_vf_fillable_suggested()
+            fcnt = len(fillable)
+            self._vf_btn_fill_suggested.set_label(
+                i18n_t(
+                    "apps.videoface.bulk_fill_suggested",
+                    params={"count": fcnt},
+                    fallback=f"Rellenar sugeridos ({fcnt})",
+                )
+            )
+            self._vf_btn_fill_suggested.set_visible(fcnt > 0)
+            self._vf_btn_fill_suggested.set_sensitive((not busy) and fcnt > 0)
         self._vf_btn_bulk_clear.set_sensitive((not busy) and cnt > 0)
         for gno, badge in list(self._vf_group_ready_badges.items()):
             ready = bool(str(self._vf_assign_inputs.get(gno, "") or "").strip() or self._vf_create_new.get(gno, False))
@@ -5136,6 +5198,45 @@ class ProgramsView(Gtk.Box):
         if new_mode == self._vf_bulk_mode:
             return
         self._vf_bulk_mode = new_mode
+        self._render_videoface(force_groups=True)
+
+    def _get_vf_fillable_suggested(self):
+        groups = (self._vf_status.get("groups") or []) if isinstance(self._vf_status, dict) else []
+        out = []
+        for grp in groups:
+            gno = int(grp.get("group_no") or 0)
+            if gno <= 0:
+                continue
+            cands = grp.get("suggested_candidates") or []
+            top = cands[0] if cands else grp.get("suggested_person")
+            if not isinstance(top, dict):
+                continue
+            if str(top.get("confidence") or "") not in ("high", "medium"):
+                continue
+            if str(self._vf_assign_inputs.get(gno, "")).strip() or bool(self._vf_create_new.get(gno, False)):
+                continue
+            pname = str(top.get("person_name") or "").strip()
+            if pname:
+                out.append((gno, pname))
+        return out
+
+    def _fill_vf_suggested(self):
+        fillable = self._get_vf_fillable_suggested()
+        if not fillable:
+            return
+        for gno, pname in fillable:
+            self._vf_assign_inputs[gno] = pname
+            self._vf_create_new[gno] = False
+        self._vf_bulk_mode = True
+        if hasattr(self, "_vf_btn_bulk_mode"):
+            self._vf_btn_bulk_mode.set_active(True)
+        self.on_toast(
+            i18n_t(
+                "apps.videoface.suggested_filled_toast",
+                params={"count": len(fillable)},
+                fallback=f"Se rellenaron {len(fillable)} caras con sugerencias de Immich. Revísalas antes de aplicar.",
+            )
+        )
         self._render_videoface(force_groups=True)
 
     def _clear_vf_bulk_drafts(self):
@@ -5713,6 +5814,43 @@ class ProgramsView(Gtk.Box):
                         )(a.get_resolved_text()),
                     )
                     assign_row.append(btn_asg)
+
+                sugg_cands = grp.get("suggested_candidates") or []
+                if sugg_cands:
+                    sugg_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    for s_idx, cand in enumerate(sugg_cands):
+                        cname = str(cand.get("person_name") or "").strip()
+                        cpct = int(cand.get("similarity_pct") or 0)
+                        conf = str(cand.get("confidence") or "low")
+                        if not cname:
+                            continue
+                        lbl_txt = (
+                            i18n_t(
+                                "apps.videoface.suggested_label",
+                                params={"name": cname, "pct": cpct},
+                                fallback=f"Sugerido: {cname} ({cpct}%)",
+                            )
+                            if s_idx == 0
+                            else f"{cname} · {cpct}%"
+                        )
+                        btn_s = Gtk.Button(label=lbl_txt)
+                        btn_s.set_tooltip_text(
+                            i18n_t("apps.videoface.suggested_hint", fallback="Pulsa para rellenar este nombre")
+                        )
+                        if conf == "high":
+                            btn_s.add_css_class("suggested-action")
+                        elif conf == "medium":
+                            btn_s.add_css_class("accent")
+                        btn_s.connect(
+                            "clicked",
+                            lambda _b, n=cname, a=ac_box, c=chk: (
+                                a.set_value(n),
+                                c.set_active(False),
+                            ),
+                        )
+                        sugg_row.append(btn_s)
+                    card.append(sugg_row)
+
                 card.append(assign_row)
 
                 row_g = Gtk.ListBoxRow()

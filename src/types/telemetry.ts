@@ -1426,6 +1426,15 @@ export interface VideoFaceRunItem {
   notes?: string;
 }
 
+export interface VideoFaceSuggestedPerson {
+  person_id: string;
+  person_name: string;
+  distance: number;
+  similarity_pct: number;
+  confidence: 'high' | 'medium' | 'low';
+  has_thumb?: boolean;
+}
+
 export interface VideoFaceGroupItem {
   group_no: number;
   cluster_id: number;
@@ -1435,6 +1444,8 @@ export interface VideoFaceGroupItem {
   best_distance?: number | null;
   has_crop?: boolean;
   sample_asset_id?: string;
+  suggested_person?: VideoFaceSuggestedPerson | null;
+  suggested_candidates?: VideoFaceSuggestedPerson[];
 }
 
 export interface VideoFaceClusterDetail {
@@ -1479,6 +1490,8 @@ export interface VideoFaceGroupDetailPayload {
     observations: number;
     best_distance?: number | null;
     has_crop?: boolean;
+    suggested_person?: VideoFaceSuggestedPerson | null;
+    suggested_candidates?: VideoFaceSuggestedPerson[];
   };
   clusters?: VideoFaceClusterDetail[];
   videos?: VideoFaceGroupVideoItem[];
@@ -1506,6 +1519,12 @@ export interface VideoFaceStatusPayload {
   runs: VideoFaceRunItem[];
   groups: VideoFaceGroupItem[];
   people: VideoFacePersonItem[];
+  suggestion_meta?: {
+    gallery_people?: number;
+    gallery_embeddings?: number;
+    groups_with_suggestion?: number;
+    high_confidence_count?: number;
+  };
   logs: string[];
   recent_events?: Array<{
     ts: number;
