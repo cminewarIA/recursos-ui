@@ -264,6 +264,7 @@ Las aplicaciones de escritorio y móvil son ahora **100% nativas sin WebKit2 ni 
 2. **Paridad funcional completa en Canvas GPU**:
    - **Inicio y Equipo**: alertas `system_errors_summary` con diagnóstico IA, anillos clicables, gráficas dual-axis táctiles con temperatura `°C` e inspector histórico SQLite (`live` / `20m` / `1h` / `6h` / `24h` / `all`), sondas térmicas clicables en CPU, 6 submodos GPU y discos deduplicados por pool.
    - **Red, Programas y Sistema**: Speedtest WAN + test de Red Local directo desde el dispositivo, mapa GeoIP vectorial con clustering, filtros de dirección e identificación IA, Fail2ban por jail, DuckDNS + Pi-hole, WoL/Apagar confirmado + SSH del router, gráfica apilada de procesos 24h (`cpu`/`ram`/`vram`/`io`), control Docker/Systemd, Emby + Torrents + **ImmichVideoFace** completo (tarjeta en vivo de progreso con transcurrido/ETA/vídeos/velocidad y consumo cgroup v2 CPU/RAM/GPU/VRAM/tareas, **visualización completa sin límite de caras pendientes**, **modo «Nombrar varias» y «Aplicar nombres (N)» en lote (`promote_batch`)**, inspector de vídeos y caras agrupadas con reproductor nativo `TextureView` + `MediaPlayer` con controles Material 3, **selección y borrado en grupo de caras erróneas**, autocompletado Immich y deshacer ejecuciones) + **ImmichDubbing (`NativeDubbingSection`)** completo (control servicio/Ollama, progreso y cgroup v2, filtros/búsqueda, `VideoDubbingEditorDialog` con reproductor nativo `TextureView` + `MediaPlayer`, cambio de pista doblada/original, subtítulos en vivo, edición de frases/tiempos, re-doblaje IA XTTS-v2 y restauración del original) + Bot Telegram, logs de apps nativas, dispositivos certificados, consola con diagnóstico IA, diccionario OTA (`./i18n/dictionary.csv`) y manual offline con aviso contractual DeX (*«Esperando dispositivo para conectarse en su versión nativa»*).
+3. **Widget adaptativo de pantalla de inicio (`RecursosAdaptiveWidgetProvider`)**: redimensionado fluido en 5 buckets (`1×1` compacto hasta `4×4+`/DeX) con `RemoteViews(Map<SizeF, RemoteViews>)` en Android 12+ y fallback `onAppWidgetOptionsChanged` en API 26–30, sparklines `RGB_565` cacheados por hash/tamaño, tipografía tabular (`tnum`), sincronización híbrida sin `WakeLock` ni `ForegroundService` (reutilización del flujo en memoria con la app abierta, polling adaptativo con pantalla encendida y `WorkManager` periódico con pantalla apagada/ahorro de batería) y compuerta diferencial delta sobre el endpoint ligero `GET /api/metrics?scope=widget`.
 
 </details>
 
@@ -283,10 +284,11 @@ Las aplicaciones de escritorio y móvil son ahora **100% nativas sin WebKit2 ni 
 Despliega cualquiera de las rutas principales para ver su comando listo para ejecutar y la respuesta JSON de referencia:
 
 <details>
-<summary><b><code>GET /api/metrics</code></b> — Telemetría unificada completa en ~17 ms</summary>
+<summary><b><code>GET /api/metrics</code></b> — Telemetría unificada completa en ~17 ms (y <code>?scope=widget</code> ultraligero)</summary>
 
 ```bash
-curl -fsS -H "X-Device-Token: $TOKEN" http://127.0.0.1:8085/api/metrics | jq '{version_info, cpu: .cpu.usage_percent, memory: .memory.percent}'
+curl -fsS -H "X-Device-Token: $TOKEN" http://127.0.0.1:8085/api/metrics | jq '{version_info, cpu: .cpu.usage_percent, ram: .ram.percent}'
+curl -fsS -H "X-Device-Token: $TOKEN" "http://127.0.0.1:8085/api/metrics?scope=widget" | jq '{scope, captured_epoch_ms, cpu: .cpu.usage_percent, lan_latency_ms: .net.lan_latency_ms}'
 ```
 ```json
 {

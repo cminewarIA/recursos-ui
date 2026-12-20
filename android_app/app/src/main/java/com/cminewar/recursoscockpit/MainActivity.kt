@@ -25,6 +25,8 @@ import com.cminewar.recursoscockpit.data.*
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.cminewar.recursoscockpit.theme.RecursosCockpitTheme
 import com.cminewar.recursoscockpit.ui.CockpitDashboard
+import com.cminewar.recursoscockpit.widget.RecursosAdaptiveWidgetProvider
+import com.cminewar.recursoscockpit.widget.WidgetSyncCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -290,6 +292,7 @@ class MainActivity : ComponentActivity() {
                     activeThemeId = remote.themeId
                     activeInterfaceId = remote.interfaceId
                     uiThemePref = persistedMode
+                    RecursosAdaptiveWidgetProvider.notifyThemeChanged(applicationContext)
                 }
 
                 fun pushAppearanceUpdate(
@@ -307,6 +310,7 @@ class MainActivity : ComponentActivity() {
                     securePreferences.uiThemeId = cleanTid
                     securePreferences.uiInterfaceId = cleanIid
                     securePreferences.uiTheme = persistedMode
+                    RecursosAdaptiveWidgetProvider.notifyThemeChanged(applicationContext)
                     val targetUrl = activeUrl
                     if (targetUrl.isNotBlank()) {
                         lifecycleScope.launch {
@@ -325,6 +329,7 @@ class MainActivity : ComponentActivity() {
                         if (metricsObj != null) {
                             rawMetrics = metricsObj
                             applyRemoteAppearance(parseUiAppearanceJson(metricsObj.optJSONObject("ui_appearance")))
+                            WidgetSyncCoordinator.onForegroundMetricsReceived(applicationContext, metricsObj, endpoint.mode)
                             val vObj = metricsObj.optJSONObject("version_info")
                             updateDetectedServerVersion(
                                 vObj?.optString("current_version", "")?.ifBlank {
@@ -727,6 +732,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     rawMetrics = dataObj
                                     applyRemoteAppearance(parseUiAppearanceJson(dataObj.optJSONObject("ui_appearance")))
+                                    WidgetSyncCoordinator.onForegroundMetricsReceived(applicationContext, dataObj, connectionMode)
                                     val vObj = dataObj.optJSONObject("version_info")
                                     updateDetectedServerVersion(
                                         vObj?.optString("current_version", "")?.ifBlank {
@@ -809,6 +815,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WidgetSyncCoordinator.onAppForegroundChanged(applicationContext, true)
+    }
+
+    override fun onStop() {
+        WidgetSyncCoordinator.onAppForegroundChanged(applicationContext, false)
+        super.onStop()
     }
 
     override fun onDestroy() {

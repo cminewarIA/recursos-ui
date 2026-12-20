@@ -1103,6 +1103,25 @@ class ApiService(
         Pair(null, false)
     }
 
+    /** Proyección ligera (~2 KB) para el widget adaptativo; fallback automático a /api/metrics. */
+    suspend fun fetchWidgetMetrics(baseUrl: String): Pair<org.json.JSONObject?, Boolean> = withContext(Dispatchers.IO) {
+        val (obj, code) = apiGetJson(baseUrl, "/api/metrics?scope=widget", timeoutMs = 4500L)
+        if (code == 403) return@withContext Pair(null, true)
+        if (obj != null) {
+            val authObj = obj.optJSONObject("auth_status")
+            val tok = authObj?.optString("token", "")?.trim() ?: ""
+            if (tok.isNotEmpty() && tok != securePreferences.deviceToken) {
+                securePreferences.deviceToken = tok
+            }
+            securePreferences.isCertRevoked = false
+            val sysObj = obj.optJSONObject("system")
+            learnWanDomain(sysObj?.optString("public_domain", "") ?: "")
+            return@withContext Pair(obj, false)
+        }
+        if (code == 200) return@withContext Pair(null, false)
+        fetchRawMetrics(baseUrl)
+    }
+
     private fun stripHeavyThemeAssetsForCache(obj: org.json.JSONObject): String {
         val copy = org.json.JSONObject(obj.toString())
         val arr = copy.optJSONArray("themes")

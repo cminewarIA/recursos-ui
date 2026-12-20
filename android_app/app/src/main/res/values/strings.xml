@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Panel del Servidor</string>
+    <string name="widget_recursos_label">Recursos · Monitor Adaptativo</string>
+    <string name="widget_recursos_description">Telemetría adaptativa de CPU, GPU, RAM y red LAN/WAN con ahorro de batería</string>
 </resources>

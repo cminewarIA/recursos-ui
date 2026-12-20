@@ -21984,10 +21984,132 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             }
 
             ui_appearance_obj = get_ui_appearance_pref()
-            with CUSTOM_LOGOS_LOCK:
-                custom_logos_fallback = load_custom_logos()
             accept_enc = (self.headers.get('Accept-Encoding') or '').lower()
             wants_gzip = 'gzip' in accept_enc
+            req_qs = urllib.parse.parse_qs(self.path.split('?', 1)[1] if '?' in self.path else '')
+            req_scope = (req_qs.get('scope', [''])[0] or '').strip().lower()
+
+            if req_scope == "widget":
+                with METRICS_LOCK:
+                    snap = METRICS_CACHE if isinstance(METRICS_CACHE, dict) else {}
+                    sys_s = snap.get("system") if isinstance(snap.get("system"), dict) else {}
+                    cpu_s = snap.get("cpu") if isinstance(snap.get("cpu"), dict) else {}
+                    gpu_s = snap.get("gpu") if isinstance(snap.get("gpu"), dict) else {}
+                    ram_s = snap.get("ram") if isinstance(snap.get("ram"), dict) else {}
+                    net_s = snap.get("net") if isinstance(snap.get("net"), dict) else {}
+                    ws_s = snap.get("wifi_summary") if isinstance(snap.get("wifi_summary"), dict) else {}
+                    hist_s = snap.get("history") if isinstance(snap.get("history"), dict) else {}
+
+                    lan_latency_ms = None
+                    wan_latency_ms = None
+                    ping_obj = net_s.get("ping_latency") if isinstance(net_s.get("ping_latency"), dict) else {}
+                    ping_targets = ping_obj.get("targets") if isinstance(ping_obj.get("targets"), list) else []
+                    for tgt in ping_targets:
+                        if not isinstance(tgt, dict):
+                            continue
+                        kind = str(tgt.get("kind") or "").lower()
+                        val = tgt.get("last_ms")
+                        if val is None:
+                            val = tgt.get("avg_ms")
+                        if val is None:
+                            continue
+                        try:
+                            val_f = round(float(val), 2)
+                        except (TypeError, ValueError):
+                            continue
+                        if kind == "gateway" and lan_latency_ms is None:
+                            lan_latency_ms = val_f
+                        elif kind in ("dns", "external") and wan_latency_ms is None:
+                            wan_latency_ms = val_f
+
+                    def _tail32(key):
+                        arr = hist_s.get(key)
+                        return list(arr[-32:]) if isinstance(arr, list) else []
+
+                    widget_payload = {
+                        "scope": "widget",
+                        "schema_version": 1,
+                        "captured_epoch_ms": int(time.time() * 1000),
+                        "system": {
+                            "hostname": sys_s.get("hostname", ""),
+                            "local_ip": SERVER_LOCAL_IP,
+                            "public_domain": req_domain,
+                            "timestamp": sys_s.get("timestamp"),
+                            "time_str": sys_s.get("time_str", ""),
+                        },
+                        "cpu": {
+                            "usage_percent": cpu_s.get("usage_percent", 0.0),
+                            "temp_c": cpu_s.get("temp_c"),
+                            "temp_source": cpu_s.get("temp_source"),
+                            "power_watts": cpu_s.get("power_watts"),
+                            "power_source": cpu_s.get("power_source"),
+                            "freq_mhz": cpu_s.get("freq_mhz"),
+                        },
+                        "gpu": {
+                            "available": bool(gpu_s.get("available", False)),
+                            "name": gpu_s.get("name", ""),
+                            "gpu_util_percent": gpu_s.get("gpu_util_percent", 0.0),
+                            "vram_percent": gpu_s.get("vram_percent"),
+                            "temp_c": gpu_s.get("temp_c"),
+                            "telemetry_source": gpu_s.get("telemetry_source"),
+                        },
+                        "ram": {
+                            "percent": ram_s.get("percent", 0.0),
+                            "cached_percent": ram_s.get("cached_percent", 0.0),
+                            "total_used_percent": ram_s.get("total_used_percent", 0.0),
+                            "swap_percent": ram_s.get("swap_percent", 0.0),
+                            "used_bytes": ram_s.get("used_bytes", 0),
+                            "total_bytes": ram_s.get("total_bytes", 0),
+                            "zram_active": bool(ram_s.get("zram_active", False)),
+                        },
+                        "net": {
+                            "rx_bytes_sec": net_s.get("rx_bytes_sec", 0.0),
+                            "tx_bytes_sec": net_s.get("tx_bytes_sec", 0.0),
+                            "wan_rx_bytes_sec": net_s.get("wan_rx_bytes_sec", 0.0),
+                            "wan_tx_bytes_sec": net_s.get("wan_tx_bytes_sec", 0.0),
+                            "lan_rx_bytes_sec": net_s.get("lan_rx_bytes_sec", 0.0),
+                            "lan_tx_bytes_sec": net_s.get("lan_tx_bytes_sec", 0.0),
+                            "lan_latency_ms": lan_latency_ms,
+                            "wan_latency_ms": wan_latency_ms,
+                        },
+                        "wifi_summary": {
+                            "router_traffic_source": ws_s.get("router_traffic_source", ""),
+                            "wan_traffic_source": ws_s.get("wan_traffic_source", ""),
+                            "lan_traffic_source": ws_s.get("lan_traffic_source", ""),
+                        },
+                        "history_net_unit": "MB/s",
+                        "history": {
+                            "cpu": _tail32("cpu"),
+                            "gpu": _tail32("gpu"),
+                            "ram": _tail32("ram"),
+                            "ram_total": _tail32("ram_total"),
+                            "net_lan_rx": _tail32("net_lan_rx"),
+                            "net_lan_tx": _tail32("net_lan_tx"),
+                            "net_wan_rx": _tail32("net_wan_rx"),
+                            "net_wan_tx": _tail32("net_wan_tx"),
+                        },
+                        "auth_status": auth_status_obj,
+                        "ui_appearance": ui_appearance_obj,
+                    }
+
+                raw_w = json.dumps(widget_payload, separators=(',', ':')).encode('utf-8')
+                out_w = gzip.compress(raw_w, compresslevel=4) if wants_gzip else raw_w
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+                self.send_header('Vary', 'Accept-Encoding')
+                if wants_gzip:
+                    self.send_header('Content-Encoding', 'gzip')
+                self.send_security_headers()
+                if auth.get("new_token"):
+                    self.send_header('Set-Cookie', get_cookie_header_value(self, auth["new_token"]))
+                self.send_header('Content-Length', str(len(out_w)))
+                self.end_headers()
+                self.wfile.write(out_w)
+                return
+
+            with CUSTOM_LOGOS_LOCK:
+                custom_logos_fallback = load_custom_logos()
             auth_cache_key = f"{auth_status_obj['client_ip']}|{req_domain}|{auth_status_obj['is_trusted']}|{auth_status_obj['token']}|{ui_appearance_obj['updated_at']}"
 
             out_bytes = None

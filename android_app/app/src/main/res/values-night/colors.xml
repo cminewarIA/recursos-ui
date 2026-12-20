@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Paleta oscura Alethia Matrix con contraste WCAG AA/AAA -->
+    <color name="widget_bg">#0C170E</color>
+    <color name="widget_slot_bg">#132215</color>
+    <color name="widget_pill_bg">#192B1C</color>
+    <color name="widget_border">#28402C</color>
+    <color name="widget_text_primary">#F5F4F2</color>
+    <color name="widget_text_secondary">#A6B7A8</color>
+    <color name="widget_accent">#C6F19D</color>
+    <color name="widget_ok">#4ADE80</color>
+    <color name="widget_warn">#FBBF24</color>
+    <color name="widget_danger">#F87171</color>
+</resources>
