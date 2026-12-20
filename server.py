@@ -4727,7 +4727,7 @@ def _push_cpu_thermal_probes_live(ts_now, time_str, sensors):
     if not sensors:
         return
     probe_map = {}
-    for s in sensors[:8]:
+    for s in sensors[:32]:
         lbl = str(s.get("label") or "").strip()
         if not lbl:
             continue
@@ -4755,7 +4755,7 @@ def get_cpu_thermal_probes_live_payload():
             if lbl not in seen:
                 seen.add(lbl)
                 labels.append(lbl)
-        if len(labels) >= 8:
+        if len(labels) >= 32:
             break
     timestamps = [it["time_str"] for it in items]
     epoch_ts = [it["ts"] for it in items]
@@ -10806,6 +10806,121 @@ def extract_os_family(ua, tel=None):
     return "other"
 
 
+_CANONICAL_BROWSER_ALIASES = {
+    "google chrome": "Chrome",
+    "mozilla firefox": "Firefox",
+    "microsoft edge": "Edge",
+    "chrome": "Chrome",
+    "firefox": "Firefox",
+    "edge": "Edge",
+    "safari": "Safari",
+    "opera": "Opera",
+    "brave": "Brave",
+    "vivaldi": "Vivaldi",
+    "samsung internet": "Samsung Internet",
+    "antigravity": "Antigravity",
+    "chromium": "Chromium",
+    "android webview": "Android WebView",
+}
+
+
+def _canonicalize_browser_name(raw_name, ua_lower=""):
+    """Normaliza alias de navegadores y prioriza clientes embebidos reales (p. ej. Antigravity)."""
+    if "antigravity/" in ua_lower:
+        return "Antigravity"
+    raw = str(raw_name or "").strip()
+    low = raw.lower()
+    if low in _CANONICAL_BROWSER_ALIASES:
+        return _CANONICAL_BROWSER_ALIASES[low]
+    if raw and low not in ("web", "browser", "navegador web"):
+        return raw
+    if "edg/" in ua_lower or "edga/" in ua_lower or "edgios/" in ua_lower:
+        return "Edge"
+    if "opr/" in ua_lower or "opera" in ua_lower:
+        return "Opera"
+    if "brave" in ua_lower:
+        return "Brave"
+    if "vivaldi" in ua_lower:
+        return "Vivaldi"
+    if "samsungbrowser/" in ua_lower:
+        return "Samsung Internet"
+    if "firefox/" in ua_lower or "fxios/" in ua_lower:
+        return "Firefox"
+    if "; wv)" in ua_lower or "wv)" in ua_lower:
+        return "Android WebView"
+    if "chrome/" in ua_lower or "crios/" in ua_lower:
+        return "Chrome"
+    if "safari/" in ua_lower and "chrome" not in ua_lower:
+        return "Safari"
+    return "Web"
+
+
+def _sanitize_device_telemetry(tel, client_type="", name_hint=""):
+    """Corrige incongruencias evidentes en telemetría guardada (ABI Android vs x86_64, baterías fantasma, host local)."""
+    out = dict(tel) if isinstance(tel, dict) else {}
+    os_str = str(out.get("os_distro") or out.get("os_info") or "").lower()
+    abis_raw = str(out.get("supported_abis") or "").strip()
+    if "android" in os_str and abis_raw:
+        first_abi = [a.strip() for a in abis_raw.split(",") if a.strip()][0]
+        if first_abi:
+            out["arch"] = first_abi
+            out["architecture"] = first_abi
+
+    is_android = ("android" in os_str) or (client_type == "android_native")
+    is_ubuntu = client_type == "ubuntu_native"
+    chassis_str = str(out.get("chassis_type") or "").lower()
+    model_str = str(out.get("model") or "").lower()
+    name_str = str(name_hint or out.get("name") or "").lower()
+    is_tv = is_android and any(tok in f"{chassis_str} {model_str} {name_str}" for tok in (" tv", "tv ", "television", "androidtv", "percee"))
+
+    # Quitar batería fantasma en equipos sin batería real de sistema (desktop/servidor o Android TV)
+    bat_pct = out.get("battery_percent")
+    bat_chg = out.get("battery_charging")
+    if is_tv and bat_pct == 100 and bat_chg is True:
+        out["battery_percent"] = None
+        out["battery_charging"] = None
+    elif is_ubuntu and bat_pct == 100 and bat_chg is True:
+        has_real_sys_bat = False
+        try:
+            ps_root = "/sys/class/power_supply"
+            if os.path.isdir(ps_root):
+                for entry in os.listdir(ps_root):
+                    ep = os.path.join(ps_root, entry)
+                    tp = ""
+                    sc = ""
+                    if os.path.isfile(os.path.join(ep, "type")):
+                        tp = open(os.path.join(ep, "type"), "r", encoding="utf-8", errors="ignore").read().strip().lower()
+                    if os.path.isfile(os.path.join(ep, "scope")):
+                        sc = open(os.path.join(ep, "scope"), "r", encoding="utf-8", errors="ignore").read().strip().lower()
+                    if tp == "battery" and sc != "device":
+                        has_real_sys_bat = True
+                        break
+        except Exception:
+            pass
+        if (str(out.get("hostname") or "").strip().lower() == str(HOSTNAME or "").strip().lower()) and not has_real_sys_bat:
+            out["battery_percent"] = None
+            out["battery_charging"] = None
+
+    # Sincronizar kernel y SO vivos cuando el registro ubuntu_native pertenece a este servidor
+    if is_ubuntu and str(out.get("hostname") or "").strip().lower() == str(HOSTNAME or "").strip().lower():
+        loc_ip = normalize_lan_ip(out.get("local_ip") or "")
+        if not loc_ip or loc_ip == SERVER_LOCAL_IP:
+            out["kernel"] = f"Linux {KERNEL}"
+            if os.path.isfile("/etc/os-release"):
+                try:
+                    with open("/etc/os-release", "r", encoding="utf-8", errors="ignore") as f_os:
+                        for ln in f_os:
+                            if ln.startswith("PRETTY_NAME="):
+                                pretty = ln.split("=", 1)[1].strip().strip('"')
+                                if pretty:
+                                    out["os_distro"] = pretty
+                                    out["os_info"] = pretty
+                                break
+                except Exception:
+                    pass
+    return out
+
+
 def extract_client_descriptor(ua, tel=None, client_ip="", is_local=True, now_iso="", prev_client=None):
     """
     Construye el descriptor del cliente/contenedor (App Nativa vs Navegador Web)
@@ -10835,23 +10950,7 @@ def extract_client_descriptor(ua, tel=None, client_ip="", is_local=True, now_iso
         c_label = str(t.get("client_label") or "App Nativa Android (.apk)")
         browser = "Kotlin + Jetpack Compose"
     else:
-        if browser == "Web":
-            if "edg/" in ua_lower or "edga/" in ua_lower or "edgios/" in ua_lower:
-                browser = "Edge"
-            elif "opr/" in ua_lower or "opera" in ua_lower:
-                browser = "Opera"
-            elif "brave" in ua_lower:
-                browser = "Brave"
-            elif "vivaldi" in ua_lower:
-                browser = "Vivaldi"
-            elif "samsungbrowser/" in ua_lower:
-                browser = "Samsung Internet"
-            elif "firefox/" in ua_lower or "fxios/" in ua_lower:
-                browser = "Firefox"
-            elif "chrome/" in ua_lower or "crios/" in ua_lower:
-                browser = "Chrome"
-            elif "safari/" in ua_lower and "chrome" not in ua_lower:
-                browser = "Safari"
+        browser = _canonicalize_browser_name(browser, ua_lower)
         c_key = f"web_{re.sub(r'[^a-z0-9]+', '_', browser.lower()).strip('_') or 'browser'}"
         c_label = f"Navegador Web ({browser})"
 
@@ -11078,18 +11177,47 @@ def consolidate_devices_by_hardware(devices):
                 )
 
             clients_map = {}
-            for c_item in existing_clients:
-                if isinstance(c_item, dict) and c_item.get("client_key"):
-                    clients_map[c_item["client_key"]] = dict(c_item)
-            if cur_client_desc["client_key"] not in clients_map:
-                clients_map[cur_client_desc["client_key"]] = cur_client_desc
+            for c_item in existing_clients + [cur_client_desc]:
+                if not isinstance(c_item, dict):
+                    continue
+                norm_c = dict(c_item)
+                if norm_c.get("client_type") == "web_browser":
+                    cb = _canonicalize_browser_name(norm_c.get("browser_engine") or "", str(norm_c.get("user_agent") or "").lower())
+                    norm_c["browser_engine"] = cb
+                    norm_c["client_key"] = f"web_{re.sub(r'[^a-z0-9]+', '_', cb.lower()).strip('_') or 'browser'}"
+                    norm_c["client_label"] = f"Navegador Web ({cb})"
+                elif norm_c.get("client_type") == "android_native":
+                    norm_c["browser_engine"] = "Kotlin + Jetpack Compose"
+                elif norm_c.get("client_type") == "ubuntu_native":
+                    norm_c["browser_engine"] = "GTK 4 + Libadwaita"
+                ck = norm_c.get("client_key")
+                if not ck:
+                    continue
+                prev_c = clients_map.get(ck)
+                if not prev_c:
+                    clients_map[ck] = norm_c
+                else:
+                    merged_c = dict(prev_c)
+                    if str(norm_c.get("last_seen", "")) >= str(prev_c.get("last_seen", "")):
+                        for fk, fv in norm_c.items():
+                            if _is_meaningful_device_value(fv):
+                                merged_c[fk] = fv
+                    if prev_c.get("first_seen") and (not merged_c.get("first_seen") or prev_c["first_seen"] < merged_c["first_seen"]):
+                        merged_c["first_seen"] = prev_c["first_seen"]
+                    clients_map[ck] = merged_c
             base_entry["clients"] = list(clients_map.values())
             base_entry["certificate_serial"] = generate_certificate_serial(dev_id, matched_key)
             base_entry["certificate_scope"] = "PER_PHYSICAL_DEVICE"
-            if base_entry.get("verified_in_lan") and not base_entry.get("lan_verified_at"):
-                base_entry["lan_verified_at"] = base_entry.get("first_seen") or now_fallback
-            if base_entry.get("verified_by_master_key") and not base_entry.get("master_verified_at"):
-                base_entry["master_verified_at"] = base_entry.get("first_seen") or now_fallback
+            if base_entry.get("verified_in_lan"):
+                if not base_entry.get("lan_verified_at"):
+                    base_entry["lan_verified_at"] = base_entry.get("first_seen") or now_fallback
+            else:
+                base_entry["lan_verified_at"] = ""
+            if base_entry.get("verified_by_master_key"):
+                if not base_entry.get("master_verified_at"):
+                    base_entry["master_verified_at"] = base_entry.get("first_seen") or now_fallback
+            else:
+                base_entry["master_verified_at"] = ""
             grouped_by_phys[matched_key] = base_entry
         else:
             target = grouped_by_phys[matched_key]
@@ -11156,24 +11284,34 @@ def consolidate_devices_by_hardware(devices):
             target["device_telemetry"] = merged_tel
 
             clients_map = {}
-            for c_item in target.get("clients", []):
-                if isinstance(c_item, dict) and c_item.get("client_key"):
-                    clients_map[c_item["client_key"]] = dict(c_item)
-            for c_item in existing_clients + [cur_client_desc]:
-                if isinstance(c_item, dict) and c_item.get("client_key"):
-                    ck = c_item["client_key"]
-                    prev_c = clients_map.get(ck)
-                    if not prev_c:
-                        clients_map[ck] = dict(c_item)
-                    else:
-                        merged_c = dict(prev_c)
-                        if str(c_item.get("last_seen", "")) >= str(prev_c.get("last_seen", "")):
-                            for fk, fv in c_item.items():
-                                if _is_meaningful_device_value(fv):
-                                    merged_c[fk] = fv
-                        if prev_c.get("first_seen") and (not merged_c.get("first_seen") or prev_c["first_seen"] < merged_c["first_seen"]):
-                            merged_c["first_seen"] = prev_c["first_seen"]
-                        clients_map[ck] = merged_c
+            for c_item in list(target.get("clients", [])) + existing_clients + [cur_client_desc]:
+                if not isinstance(c_item, dict):
+                    continue
+                norm_c = dict(c_item)
+                if norm_c.get("client_type") == "web_browser":
+                    cb = _canonicalize_browser_name(norm_c.get("browser_engine") or "", str(norm_c.get("user_agent") or "").lower())
+                    norm_c["browser_engine"] = cb
+                    norm_c["client_key"] = f"web_{re.sub(r'[^a-z0-9]+', '_', cb.lower()).strip('_') or 'browser'}"
+                    norm_c["client_label"] = f"Navegador Web ({cb})"
+                elif norm_c.get("client_type") == "android_native":
+                    norm_c["browser_engine"] = "Kotlin + Jetpack Compose"
+                elif norm_c.get("client_type") == "ubuntu_native":
+                    norm_c["browser_engine"] = "GTK 4 + Libadwaita"
+                ck = norm_c.get("client_key")
+                if not ck:
+                    continue
+                prev_c = clients_map.get(ck)
+                if not prev_c:
+                    clients_map[ck] = norm_c
+                else:
+                    merged_c = dict(prev_c)
+                    if str(norm_c.get("last_seen", "")) >= str(prev_c.get("last_seen", "")):
+                        for fk, fv in norm_c.items():
+                            if _is_meaningful_device_value(fv):
+                                merged_c[fk] = fv
+                    if prev_c.get("first_seen") and (not merged_c.get("first_seen") or prev_c["first_seen"] < merged_c["first_seen"]):
+                        merged_c["first_seen"] = prev_c["first_seen"]
+                    clients_map[ck] = merged_c
 
             target["clients"] = sorted(
                 clients_map.values(),
@@ -11183,6 +11321,28 @@ def consolidate_devices_by_hardware(devices):
     consolidated = {}
     for pk in phys_order:
         entry = grouped_by_phys[pk]
+        c_type_e = str(entry.get("client_type") or "")
+        e_tel = _sanitize_device_telemetry(entry.get("device_telemetry"), client_type=c_type_e, name_hint=entry.get("name") or "")
+        entry["device_telemetry"] = e_tel
+        if e_tel.get("arch"):
+            entry["architecture"] = e_tel["arch"]
+        if e_tel.get("os_distro"):
+            entry["os_info"] = e_tel["os_distro"]
+        if not entry.get("verified_in_lan"):
+            entry["lan_verified_at"] = ""
+        if not entry.get("verified_by_master_key"):
+            entry["master_verified_at"] = ""
+        raw_cl = list(entry.get("clients") or [])
+        has_concrete_web = any(c.get("client_type") == "web_browser" and c.get("client_key") != "web_web" for c in raw_cl)
+        if has_concrete_web:
+            raw_cl = [c for c in raw_cl if c.get("client_key") != "web_web"]
+        # Evitar clientes Android WebView contaminados dentro de equipos Ubuntu de escritorio
+        if c_type_e == "ubuntu_native":
+            raw_cl = [c for c in raw_cl if c.get("client_key") != "web_android_webview"]
+        entry["clients"] = sorted(
+            raw_cl,
+            key=lambda c: (not bool(c.get("full_access")), str(c.get("last_seen", ""))),
+        )
         consolidated[entry["id"]] = entry
     return consolidated
 
@@ -11728,6 +11888,13 @@ def find_device_by_id_or_physical(devices, verified_device_id, tel, client_ip, u
         if not ex_dev.get("trusted", True):
             continue
         ex_tel = ex_dev.get("device_telemetry") if isinstance(ex_dev.get("device_telemetry"), dict) else {}
+        cand_os = extract_os_family(ua, tel)
+        ex_os = extract_os_family(ex_dev.get("user_agent", ""), ex_tel)
+        # Impedir contaminación cruzada entre familias móviles (Android/iOS) y escritorio/servidor (Linux/Windows/macOS)
+        if cand_os in ("android", "ios") and ex_os in ("linux", "windows", "macos"):
+            continue
+        if cand_os in ("linux", "windows", "macos") and ex_os in ("android", "ios"):
+            continue
         ex_phys = ex_dev.get("physical_key") or compute_physical_device_key(ex_dev, ex_dev.get("local_ip", ""), ex_dev.get("user_agent", ""), is_local=True)
         if cand_phys and ex_phys and cand_phys == ex_phys:
             return ex_id, ex_dev, True
@@ -12338,19 +12505,34 @@ _CPU_RAPL_LOCK = threading.Lock()
 _CPU_RAPL_PREV = {"ts": 0.0, "energy_uj": None, "watts": None}
 
 
+def _natural_sensor_sort_key(filename):
+    m = re.search(r"(\d+)", filename)
+    return (int(m.group(1)) if m else 9999, filename)
+
+
+def _cpu_sensor_display_order(item):
+    low = str(item.get("label") or "").lower()
+    if any(p in low for p in ("package", "tctl", "tdie", "cpu")):
+        return (0, 0, low)
+    m = re.search(r"(\d+)", low)
+    return (1, int(m.group(1)) if m else 9999, low)
+
+
 def _read_cpu_temp_and_sensors():
-    """Detecta dinámicamente la temperatura principal del procesador y sensores térmicos en Linux."""
+    """Detecta dinámicamente la temperatura principal del procesador y todos sus sensores térmicos en Linux."""
     cpu_temp = None
+    temp_source = None
     sensors = []
     preferred_drivers = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal", "x86_pkg_temp")
     fallback_drivers = ("acpitz", "package", "dell_smm", "thinkpad", "asus")
 
     def _scan_hwmon(target_drivers):
         found_primary = None
+        found_source = None
         found_list = []
         hwmon_root = "/sys/class/hwmon"
         if not os.path.isdir(hwmon_root):
-            return found_primary, found_list
+            return found_primary, found_source, found_list
         try:
             for hw in sorted(os.listdir(hwmon_root)):
                 hw_dir = os.path.join(hwmon_root, hw)
@@ -12365,9 +12547,10 @@ def _read_cpu_temp_and_sensors():
                 if not any(k in hw_name for k in target_drivers):
                     continue
                 try:
-                    entries = sorted(os.listdir(hw_dir))
+                    entries = sorted(os.listdir(hw_dir), key=_natural_sensor_sort_key)
                 except Exception:
                     continue
+                src_tag = f"hwmon · {hw_name} ({hw})"
                 for fname in entries:
                     if not (fname.startswith("temp") and fname.endswith("_input")):
                         continue
@@ -12391,19 +12574,20 @@ def _read_cpu_temp_and_sensors():
                                 lbl = lf.read().strip() or hw_name
                         except Exception:
                             pass
-                    found_list.append({"label": lbl, "temp_c": temp_c})
+                    found_list.append({"label": lbl, "temp_c": temp_c, "source": src_tag})
                     low_lbl = lbl.lower()
                     if found_primary is None or any(p in low_lbl for p in ("package", "tctl", "tdie", "cpu")):
                         found_primary = temp_c
+                        found_source = src_tag
                 if found_primary is not None:
                     break
         except Exception:
             pass
-        return found_primary, found_list
+        return found_primary, found_source, found_list
 
-    cpu_temp, sensors = _scan_hwmon(preferred_drivers)
+    cpu_temp, temp_source, sensors = _scan_hwmon(preferred_drivers)
     if cpu_temp is None:
-        cpu_temp, sensors = _scan_hwmon(fallback_drivers)
+        cpu_temp, temp_source, sensors = _scan_hwmon(fallback_drivers)
 
     if cpu_temp is None and os.path.isdir("/sys/class/thermal"):
         try:
@@ -12424,9 +12608,11 @@ def _read_cpu_temp_and_sensors():
                         continue
                     low_t = z_type.lower()
                     if any(k in low_t for k in ("x86_pkg", "cpu", "soc", "tcpu", "acpitz", "core")):
-                        sensors.append({"label": z_type, "temp_c": temp_c})
+                        z_src = f"thermal · {z_type}"
+                        sensors.append({"label": z_type, "temp_c": temp_c, "source": z_src})
                         if cpu_temp is None or "pkg" in low_t or "cpu" in low_t:
                             cpu_temp = temp_c
+                            temp_source = z_src
                 except Exception:
                     continue
         except Exception:
@@ -12437,27 +12623,28 @@ def _read_cpu_temp_and_sensors():
             st = psutil.sensors_temperatures() or {}
             for key in ("coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"):
                 if key in st and st[key]:
+                    p_src = f"psutil · {key}"
                     for item in st[key]:
                         if item.current is not None and -20.0 <= item.current <= 150.0:
                             val = round(float(item.current), 1)
-                            sensors.append({"label": item.label or key, "temp_c": val})
+                            sensors.append({"label": item.label or key, "temp_c": val, "source": p_src})
                             if cpu_temp is None:
                                 cpu_temp = val
+                                temp_source = p_src
                     if cpu_temp is not None:
                         break
         except Exception:
             pass
 
-    return cpu_temp, sensors[:8]
+    sensors.sort(key=_cpu_sensor_display_order)
+    return cpu_temp, sensors, temp_source
 
 
 def _read_cpu_rapl_watts():
-    """Lee el consumo eléctrico real del paquete CPU vía RAPL (/sys/class/powercap) si está disponible y legible."""
+    """Lee el consumo eléctrico real del paquete CPU vía RAPL (/sys/class/powercap), respetando capacidades POSIX."""
     rapl_root = "/sys/class/powercap"
     if not os.path.isdir(rapl_root):
-        return None
-    energy_path = None
-    max_range_path = None
+        return None, None
     try:
         candidates = []
         for entry in sorted(os.listdir(rapl_root)):
@@ -12465,28 +12652,42 @@ def _read_cpu_rapl_watts():
                 continue
             d_path = os.path.join(rapl_root, entry)
             e_file = os.path.join(d_path, "energy_uj")
-            if os.path.exists(e_file) and os.access(e_file, os.R_OK):
-                name_f = os.path.join(d_path, "name")
-                dom_name = ""
-                if os.path.exists(name_f):
-                    try:
-                        with open(name_f, "r", encoding="utf-8", errors="ignore") as nf:
-                            dom_name = nf.read().strip().lower()
-                    except Exception:
-                        pass
-                candidates.append((0 if "package" in dom_name else 1, e_file, os.path.join(d_path, "max_energy_range_uj")))
+            if not os.path.exists(e_file):
+                continue
+            name_f = os.path.join(d_path, "name")
+            dom_name = entry
+            if os.path.exists(name_f):
+                try:
+                    with open(name_f, "r", encoding="utf-8", errors="ignore") as nf:
+                        dom_name = nf.read().strip() or entry
+                except OSError:
+                    pass
+            candidates.append((0 if "package" in dom_name.lower() else 1, entry, dom_name, e_file, os.path.join(d_path, "max_energy_range_uj")))
         if not candidates:
-            return None
+            return None, None
         candidates.sort(key=lambda x: x[0])
-        _, energy_path, max_range_path = candidates[0]
-        with open(energy_path, "r", encoding="utf-8", errors="ignore") as ef:
-            curr_uj = int(ef.read().strip())
+
+        curr_uj = None
+        selected_source = None
+        max_range_path = None
+        for _, entry, dom_name, e_file, m_path in candidates:
+            try:
+                with open(e_file, "r", encoding="utf-8", errors="ignore") as ef:
+                    curr_uj = int(ef.read().strip())
+                selected_source = f"powercap · {entry} ({dom_name})"
+                max_range_path = m_path
+                break
+            except (OSError, ValueError):
+                continue
+        if curr_uj is None:
+            return None, None
+
         max_uj = 0
-        if os.path.exists(max_range_path) and os.access(max_range_path, os.R_OK):
+        if max_range_path and os.path.exists(max_range_path):
             try:
                 with open(max_range_path, "r", encoding="utf-8", errors="ignore") as mf:
                     max_uj = int(mf.read().strip())
-            except Exception:
+            except (OSError, ValueError):
                 max_uj = 0
         now_t = time.time()
         with _CPU_RAPL_LOCK:
@@ -12504,9 +12705,9 @@ def _read_cpu_rapl_watts():
                         _CPU_RAPL_PREV["watts"] = watts
             _CPU_RAPL_PREV["ts"] = now_t
             _CPU_RAPL_PREV["energy_uj"] = curr_uj
-            return watts
+            return watts, selected_source
     except Exception:
-        return None
+        return None, None
 
 
 def get_cpu_info():
@@ -12515,8 +12716,11 @@ def get_cpu_info():
         cpu_percent = round(sum(per_cpu) / len(per_cpu), 1) if per_cpu else 0.0
         freq = psutil.cpu_freq()
         freq_current = round(freq.current, 1) if freq and freq.current else 0.0
-        freq_max = round(freq.max, 1) if freq and freq.max else 0.0
-        freq_min = round(freq.min, 1) if freq and freq.min else 0.0
+        freq_source = "cpufreq/sysfs" if freq_current > 0 else None
+        scaling_max = round(freq.max, 1) if freq and freq.max else 0.0
+        scaling_min = round(freq.min, 1) if freq and freq.min else 0.0
+        freq_max = scaling_max
+        freq_min = scaling_min
         if freq_current <= 0 and os.path.exists("/proc/cpuinfo"):
             try:
                 with open("/proc/cpuinfo", "r", encoding="utf-8", errors="ignore") as f:
@@ -12526,6 +12730,7 @@ def get_cpu_info():
                             freqs.append(float(line.split(":", 1)[1].strip()))
                     if freqs:
                         freq_current = round(sum(freqs) / len(freqs), 1)
+                        freq_source = "/proc/cpuinfo"
             except Exception:
                 pass
         governor = None
@@ -12536,25 +12741,30 @@ def get_cpu_info():
                     governor = gf.read().strip() or None
             except Exception:
                 pass
-        if freq_max <= 0:
-            max_f_path = "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
-            if os.path.exists(max_f_path):
-                try:
-                    with open(max_f_path, "r", encoding="utf-8", errors="ignore") as mf:
-                        freq_max = round(int(mf.read().strip()) / 1000.0, 1)
-                except Exception:
-                    pass
-        if freq_min <= 0:
-            min_f_path = "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"
-            if os.path.exists(min_f_path):
-                try:
-                    with open(min_f_path, "r", encoding="utf-8", errors="ignore") as mf:
-                        freq_min = round(int(mf.read().strip()) / 1000.0, 1)
-                except Exception:
-                    pass
+        # Priorizar siempre límites reales de hardware (cpuinfo_min/max_freq) frente a scaling_min bajo 'performance'
+        max_f_path = "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
+        if os.path.exists(max_f_path):
+            try:
+                with open(max_f_path, "r", encoding="utf-8", errors="ignore") as mf:
+                    hw_max = round(int(mf.read().strip()) / 1000.0, 1)
+                    if hw_max > 0:
+                        freq_max = hw_max
+                        if not freq_source:
+                            freq_source = "cpufreq/sysfs"
+            except Exception:
+                pass
+        min_f_path = "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"
+        if os.path.exists(min_f_path):
+            try:
+                with open(min_f_path, "r", encoding="utf-8", errors="ignore") as mf:
+                    hw_min = round(int(mf.read().strip()) / 1000.0, 1)
+                    if hw_min > 0:
+                        freq_min = hw_min
+            except Exception:
+                pass
 
-        cpu_temp, temp_sensors = _read_cpu_temp_and_sensors()
-        power_watts = _read_cpu_rapl_watts()
+        cpu_temp, temp_sensors, temp_source = _read_cpu_temp_and_sensors()
+        power_watts, power_source = _read_cpu_rapl_watts()
         user_pct = 0.0
         system_pct = 0.0
         iowait_pct = 0.0
@@ -12581,10 +12791,15 @@ def get_cpu_info():
             "freq_mhz": freq_current,
             "freq_max_mhz": freq_max,
             "freq_min_mhz": freq_min,
+            "scaling_min_mhz": scaling_min,
+            "scaling_max_mhz": scaling_max,
+            "freq_source": freq_source,
             "governor": governor,
             "temp_c": cpu_temp,
+            "temp_source": temp_source,
             "temp_sensors": temp_sensors,
             "power_watts": power_watts,
+            "power_source": power_source,
             "user_percent": user_pct,
             "system_percent": system_pct,
             "iowait_percent": iowait_pct,
@@ -12907,6 +13122,7 @@ def _collect_drm_gpu_info():
         "available": True,
         "name": gpu_name or driver_name,
         "driver": driver_name,
+        "telemetry_source": f"sysfs/drm · {driver_name}",
         "cuda": "",
         "temp_c": temp_c,
         "gpu_util_percent": gpu_util if gpu_util is not None else 0,
@@ -13089,6 +13305,7 @@ def get_gpu_info():
             "available": True,
             "name": name,
             "driver": driver,
+            "telemetry_source": "NVML · nvidia-smi",
             "cuda": cuda,
             "temp_c": temp,
             "mem_temp_c": mem_temp,
@@ -13207,8 +13424,9 @@ def get_ram_info():
         return {"error": str(e), "percent": 0.0, "total_used_percent": 0.0}
 
 def _read_hwmon_disk_temps():
-    """Detecta temperaturas reales de unidades NVMe/SATA desde /sys/class/hwmon."""
+    """Detecta temperaturas reales de unidades NVMe/SATA y su procedencia desde /sys/class/hwmon."""
     dev_temps = {}
+    dev_sources = {}
     nvme_fallback = None
     try:
         for hw in os.listdir("/sys/class/hwmon"):
@@ -13228,20 +13446,23 @@ def _read_hwmon_disk_temps():
                     temp_c = round(int(tf.read().strip()) / 1000.0, 1)
             except Exception:
                 continue
+            src_label = f"hwmon · {hw_name}"
             if hw_name == "nvme" and nvme_fallback is None:
                 nvme_fallback = temp_c
             block_dir = os.path.join(hw_dir, "device", "block")
             if os.path.isdir(block_dir):
                 for bdev in os.listdir(block_dir):
                     dev_temps[bdev] = temp_c
+                    dev_sources[bdev] = src_label
             # En NVMe algunos kernels exponen hwmon dentro de /sys/block/nvme0n1/device/hwmon*
             dev_link = os.path.realpath(os.path.join(hw_dir, "device"))
             nvme_node = os.path.basename(dev_link)
             if nvme_node.startswith("nvme"):
                 dev_temps[nvme_node] = temp_c
+                dev_sources[nvme_node] = src_label
     except Exception:
         pass
-    return dev_temps, nvme_fallback
+    return dev_temps, dev_sources, nvme_fallback
 
 
 def _read_lsblk_metadata():
@@ -13393,7 +13614,7 @@ def fetch_disks_worker():
     net_fstypes = {"cifs", "smb", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs", "davfs", "glusterfs"}
     while True:
         try:
-            dev_temps, nvme_fallback = _read_hwmon_disk_temps()
+            dev_temps, dev_temp_sources, nvme_fallback = _read_hwmon_disk_temps()
             blk_by_path, blk_by_mount, blk_candidates = _read_lsblk_metadata()
 
             disks = []
@@ -13487,9 +13708,14 @@ def fetch_disks_worker():
 
                     root_disk = (blk or {}).get("root_disk") or ""
                     kname = (blk or {}).get("kname") or ""
-                    disk_temp = dev_temps.get(root_disk) or dev_temps.get(kname)
-                    if disk_temp is None and ("nvme" in kname or "nvme" in dev_name or mpoint == "/"):
+                    disk_temp = dev_temps.get(root_disk)
+                    disk_temp_src = dev_temp_sources.get(root_disk) if disk_temp is not None else None
+                    if disk_temp is None and kname in dev_temps:
+                        disk_temp = dev_temps.get(kname)
+                        disk_temp_src = dev_temp_sources.get(kname)
+                    if disk_temp is None and ("nvme" in kname or "nvme" in dev_name or mpoint == "/") and nvme_fallback is not None:
                         disk_temp = nvme_fallback
+                        disk_temp_src = "hwmon · nvme"
 
                     if real_dev:
                         seen_mounted_devs.add(real_dev)
@@ -13514,6 +13740,7 @@ def fetch_disks_worker():
                         "pool_primary": is_primary,
                         "pool_shared_with": shared_with,
                         "temp_c": disk_temp,
+                        "temp_source": disk_temp_src,
                         "total_bytes": total,
                         "used_bytes": used,
                         "free_bytes": free,
@@ -13578,7 +13805,11 @@ def fetch_disks_worker():
                 pool_key = _compute_pool_key(kind, bpath, bpath, bsize, blk)
                 root_disk = blk.get("root_disk") or ""
                 kname = blk.get("kname") or ""
-                disk_temp = dev_temps.get(root_disk) or dev_temps.get(kname)
+                disk_temp = dev_temps.get(root_disk)
+                disk_temp_src = dev_temp_sources.get(root_disk) if disk_temp is not None else None
+                if disk_temp is None and kname in dev_temps:
+                    disk_temp = dev_temps.get(kname)
+                    disk_temp_src = dev_temp_sources.get(kname)
                 disks.append({
                     "mountpoint": bpath,
                     "label": label,
@@ -13597,6 +13828,7 @@ def fetch_disks_worker():
                     "pool_primary": False,
                     "pool_shared_with": None,
                     "temp_c": disk_temp,
+                    "temp_source": disk_temp_src,
                     "total_bytes": bsize,
                     "used_bytes": 0,
                     "free_bytes": bsize,
@@ -15865,15 +16097,24 @@ def _discover_dubbing_config():
     }
 
 
+_OLLAMA_ONLINE_CACHE = {"ts": 0.0, "url": "", "ok": False}
+
+
 def _check_ollama_online(ollama_url):
     if not ollama_url:
         return False
+    now_ts = time.monotonic()
+    if _OLLAMA_ONLINE_CACHE["url"] == ollama_url and (now_ts - _OLLAMA_ONLINE_CACHE["ts"]) < 20.0:
+        return _OLLAMA_ONLINE_CACHE["ok"]
+    ok = False
     try:
         req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
         with urllib.request.urlopen(req, timeout=1.2) as res:
-            return 200 <= res.status < 300
+            ok = 200 <= res.status < 300
     except Exception:
-        return False
+        ok = False
+    _OLLAMA_ONLINE_CACHE.update({"ts": now_ts, "url": ollama_url, "ok": ok})
+    return ok
 
 
 def record_dubbing_event(action, detail="", ok=True, message=""):
@@ -19721,9 +19962,27 @@ def fetch_wifi_worker():
                 "router_lan_rx_bytes_sec": round(router_lan_rx_sum, 1),
                 "router_lan_tx_bytes_sec": round(router_lan_tx_sum, 1),
                 "router_traffic_source": (
-                    f"{asus_model or 'Router'} + {gw_upnp.get('model_display') or gw_name_resolved or gw_ip}"
+                    f"SSH · {asus_model or 'Router'}"
+                    if (router_wan_avail and router_hw_wan_valid)
+                    else (
+                        f"SSH fcache · {asus_model or 'Router'}"
+                        if router_wan_avail
+                        else f"NIC local · {HOSTNAME or 'Host Local'}"
+                    )
+                ),
+                "wan_traffic_source": (
+                    f"SSH · {asus_model or 'Router'} ({router_wan_ifname or 'WAN'})"
+                    if (router_wan_avail and router_hw_wan_valid)
+                    else (
+                        f"SSH fcache · {asus_model or 'Router'}"
+                        if router_wan_avail
+                        else f"NIC local · {HOSTNAME or 'Host Local'}"
+                    )
+                ),
+                "lan_traffic_source": (
+                    f"NIC local ({HOSTNAME or 'Host'}) + SSH fcache ({asus_model or 'Router'})"
                     if router_wan_avail
-                    else (HOSTNAME or "Host Local")
+                    else f"NIC local · {HOSTNAME or 'Host Local'}"
                 ),
                 "pihole_db_total": len(pihole_catalog),
                 "sources_status": {
@@ -22861,19 +23120,33 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         "manufacturer": v.get("manufacturer") or tel.get("manufacturer") or "",
                         "first_seen": v.get("first_seen", ""),
                         "last_seen": v.get("last_seen", ""),
-                        "lan_verified_at": v.get("lan_verified_at") or v.get("first_seen", ""),
+                        "lan_verified_at": (v.get("lan_verified_at") or "") if v.get("verified_in_lan") else "",
                         "local_ip": normalize_lan_ip(v.get("local_ip") or tel.get("local_ip") or ""),
                         "last_external_ip": v.get("last_external_ip", ""),
                         "connection_mode": v.get("connection_mode", "LAN" if not v.get("last_external_ip") else "WAN"),
                         "user_agent": ua_str,
                         "verified_in_lan": bool(v.get("verified_in_lan", False)),
                         "verified_by_master_key": bool(v.get("verified_by_master_key", False)),
-                        "master_verified_at": v.get("master_verified_at", ""),
+                        "master_verified_at": (v.get("master_verified_at") or "") if v.get("verified_by_master_key") else "",
                         "trusted": bool(v.get("trusted", True)),
                         "is_current": is_cur_dev,
                         "root_access": bool(tel.get("root_access", False)),
                         "root_method": str(tel.get("root_method") or ""),
-                        "device_telemetry": tel
+                        "provenance": {
+                            "hardware_source": "native_os" if is_nat else "web_browser",
+                            "verification_source": (
+                                "lan_and_master"
+                                if (v.get("verified_in_lan") and v.get("verified_by_master_key"))
+                                else (
+                                    "lan"
+                                    if v.get("verified_in_lan")
+                                    else ("master_key" if v.get("verified_by_master_key") else "unverified")
+                                )
+                            ),
+                            "ram_is_estimate": bool((not is_nat) and tel.get("ram_total_gb")),
+                            "network_source": "lan_local" if v.get("connection_mode", "LAN") == "LAN" else "wan_proxy",
+                        },
+                        "device_telemetry": _sanitize_device_telemetry(tel, client_type=c_type, name_hint=v.get("name") or "")
                     })
                 dev_list.sort(key=lambda x: (not x.get("is_current", False), not x.get("full_access", False), x.get("last_seen", "")), reverse=False)
             resp = json.dumps(dev_list, ensure_ascii=False).encode('utf-8')

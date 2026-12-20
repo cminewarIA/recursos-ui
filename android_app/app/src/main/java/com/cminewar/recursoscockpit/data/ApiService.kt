@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.ConnectivityManager
@@ -291,17 +293,24 @@ class ApiService(
             ((storageFreeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
         } else 0.0
 
-        // Batería
+        val isTvDevice = isTelevisionDevice()
+        // Batería (solo si el equipo tiene batería física real; nunca en Android TV)
         var batteryPercent: Int? = null
         var batteryCharging: Boolean? = null
-        try {
-            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-            if (bm != null) {
-                val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                if (cap in 0..100) batteryPercent = cap
-                batteryCharging = bm.isCharging
-            }
-        } catch (_: Exception) {}
+        if (!isTvDevice) {
+            try {
+                val batIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val isPresent = batIntent?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, false) ?: false
+                if (isPresent) {
+                    val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                    if (bm != null) {
+                        val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        if (cap in 0..100) batteryPercent = cap
+                        batteryCharging = bm.isCharging
+                    }
+                }
+            } catch (_: Exception) {}
+        }
 
         // Pantalla
         var screenRes = ""
@@ -333,7 +342,6 @@ class ApiService(
         }
         val cleanHost = "${brand}-${model}".replace(Regex("[^a-zA-Z0-9_-]"), "-")
 
-        val isTvDevice = isTelevisionDevice()
         return NativeDeviceTelemetry(
             clientType = "android_native",
             clientLabel = if (isTvDevice) {
@@ -383,6 +391,7 @@ class ApiService(
             storageFreeGb = storageFreeGb,
             batteryPercent = batteryPercent,
             batteryCharging = batteryCharging,
+            telemetrySource = "native_os",
             screenResolution = screenRes,
             localIp = localIp,
             interfaceName = ifaceName,

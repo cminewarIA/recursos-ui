@@ -574,11 +574,34 @@ def collect_native_device_telemetry():
     root_info = detect_ubuntu_root_status()
     ver = get_app_version()
 
+    battery_percent = None
+    battery_charging = None
+    ps_root = "/sys/class/power_supply"
+    if os.path.isdir(ps_root):
+        try:
+            for ps_name in sorted(os.listdir(ps_root)):
+                ps_dir = os.path.join(ps_root, ps_name)
+                ps_type = _read_sysfs_str(os.path.join(ps_dir, "type")).lower()
+                ps_scope = _read_sysfs_str(os.path.join(ps_dir, "scope")).lower()
+                if ps_type != "battery" or ps_scope == "device":
+                    continue
+                cap_raw = _read_sysfs_str(os.path.join(ps_dir, "capacity"))
+                if cap_raw.isdigit():
+                    battery_percent = max(0, min(100, int(cap_raw)))
+                    st_raw = _read_sysfs_str(os.path.join(ps_dir, "status")).lower()
+                    battery_charging = st_raw in ("charging", "full")
+                    break
+        except Exception:
+            pass
+
     return {
         "client_type": "ubuntu_native",
         "client_label": i18n_t("native_ubuntu.client_label", fallback="App Nativa Ubuntu GTK 4 (.deb)"),
         "access_level": "FULL_NATIVE_ACCESS",
         "full_access": True,
+        "telemetry_source": "native_os",
+        "battery_percent": battery_percent,
+        "battery_charging": battery_charging,
         "dex_capable": True,
         "app_version": ver,
         "client_version": ver,

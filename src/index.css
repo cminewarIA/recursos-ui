@@ -1434,4 +1434,116 @@ html[data-cockpit-theme-id="material-you"] :focus-visible {
   outline-offset: 2px;
 }
 
+/* === Modern Web Guidance: Tarjetas de Dispositivos (Container Queries) y Divulgación Progresiva (<details>) === */
+.cockpit-device-card {
+  container-type: inline-size;
+}
+
+@container (min-width: 420px) {
+  .cockpit-device-card .cockpit-device-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 419px) {
+  .cockpit-device-card .cockpit-device-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cockpit-provenance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0.16rem 0.48rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.cockpit-provenance-chip--native {
+  border-color: rgba(21, 128, 61, 0.28);
+  background: rgba(21, 128, 61, 0.08);
+  color: var(--ok);
+}
+
+[data-theme="dark"] .cockpit-provenance-chip--native,
+.dark .cockpit-provenance-chip--native {
+  border-color: rgba(198, 241, 157, 0.26);
+  background: rgba(198, 241, 157, 0.09);
+  color: #c6f19d;
+}
+
+.cockpit-provenance-chip--estimate {
+  border-color: rgba(180, 83, 9, 0.30);
+  background: rgba(180, 83, 9, 0.09);
+  color: var(--warn);
+}
+
+[data-theme="dark"] .cockpit-provenance-chip--estimate,
+.dark .cockpit-provenance-chip--estimate {
+  border-color: rgba(251, 191, 36, 0.30);
+  background: rgba(251, 191, 36, 0.10);
+  color: #fbbf24;
+}
+
+details.cockpit-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  user-select: none;
+}
+
+details.cockpit-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.cockpit-disclosure > summary::before {
+  content: "";
+  inline-size: 0.65rem;
+  block-size: 0.65rem;
+  flex-shrink: 0;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg) translate(-1px, -1px);
+  opacity: 0.75;
+}
+
+details.cockpit-disclosure[open] > summary::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.cockpit-disclosure > summary::before {
+    transition: transform 0.2s ease;
+  }
+
+  details.cockpit-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.25s;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+details.cockpit-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.cockpit-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
 

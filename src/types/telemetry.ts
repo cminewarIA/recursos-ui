@@ -19,6 +19,7 @@ export interface SystemInfo {
 export interface CpuTempSensor {
   label: string;
   temp_c: number;
+  source?: string;
 }
 
 export interface CpuThermalProbesHistory {
@@ -49,11 +50,16 @@ export interface CpuInfo {
   freq_mhz?: number;
   freq_max_mhz?: number;
   freq_min_mhz?: number;
+  scaling_min_mhz?: number;
+  scaling_max_mhz?: number;
+  freq_source?: string | null;
   governor?: string | null;
   temp_c?: number | null;
+  temp_source?: string | null;
   temp_sensors?: CpuTempSensor[];
   temp_sensors_history?: CpuThermalProbesHistory;
   power_watts?: number | null;
+  power_source?: string | null;
   user_percent?: number;
   system_percent?: number;
   iowait_percent?: number;
@@ -117,6 +123,7 @@ export interface GpuInfo {
   available?: boolean;
   name?: string;
   driver?: string;
+  telemetry_source?: string | null;
   cuda?: string;
   temp_c?: number | null;
   mem_temp_c?: number | null;
@@ -208,6 +215,7 @@ export interface DiskInfo {
   write_bytes_sec?: number;
   io_history?: DiskIoSample[];
   temp_c?: number | null;
+  temp_source?: string | null;
   total_bytes?: number;
   used_bytes?: number;
   free_bytes?: number;
@@ -676,6 +684,8 @@ export interface WifiSummary {
   router_lan_rx_bytes_sec?: number;
   router_lan_tx_bytes_sec?: number;
   router_traffic_source?: string;
+  wan_traffic_source?: string;
+  lan_traffic_source?: string;
   router_history_20m?: NicHistoryBucket[];
   sources_status?: {
     pihole?: WifiSourceStatus;
@@ -1099,11 +1109,19 @@ export interface TrustedDevice {
   manufacturer?: string;
   connection_mode?: string;
   verified_in_lan?: boolean;
+  verified_by_master_key?: boolean;
+  master_verified_at?: string;
   trusted?: boolean;
   is_current?: boolean;
   client_version?: string;
   root_access?: boolean;
   root_method?: string;
+  provenance?: {
+    hardware_source?: 'native_os' | 'web_browser' | 'network_arp' | string;
+    verification_source?: 'lan_and_master' | 'lan' | 'master_key' | 'unverified' | string;
+    ram_is_estimate?: boolean;
+    network_source?: 'lan_local' | 'wan_proxy' | string;
+  };
   device_telemetry?: Record<string, unknown>;
 }
 

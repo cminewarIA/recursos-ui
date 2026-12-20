@@ -989,32 +989,42 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   </div>
                 </div>
 
-                {/* Tira de resumen de sensores CPU */}
+                {/* Tira de resumen de sensores CPU con procedencia real */}
                 <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-4 text-xs dark:border-slate-800 sm:grid-cols-4">
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-slate-500 dark:text-slate-400">{t('hardware.cpu.base_freq')}</span>
                     <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
                       {metrics?.cpu?.freq_mhz ? `${Math.round(metrics.cpu.freq_mhz)} MHz` : '--'}
                       {metrics?.cpu?.freq_max_mhz ? (
                         <span className="ml-1 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                          / {Math.round(metrics.cpu.freq_max_mhz)}
+                          ({metrics?.cpu?.freq_min_mhz ? `${Math.round(metrics.cpu.freq_min_mhz)}–` : '/ '}{Math.round(metrics.cpu.freq_max_mhz)})
                         </span>
                       ) : null}
                     </p>
+                    {metrics?.cpu?.freq_source && (
+                      <span className="cockpit-provenance-chip cockpit-provenance-chip--native mt-1">
+                        {metrics.cpu.freq_source}
+                      </span>
+                    )}
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-slate-500 dark:text-slate-400">{t('hardware.cpu.temp_label')}</span>
                     <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
                       {formatTemp(metrics?.cpu?.temp_c)}
                     </p>
+                    {metrics?.cpu?.temp_source && (
+                      <span className="cockpit-provenance-chip cockpit-provenance-chip--native mt-1" title={metrics.cpu.temp_source}>
+                        {metrics.cpu.temp_source}
+                      </span>
+                    )}
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-slate-500 dark:text-slate-400">{t('hardware.cpu.load_label')}</span>
                     <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
                       {(metrics?.cpu?.load_1m ?? 0).toFixed(2)} / {(metrics?.cpu?.load_5m ?? 0).toFixed(2)} / {(metrics?.cpu?.load_15m ?? 0).toFixed(2)}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-slate-500 dark:text-slate-400">
                       {metrics?.cpu?.power_watts !== null && metrics?.cpu?.power_watts !== undefined
                         ? t('hardware.cpu.power_draw')
@@ -1025,6 +1035,11 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                         ? `${metrics.cpu.power_watts} W`
                         : `${metrics?.cpu?.physical_cores || '--'} / ${metrics?.cpu?.logical_cores || cpuCores.length || '--'}`}
                     </p>
+                    {metrics?.cpu?.power_watts !== null && metrics?.cpu?.power_watts !== undefined && metrics?.cpu?.power_source && (
+                      <span className="cockpit-provenance-chip cockpit-provenance-chip--native mt-1" title={metrics.cpu.power_source}>
+                        {metrics.cpu.power_source}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -1155,8 +1170,8 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                           />
                         </div>
                         {g.id === 'thermal_probes' && g.probesList && g.probesList.length > 0 && (
-                          <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-slate-200/70 pt-3 dark:border-slate-800 sm:grid-cols-2">
-                            {g.probesList.slice(0, 8).map((probe, pIdx) => {
+                          <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,148px),1fr))] gap-1.5 border-t border-slate-200/70 pt-3 dark:border-slate-800">
+                            {g.probesList.map((probe, pIdx) => {
                               const pctBar = Math.max(8, Math.min(100, probe.temp_c));
                               const isCrit = probe.temp_c >= 85;
                               const isWarn = !isCrit && probe.temp_c >= 70;
@@ -1502,11 +1517,16 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                       : t('hardware.gpu.fan_auto')}
                   </p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-slate-500 dark:text-slate-400">{t('hardware.gpu.driver')}</span>
                   <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums truncate">
                     {metrics?.gpu?.driver || '--'}
                   </p>
+                  {metrics?.gpu?.telemetry_source && (
+                    <span className="cockpit-provenance-chip cockpit-provenance-chip--native mt-1" title={metrics.gpu.telemetry_source}>
+                      {metrics.gpu.telemetry_source}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1867,9 +1887,16 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                     />
                   </div>
                   {d.temp_c !== null && d.temp_c !== undefined && (
-                    <p className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      {t('equipment.disk_temp_line', { temp: formatTemp(d.temp_c) })}
-                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {t('equipment.disk_temp_line', { temp: formatTemp(d.temp_c) })}
+                      </p>
+                      {d.temp_source && (
+                        <span className="cockpit-provenance-chip cockpit-provenance-chip--native" title={d.temp_source}>
+                          {d.temp_source}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
               );

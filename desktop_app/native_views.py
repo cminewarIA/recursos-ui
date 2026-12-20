@@ -6933,9 +6933,17 @@ class SystemView(Gtk.Box):
                 c_labels = ", ".join(str(c.get("client_label") or c.get("client_type") or "") for c in clients if isinstance(c, dict))
                 ip_txt = dev.get("local_ip") or dev.get("last_external_ip") or "—"
                 mode_s = dev.get("connection_mode") or ("LAN" if dev.get("verified_in_lan") else "WAN")
+                prov = dev.get("provenance") if isinstance(dev.get("provenance"), dict) else {}
+                hw_src = "Nativa SO/DMI" if (prov.get("hardware_source") == "native_os" or dev.get("full_access")) else "Estimación navegador"
+                if dev.get("verified_in_lan"):
+                    ver_s = f"Verificado LAN{' (' + dev.get('lan_verified_at') + ')' if dev.get('lan_verified_at') else ''}"
+                elif dev.get("verified_by_master_key"):
+                    ver_s = f"Clave maestra WAN{' (' + dev.get('master_verified_at') + ')' if dev.get('master_verified_at') else ''}"
+                else:
+                    ver_s = "Sin verificar LAN"
                 root_s = " · Root" if dev.get("root_access") else ""
                 serial_s = dev.get("certificate_serial") or ""
-                sub = f"{dev.get('os_info') or dev.get('os_distro') or ''} · IP {ip_txt} ({mode_s}){root_s} · {serial_s} · Clientes: {c_labels or dev.get('clients_count', 1)}".strip(" ·")
+                sub = f"{dev.get('os_info') or dev.get('os_distro') or ''} · IP {ip_txt} ({mode_s}) · {ver_s} · {hw_src}{root_s} · {serial_s} · Clientes: {c_labels or dev.get('clients_count', 1)}".strip(" ·")
                 r = Adw.ActionRow(title=f"{name}{' (Este equipo)' if dev.get('is_current') else ''}", subtitle=sub)
                 btn_ren = Gtk.Button(label="Renombrar")
                 btn_ren.set_valign(Gtk.Align.CENTER)

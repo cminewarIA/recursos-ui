@@ -767,12 +767,21 @@ fun NativeSystemTab(
                             val ip = d.optString("local_ip", d.optString("last_external_ip", ""))
                             val isCurr = d.optBoolean("is_current", false)
                             val rootStr = if (d.optBoolean("root_access", false)) "Root (${d.optString("root_method", "su")})" else "Estándar"
+                            val prov = d.optJSONObject("provenance")
+                            val hwSrc = if (prov?.optString("hardware_source") == "native_os" || d.optBoolean("full_access", false)) "Nativa SO/DMI" else "Estimación navegador"
+                            val verLan = d.optBoolean("verified_in_lan", false)
+                            val verMaster = d.optBoolean("verified_by_master_key", false)
+                            val verStr = when {
+                                verLan -> "Verificado LAN"
+                                verMaster -> "Clave maestra WAN"
+                                else -> "Sin verificar LAN"
+                            }
                             ElevatedCard(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(if (isCurr) "$nm (Actual)" else nm, fontWeight = FontWeight.Bold)
-                                            Text("$osInfo · $ip · ${d.optString("connection_mode", "")} · $rootStr", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("$osInfo · $ip · ${d.optString("connection_mode", "")} · $verStr · $hwSrc · $rootStr", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         Row {
                                             TextButton(onClick = { renameId = id; renameText = nm }) { Text("Renombrar", fontSize = 11.sp) }

@@ -292,16 +292,26 @@ interface NavigatorUADataLike {
 
 function detectBrowserNameFromUa(ua: string): string {
   const s = ua || '';
-  if (/Edg\//i.test(s)) return 'Microsoft Edge';
+  if (/Antigravity\//i.test(s)) return 'Antigravity';
+  if (/Edg\//i.test(s)) return 'Edge';
   if (/OPR\/|Opera/i.test(s)) return 'Opera';
   if (/Vivaldi\//i.test(s)) return 'Vivaldi';
   if (/Brave/i.test(s)) return 'Brave';
   if (/SamsungBrowser\//i.test(s)) return 'Samsung Internet';
-  if (/Firefox\//i.test(s)) return 'Mozilla Firefox';
-  if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) return 'Google Chrome';
+  if (/Firefox\//i.test(s)) return 'Firefox';
+  if (/; wv\)|\bwv\)/i.test(s)) return 'Android WebView';
+  if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) return 'Chrome';
   if (/Chromium\//i.test(s)) return 'Chromium';
   if (/Safari\//i.test(s) && !/Chrome|Chromium/i.test(s)) return 'Safari';
   return '';
+}
+
+function canonicalizeBrowserBrand(raw: string): string {
+  const s = (raw || '').trim();
+  if (/google chrome/i.test(s)) return 'Chrome';
+  if (/mozilla firefox/i.test(s)) return 'Firefox';
+  if (/microsoft edge/i.test(s)) return 'Edge';
+  return s;
 }
 
 export async function collectBrowserDeviceTelemetry(appVersion: string): Promise<Record<string, unknown>> {
@@ -338,11 +348,13 @@ export async function collectBrowserDeviceTelemetry(appVersion: string): Promise
 
   let browserName = '';
   if (!env.isNativeApp) {
-    if (Array.isArray(uaData?.brands)) {
+    if (/Antigravity\//i.test(ua)) {
+      browserName = 'Antigravity';
+    } else if (Array.isArray(uaData?.brands)) {
       const preferredBrand = uaData.brands.find(
         (b) => b.brand && !/Not.?A.?Brand|Chromium/i.test(b.brand)
       );
-      browserName = preferredBrand?.brand || '';
+      browserName = canonicalizeBrowserBrand(preferredBrand?.brand || '');
     }
     if (!browserName) {
       browserName = detectBrowserNameFromUa(ua);
@@ -352,6 +364,7 @@ export async function collectBrowserDeviceTelemetry(appVersion: string): Promise
   const osInfo = [osPlatform, osVersion].filter(Boolean).join(' ').trim();
   const screenW = typeof window !== 'undefined' ? window.screen?.width : undefined;
   const screenH = typeof window !== 'undefined' ? window.screen?.height : undefined;
+  const screenDpr = typeof window !== 'undefined' ? Number(window.devicePixelRatio || 1) : 1;
   const deviceMem = (nav as unknown as { deviceMemory?: number } | undefined)?.deviceMemory;
   const hwCores = nav?.hardwareConcurrency;
   const timezone = (() => {
@@ -369,6 +382,8 @@ export async function collectBrowserDeviceTelemetry(appVersion: string): Promise
         ? 'android_native'
         : 'web_browser',
     full_access: env.isNativeApp,
+    telemetry_source: env.isNativeApp ? 'native_os' : 'web_browser',
+    ram_is_browser_estimate: !env.isNativeApp && typeof deviceMem === 'number' && deviceMem > 0,
     app_version: appVersion,
     install_id: getOrCreateWebInstallId(),
     browser_name: browserName || undefined,
@@ -379,7 +394,12 @@ export async function collectBrowserDeviceTelemetry(appVersion: string): Promise
     ram_total_gb: typeof deviceMem === 'number' && deviceMem > 0 ? deviceMem : undefined,
     screen_width: screenW,
     screen_height: screenH,
+    screen_dpr: Number.isFinite(screenDpr) ? Math.round(screenDpr * 100) / 100 : undefined,
     screen_resolution: screenW && screenH ? `${screenW}x${screenH}` : undefined,
+    screen_physical_resolution:
+      screenW && screenH && Number.isFinite(screenDpr)
+        ? `${Math.round(screenW * screenDpr)}x${Math.round(screenH * screenDpr)}`
+        : undefined,
     timezone: timezone || undefined,
     language: nav?.language || undefined,
   };

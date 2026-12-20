@@ -2,15 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Battery,
   BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Download,
   ExternalLink,
   GitCommit,
   Globe,
+  HardDrive,
+  KeyRound,
   Languages,
   Laptop,
   Lock,
@@ -31,6 +35,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  Tv,
   Usb,
   Wifi,
   X,
@@ -242,9 +247,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
   // Devices state
   const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const [deviceFilter, setDeviceFilter] = useState<'all' | 'native' | 'web' | 'lan'>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
-  const [expandedDevId, setExpandedDevId] = useState<string | null>(null);
 
   // Ubuntu Native Desktop state (Ubuntu Native only)
   const [ubuntuControl, setUbuntuControl] = useState<UbuntuNativeControlPayload | null>(null);
@@ -2370,430 +2375,662 @@ export const MoreView: React.FC<MoreViewProps> = ({
       {/* 1d. Logs subidos por aplicaciones nativas (Ubuntu / Android / Android TV) */}
       {subTab === 'native-logs' && <NativeClientLogsView onNotify={onNotify} />}
 
-      {/* 2. Dispositivos conectados (Zero-Trust pairing) */}
-      {subTab === 'devices' && (
-        <section className="cockpit-bento p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                {t('more.devices_title')}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('more.devices_sub')}
-              </p>
+      {/* 2. Dispositivos conectados (Zero-Trust pairing · Diseño Alethia × Zeus Vision) */}
+      {subTab === 'devices' && (() => {
+        const totalDevicesCount = devices.length;
+        const lanVerifiedCount = devices.filter((d) => Boolean(d.verified_in_lan)).length;
+        const nativeDevicesCount = devices.filter((d) => Boolean(d.full_access)).length;
+        const totalClientsCount = devices.reduce(
+          (acc, d) => acc + (Array.isArray(d.clients) ? d.clients.length : 1),
+          0
+        );
+        const filteredDevices = devices.filter((d) => {
+          if (deviceFilter === 'native') return Boolean(d.full_access);
+          if (deviceFilter === 'web') return !d.full_access;
+          if (deviceFilter === 'lan') return Boolean(d.verified_in_lan);
+          return true;
+        });
+
+        const filterOptions: Array<{ id: 'all' | 'native' | 'web' | 'lan'; label: string; count: number }> = [
+          { id: 'all', label: t('devices.filter_all'), count: totalDevicesCount },
+          { id: 'native', label: t('devices.filter_native'), count: nativeDevicesCount },
+          { id: 'web', label: t('devices.filter_web'), count: totalDevicesCount - nativeDevicesCount },
+          { id: 'lan', label: t('devices.filter_lan'), count: lanVerifiedCount },
+        ];
+
+        return (
+          <section className="space-y-4">
+            {/* Capa 1: Cabecera + 4 KPIs ejecutivos */}
+            <div className="cockpit-bento p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    {t('more.devices_title')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {t('more.devices_sub')}
+                  </p>
+                </div>
+                {devices.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={revokingAll || revokingId !== null}
+                    onClick={handleRevokeAllOthers}
+                    className="cockpit-btn-off min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {t('more.revoke_others')}
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div className="cockpit-subtile flex flex-col justify-between gap-1.5 p-3.5">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {t('devices.kpi_total')}
+                  </span>
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+                    {totalDevicesCount}
+                  </span>
+                </div>
+                <div className="cockpit-subtile flex flex-col justify-between gap-1.5 p-3.5">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {t('devices.kpi_lan_verified')}
+                  </span>
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-emerald-700 dark:text-[#c6f19d]">
+                    {lanVerifiedCount}
+                  </span>
+                </div>
+                <div className="cockpit-subtile flex flex-col justify-between gap-1.5 p-3.5">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {t('devices.kpi_native')}
+                  </span>
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                    {nativeDevicesCount}
+                  </span>
+                </div>
+                <div className="cockpit-subtile flex flex-col justify-between gap-1.5 p-3.5">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {t('devices.kpi_clients')}
+                  </span>
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+                    {totalClientsCount}
+                  </span>
+                </div>
+              </div>
+
+              {/* Barra de filtros segmentados */}
+              {devices.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <div
+                    role="tablist"
+                    aria-label={t('more.devices_title')}
+                    className="cockpit-segmented inline-flex flex-wrap items-center gap-1 rounded-xl p-1"
+                  >
+                    {filterOptions.map((opt) => {
+                      const active = deviceFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setDeviceFilter(opt.id)}
+                          className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold cursor-pointer ${
+                            active
+                              ? 'cockpit-btn-accent shadow-sm'
+                              : 'bg-transparent text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="font-mono text-[10px] opacity-80 tabular-nums">{opt.count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
-            {devices.length > 1 && (
-              <button
-                type="button"
-                disabled={revokingAll || revokingId !== null}
-                onClick={handleRevokeAllOthers}
-                className="cockpit-btn-off min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors disabled:opacity-50"
-              >
-                {t('more.revoke_others')}
-              </button>
-            )}
-          </div>
 
-          {devices.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              {t('more.devices_empty')}
-            </p>
-          ) : (
-            <div className="mt-4 cockpit-auto-grid-cards !items-start">
-              {devices.map((dev) => {
-                const isOpen = expandedDevId === dev.id;
-                const accessText = dev.full_access ? t('more.native_verified') : t('more.web_verified');
-                const tel = (dev.device_telemetry || {}) as Record<string, unknown>;
-                const osInfo = String(dev.os_info || tel.os_info || tel.os_distro || '').trim();
-                const archInfo = String(dev.architecture || tel.architecture || '').trim();
-                const modelInfo = String(dev.model || tel.model || '').trim();
-                const manufacturerInfo = String(dev.manufacturer || tel.manufacturer || '').trim();
-                const macInfo = String(dev.mac_address || tel.mac_address || '').trim();
-                const hostnameInfo = String(dev.hostname || tel.hostname || '').trim();
-                const uaLower = `${dev.client_type || ''} ${dev.client_label || ''} ${osInfo} ${modelInfo}`.toLowerCase();
-                const isMobileDev =
-                  uaLower.includes('android') || uaLower.includes('iphone') || uaLower.includes('ipad') || uaLower.includes('mobile');
-                const isUbuntuOrDesktop =
-                  uaLower.includes('ubuntu') || uaLower.includes('linux') || uaLower.includes('windows') || uaLower.includes('mac');
-                const subtitleParts = [
-                  modelInfo && modelInfo !== dev.name ? modelInfo : '',
-                  osInfo || dev.client_label || accessText,
-                  archInfo,
-                  dev.app_version ? `v${dev.app_version}` : '',
-                ].filter(Boolean);
-                const endpointText = `${dev.connection_mode || 'LAN'} · ${dev.local_ip || dev.last_external_ip || t('more.connected_fallback')}`;
-                const clientsList = Array.isArray(dev.clients) ? dev.clients : [];
-                const observedIps = Array.isArray(dev.observed_ips) ? dev.observed_ips : [];
-                const installIds = Array.isArray(dev.installation_ids) ? dev.installation_ids : [];
-                const hasRoot = Boolean(dev.root_access ?? tel.root_access);
-                const rootMethod = String(dev.root_method || tel.root_method || '').trim();
+            {/* Capa 2: Rejilla Bento fluida de tarjetas de dispositivos */}
+            {devices.length === 0 ? (
+              <div className="cockpit-bento py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {t('more.devices_empty')}
+              </div>
+            ) : filteredDevices.length === 0 ? (
+              <div className="cockpit-bento py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {t('devices.filter_empty')}
+              </div>
+            ) : (
+              <div className="cockpit-auto-grid-cards !items-start">
+                {filteredDevices.map((dev) => {
+                  const accessText = dev.full_access ? t('more.native_verified') : t('more.web_verified');
+                  const tel = (dev.device_telemetry || {}) as Record<string, unknown>;
+                  const osInfo = String(dev.os_info || tel.os_info || tel.os_distro || '').trim();
+                  const archInfo = String(dev.architecture || tel.arch || tel.architecture || '').trim();
+                  const modelInfo = String(dev.model || tel.model || '').trim();
+                  const manufacturerInfo = String(dev.manufacturer || tel.manufacturer || '').trim();
+                  const macInfo = String(dev.mac_address || tel.mac_address || '').trim();
+                  const hostnameInfo = String(dev.hostname || tel.hostname || '').trim();
+                  const cpuModelInfo = String(tel.cpu_model || '').trim();
+                  const cpuLogical = Number(tel.cpu_cores_logical || 0);
+                  const cpuPhysical = Number(tel.cpu_cores_physical || 0);
+                  const ramTotalGb = Number(tel.ram_total_gb || 0);
+                  const storageTotalGb = Number(tel.storage_total_gb || 0);
+                  const storageFreeGb = Number(tel.storage_free_gb || 0);
+                  const batteryPct =
+                    typeof tel.battery_percent === 'number' && Number.isFinite(tel.battery_percent)
+                      ? tel.battery_percent
+                      : null;
+                  const batteryCharging = Boolean(tel.battery_charging);
+                  const screenRes = String(tel.screen_resolution || '').trim();
+                  const kernelInfo = String(tel.kernel || '').trim();
+                  const chassisInfo = String(tel.chassis_type || '').toLowerCase();
+                  const uaLower = `${dev.client_type || ''} ${dev.client_label || ''} ${osInfo} ${modelInfo} ${chassisInfo}`.toLowerCase();
+                  const isTvDev = uaLower.includes(' tv') || uaLower.includes('tv ') || uaLower.includes('percee') || uaLower.includes('television');
+                  const isMobileDev =
+                    !isTvDev &&
+                    (uaLower.includes('android') || uaLower.includes('iphone') || uaLower.includes('ipad') || uaLower.includes('mobile'));
+                  const isUbuntuOrDesktop =
+                    uaLower.includes('ubuntu') || uaLower.includes('linux') || uaLower.includes('windows') || uaLower.includes('mac');
+                  const subtitleParts = [
+                    modelInfo && modelInfo !== dev.name ? modelInfo : '',
+                    osInfo || dev.client_label || accessText,
+                    archInfo,
+                    dev.app_version ? `v${dev.app_version}` : '',
+                  ].filter(Boolean);
+                  const endpointText = `${dev.connection_mode || 'LAN'} · ${dev.local_ip || dev.last_external_ip || t('more.connected_fallback')}`;
+                  const clientsList = Array.isArray(dev.clients) ? dev.clients : [];
+                  const observedIps = Array.isArray(dev.observed_ips) ? dev.observed_ips : [];
+                  const installIds = Array.isArray(dev.installation_ids) ? dev.installation_ids : [];
+                  const hasRoot = Boolean(dev.root_access ?? tel.root_access);
+                  const rootMethod = String(dev.root_method || tel.root_method || '').trim();
 
-                return (
-                  <article key={dev.id} className="cockpit-subtile flex min-w-0 flex-col gap-3 p-4">
-                    {/* Header: Device icon + Name/Subtitle + Unified Access/LAN Badges */}
-                    {editingId === dev.id ? (
-                      <div className="flex w-full min-w-0 items-center gap-2">
-                        <input
-                          type="text"
-                          value={aliasDraft}
-                          onChange={(e) => setAliasDraft(e.target.value)}
-                          className="cockpit-subtile min-h-[36px] min-w-0 flex-1 px-3 text-xs text-slate-900 outline-none focus:border-sky-500 dark:text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveAlias(dev.id)}
-                          className="cockpit-btn-accent inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-semibold"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{t('more.save_btn')}</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <span
-                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                              dev.full_access ? 'cockpit-pill-violet' : 'cockpit-pill-cyan'
-                            }`}
-                          >
-                            {isMobileDev ? (
-                              <Smartphone className="h-4 w-4" />
-                            ) : isUbuntuOrDesktop ? (
-                              <Laptop className="h-4 w-4" />
-                            ) : (
-                              <Globe className="h-4 w-4" />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                              <p
-                                className="truncate text-sm font-semibold text-slate-900 dark:text-white"
-                                title={dev.name}
-                              >
-                                {dev.name}
-                              </p>
-                              {dev.is_current && (
-                                <span className="cockpit-pill-emerald shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap">
-                                  {t('more.this_device')}
-                                </span>
-                              )}
-                            </div>
-                            <p
-                              className="truncate text-[11px] text-slate-500 dark:text-slate-400"
-                              title={subtitleParts.join(' · ')}
-                            >
-                              {subtitleParts.join(' · ')}
-                            </p>
-                          </div>
-                        </div>
+                  const prov = dev.provenance || {};
+                  const isNativeHw = prov.hardware_source === 'native_os' || Boolean(dev.full_access);
+                  const isRamEstimate = Boolean(
+                    prov.ram_is_estimate ?? (!isNativeHw && ramTotalGb > 0)
+                  );
+                  const verLan = Boolean(dev.verified_in_lan);
+                  const verMaster = Boolean(dev.verified_by_master_key);
+                  const verBadgeText = verLan && verMaster
+                    ? t('devices.verification_lan_and_master')
+                    : verLan
+                      ? t('devices.verification_lan')
+                      : verMaster
+                        ? t('devices.verification_master')
+                        : t('devices.verification_none');
+                  const provBadgeText = isNativeHw
+                    ? t('devices.provenance_native')
+                    : t('devices.provenance_browser');
+                  const rootLabel = hasRoot
+                    ? rootMethod
+                      ? t('devices.root_active_method', { method: rootMethod })
+                      : t('devices.root_active')
+                    : t('devices.root_not_detected');
 
-                        <div className="flex shrink-0 flex-col items-end gap-1">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
-                              dev.full_access ? 'cockpit-pill-violet' : 'cockpit-pill-cyan'
-                            }`}
-                          >
-                            {accessText}
-                          </span>
-                          {dev.verified_in_lan && (
-                            <span className="cockpit-pill-emerald inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap">
-                              <ShieldCheck className="h-2.5 w-2.5" />
-                              <span>{t('devices.lan_verified_badge')}</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Unified Certificate & Network Strip */}
-                    <div className="grid grid-cols-2 gap-2 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-slate-800">
-                      <div className="min-w-0">
-                        <span
-                          className="block truncate font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200"
-                          title={endpointText}
-                        >
-                          {endpointText}
-                        </span>
-                        <span
-                          className="mt-0.5 block truncate font-mono text-[10px] text-slate-400"
-                          title={dev.certificate_serial || ''}
-                        >
-                          {dev.certificate_serial || '--'}
-                          {macInfo ? ` · ${macInfo}` : ''}
-                        </span>
-                      </div>
-                      <div className="min-w-0 text-right">
-                        <span
-                          className="block truncate font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                          title={`${t('more.last_visit_label')}: ${dev.last_seen || '--'}`}
-                        >
-                          {dev.last_seen || '--'}
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-400 tabular-nums">
-                          {observedIps.length > 0
-                            ? t('devices.observed_ips_count', { count: observedIps.length })
-                            : dev.first_seen || '--'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Unified Associated Clients / Browsers under this single physical certificate */}
-                    {clientsList.length > 0 && (
-                      <div className="space-y-1.5">
-                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          {t('devices.associated_clients_count', { count: clientsList.length })}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {clientsList.slice(0, 6).map((cl, ci) => (
-                            <span
-                              key={cl.client_key || `${dev.id}-cl-${ci}`}
-                              title={[
-                                cl.client_label || cl.client_type,
-                                cl.app_version ? `v${cl.app_version}` : '',
-                                cl.connection_mode || '',
-                                cl.ip || '',
-                                cl.last_seen || '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                              className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-2 py-0.5 text-[10px] font-medium ${
-                                cl.is_current_client
-                                  ? 'cockpit-pill-emerald'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800/80 dark:text-slate-300'
-                              }`}
-                            >
-                              <span className="truncate">{cl.client_label || cl.client_type}</span>
-                              {cl.connection_mode && (
-                                <span className="font-mono text-[9px] opacity-70">{cl.connection_mode}</span>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Uniform Action Footer pinned at bottom */}
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(dev.id);
-                            setAliasDraft(dev.custom_alias || dev.name);
-                          }}
-                          className="cockpit-subtile min-h-[34px] px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
-                        >
-                          {t('more.rename_btn')}
-                        </button>
-                        {!dev.is_current && (
+                  return (
+                    <article
+                      key={dev.id}
+                      className="cockpit-device-card cockpit-bento flex min-w-0 flex-col gap-3 p-4"
+                    >
+                      {/* Cabecera: Icono + Nombre + Estado real + Procedencia */}
+                      {editingId === dev.id ? (
+                        <div className="flex w-full min-w-0 items-center gap-2">
+                          <input
+                            type="text"
+                            value={aliasDraft}
+                            onChange={(e) => setAliasDraft(e.target.value)}
+                            className="cockpit-subtile min-h-[36px] min-w-0 flex-1 px-3 text-xs text-slate-900 outline-none focus:border-sky-500 dark:text-white"
+                          />
                           <button
                             type="button"
-                            disabled={revokingAll || revokingId === dev.id}
-                            onClick={() => handleRevokeDevice(dev.id)}
-                            className="cockpit-btn-off inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+                            onClick={() => handleSaveAlias(dev.id)}
+                            className="cockpit-btn-accent inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-semibold"
                           >
-                            <Trash2 className="h-3 w-3" />
-                            <span>{t('more.disconnect_btn')}</span>
+                            <Check className="h-3.5 w-3.5" />
+                            <span>{t('more.save_btn')}</span>
                           </button>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setExpandedDevId(isOpen ? null : dev.id)}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-white whitespace-nowrap"
-                      >
-                        <span>{t('equipment.technical_details')}</span>
-                        {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-
-                    {isOpen && (() => {
-                      const rootLabel = hasRoot
-                        ? rootMethod
-                          ? t('devices.root_active_method', { method: rootMethod })
-                          : t('devices.root_active')
-                        : t('devices.root_not_detected');
-
-                      return (
-                        <div className="space-y-2.5">
-                          {/* Structured Unified Certificate & Hardware Summary */}
-                          <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200/70 bg-slate-950/[0.03] p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/40 sm:grid-cols-2">
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.credential_cert_label')}
-                              </span>
-                              <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
-                                {dev.certificate_serial || '--'}
-                              </span>
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.lan_verified_at_label')}
-                              </span>
-                              <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200 tabular-nums">
-                                {dev.lan_verified_at || (dev.verified_in_lan ? t('devices.lan_verified_badge') : '--')}
-                              </span>
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.first_seen_label')}
-                              </span>
-                              <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200 tabular-nums">
-                                {dev.first_seen || '--'}
-                              </span>
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('more.last_visit_label')}
-                              </span>
-                              <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200 tabular-nums">
-                                {dev.last_seen || '--'}
-                              </span>
-                            </div>
-                            {(osInfo || archInfo) && (
-                              <div className="min-w-0">
-                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                  {t('devices.os_arch_label')}
-                                </span>
-                                <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
-                                  {[osInfo, archInfo].filter(Boolean).join(' · ')}
-                                </span>
-                              </div>
-                            )}
-                            {(manufacturerInfo || modelInfo || hostnameInfo) && (
-                              <div className="min-w-0">
-                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                  {t('devices.hardware_label')}
-                                </span>
-                                <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
-                                  {[manufacturerInfo, modelInfo, hostnameInfo].filter(Boolean).join(' · ')}
-                                </span>
-                              </div>
-                            )}
-                            {macInfo && (
-                              <div className="min-w-0">
-                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                  MAC
-                                </span>
-                                <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
-                                  {macInfo}
-                                </span>
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.credential_root_label')}
-                              </span>
+                        </div>
+                      ) : (
+                        <header className="flex flex-col gap-2.5">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
                               <span
-                                className={`mt-0.5 inline-flex items-center gap-1 font-mono font-semibold ${
-                                  hasRoot
-                                    ? 'text-emerald-700 dark:text-[#c6f19d]'
-                                    : 'text-slate-600 dark:text-slate-300'
+                                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                  dev.full_access ? 'cockpit-pill-violet' : 'cockpit-pill-cyan'
                                 }`}
                               >
-                                {rootLabel}
+                                {isTvDev ? (
+                                  <Tv className="h-4.5 w-4.5" />
+                                ) : isMobileDev ? (
+                                  <Smartphone className="h-4.5 w-4.5" />
+                                ) : isUbuntuOrDesktop ? (
+                                  <Laptop className="h-4.5 w-4.5" />
+                                ) : (
+                                  <Globe className="h-4.5 w-4.5" />
+                                )}
                               </span>
-                            </div>
-                            {installIds.length > 0 && (
-                              <div className="min-w-0 sm:col-span-2">
-                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                  {t('devices.install_ids_label')}
-                                </span>
-                                <span className="mt-0.5 block truncate font-mono text-[10.5px] text-slate-600 dark:text-slate-300">
-                                  {installIds.join(', ')}
-                                </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <h3
+                                    className="truncate text-sm font-semibold text-slate-900 dark:text-white"
+                                    title={dev.name}
+                                  >
+                                    {dev.name}
+                                  </h3>
+                                  {dev.is_current && (
+                                    <span className="cockpit-pill-emerald shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap">
+                                      {t('more.this_device')}
+                                    </span>
+                                  )}
+                                </div>
+                                <p
+                                  className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                                  title={subtitleParts.join(' · ')}
+                                >
+                                  {subtitleParts.join(' · ')}
+                                </p>
                               </div>
-                            )}
+                            </div>
                           </div>
 
-                          {/* Observed IPs History */}
-                          {observedIps.length > 0 && (
-                            <div className="rounded-xl border border-slate-200/70 bg-slate-950/[0.03] p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/40">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.observed_ips_label')}
-                              </span>
-                              <div className="mt-1.5 space-y-1">
-                                {observedIps.map((ipItem, idx) => (
-                                  <div
-                                    key={`${ipItem.ip}-${idx}`}
-                                    className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]"
-                                  >
-                                    <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
-                                      <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[9px] font-bold dark:bg-slate-800">
-                                        {ipItem.mode || 'LAN'}
-                                      </span>
-                                      <span>{ipItem.ip}</span>
-                                    </span>
-                                    <span className="text-slate-400 tabular-nums">{ipItem.last_seen || ipItem.first_seen || '--'}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
+                          {/* Chips de verificación real y procedencia de telemetría */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
+                                verLan
+                                  ? 'cockpit-pill-emerald'
+                                  : verMaster
+                                    ? 'cockpit-pill-amber'
+                                    : 'cockpit-subtile text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {verLan ? (
+                                <ShieldCheck className="h-3 w-3" />
+                              ) : verMaster ? (
+                                <KeyRound className="h-3 w-3" />
+                              ) : (
+                                <Lock className="h-3 w-3" />
+                              )}
+                              <span>{verBadgeText}</span>
+                            </span>
+                            <span
+                              className={`cockpit-provenance-chip ${
+                                isNativeHw
+                                  ? 'cockpit-provenance-chip--native'
+                                  : 'cockpit-provenance-chip--estimate'
+                              }`}
+                            >
+                              {provBadgeText}
+                            </span>
+                          </div>
+                        </header>
+                      )}
 
-                          {/* Detailed Clients / Browsers List */}
-                          {clientsList.length > 0 && (
-                            <div className="rounded-xl border border-slate-200/70 bg-slate-950/[0.03] p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/40">
-                              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                {t('devices.associated_clients_label')}
-                              </span>
-                              <div className="mt-1.5 space-y-1.5">
-                                {clientsList.map((cl, idx) => (
-                                  <div
-                                    key={cl.client_key || `${dev.id}-det-cl-${idx}`}
-                                    className="rounded-lg border border-slate-200/50 px-2 py-1.5 dark:border-slate-800/70"
-                                  >
-                                    <div className="flex flex-wrap items-center justify-between gap-1">
-                                      <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                        {cl.client_label || cl.client_type}
-                                        {cl.app_version ? ` · v${cl.app_version}` : ''}
-                                      </span>
-                                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                                        {cl.connection_mode || 'LAN'}
-                                        {cl.ip ? ` · ${cl.ip}` : ''} · {cl.last_seen || '--'}
-                                      </span>
-                                    </div>
-                                    {cl.user_agent && (
-                                      <p className="mt-0.5 truncate font-mono text-[9.5px] text-slate-400" title={cl.user_agent}>
-                                        {cl.user_agent}
-                                      </p>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          <pre
-                            data-cockpit-scroll-contain="true"
-                            className="cockpit-scroll-panel w-full max-w-full overflow-auto overscroll-contain rounded-xl border border-slate-200/70 bg-slate-950/[0.03] p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300"
+                      {/* Franja compacta de certificado, red y actividad */}
+                      <div className="cockpit-subtile cockpit-device-meta-grid grid gap-2 p-2.5 text-[11px]">
+                        <div className="min-w-0">
+                          <span
+                            className="block truncate font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-100"
+                            title={endpointText}
                           >
-                            {JSON.stringify(
-                              {
-                                id: dev.id,
-                                certificado: dev.certificate_serial,
-                                physical_key: dev.physical_key,
-                                verified_in_lan: Boolean(dev.verified_in_lan),
-                                lan_verified_at: dev.lan_verified_at,
-                                root_access: hasRoot,
-                                root_method: rootMethod || 'none',
-                                hardware: dev.device_telemetry,
-                              },
-                              null,
-                              2
-                            )}
-                          </pre>
+                            {endpointText}
+                          </span>
+                          <span
+                            className="mt-0.5 block truncate font-mono text-[10px] text-slate-500 dark:text-slate-400"
+                            title={dev.certificate_serial || ''}
+                          >
+                            {dev.certificate_serial || '--'}
+                            {macInfo ? ` · ${macInfo}` : ''}
+                          </span>
                         </div>
-                      );
-                    })()}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+                        <div className="min-w-0 sm:text-right">
+                          <span
+                            className="block truncate font-mono tabular-nums text-slate-700 dark:text-slate-300"
+                            title={`${t('more.last_visit_label')}: ${dev.last_seen || '--'}`}
+                          >
+                            {dev.last_seen || '--'}
+                          </span>
+                          <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {observedIps.length > 0
+                              ? t('devices.observed_ips_count', { count: observedIps.length })
+                              : dev.first_seen || '--'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Pastillas de hardware verificado (batería solo si existe batería real) */}
+                      {(cpuModelInfo || cpuLogical > 0 || ramTotalGb > 0 || storageTotalGb > 0 || batteryPct !== null || hasRoot) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          {(cpuModelInfo || cpuLogical > 0) && (
+                            <span className="cockpit-subtile inline-flex max-w-full items-center gap-1 truncate rounded-lg px-2 py-1 font-mono text-slate-700 dark:text-slate-200">
+                              <Cpu className="h-3 w-3 shrink-0 opacity-70" />
+                              <span className="truncate">
+                                {cpuModelInfo
+                                  ? `${cpuModelInfo}${cpuLogical > 0 ? ` (${cpuPhysical > 0 ? `${cpuPhysical}C/` : ''}${cpuLogical}T)` : ''}`
+                                  : `${cpuLogical}T`}
+                              </span>
+                            </span>
+                          )}
+                          {ramTotalGb > 0 && (
+                            <span className="cockpit-subtile inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                              <span>
+                                {t('devices.spec_ram')}: {ramTotalGb} GB
+                              </span>
+                              {isRamEstimate && (
+                                <span className="text-[9.5px] font-semibold text-amber-700 dark:text-amber-300">
+                                  ({t('devices.ram_browser_estimate')})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          {storageTotalGb > 0 && (
+                            <span className="cockpit-subtile inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                              <HardDrive className="h-3 w-3 shrink-0 opacity-70" />
+                              <span>
+                                {storageFreeGb > 0 ? `${storageFreeGb} / ` : ''}
+                                {storageTotalGb} GB
+                              </span>
+                            </span>
+                          )}
+                          {batteryPct !== null && (
+                            <span className="cockpit-pill-emerald inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono tabular-nums">
+                              <Battery className="h-3 w-3 shrink-0" />
+                              <span>
+                                {batteryPct}%{batteryCharging ? ' ⚡' : ''}
+                              </span>
+                            </span>
+                          )}
+                          {hasRoot && (
+                            <span className="cockpit-pill-violet inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono font-semibold">
+                              <span>{rootLabel}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Clientes asociados deduplicados */}
+                      {clientsList.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            {t('devices.associated_clients_count', { count: clientsList.length })}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {clientsList.slice(0, 6).map((cl, ci) => (
+                              <span
+                                key={cl.client_key || `${dev.id}-cl-${ci}`}
+                                title={[
+                                  cl.client_label || cl.client_type,
+                                  cl.browser_engine || '',
+                                  cl.app_version ? `v${cl.app_version}` : '',
+                                  cl.connection_mode || '',
+                                  cl.ip || '',
+                                  cl.last_seen || '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                                className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                                  cl.is_current_client
+                                    ? 'cockpit-pill-emerald'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+                                }`}
+                              >
+                                <span className="truncate">{cl.browser_engine || cl.client_label || cl.client_type}</span>
+                                {cl.connection_mode && (
+                                  <span className="font-mono text-[9px] opacity-70">{cl.connection_mode}</span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Pie de acciones + Divulgación progresiva nativa (<details>) */}
+                      <footer className="mt-auto space-y-2.5 border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(dev.id);
+                                setAliasDraft(dev.custom_alias || dev.name);
+                              }}
+                              className="cockpit-subtile min-h-[34px] px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                            >
+                              {t('more.rename_btn')}
+                            </button>
+                            {!dev.is_current && (
+                              <button
+                                type="button"
+                                disabled={revokingAll || revokingId === dev.id}
+                                onClick={() => handleRevokeDevice(dev.id)}
+                                className="cockpit-btn-off inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>{t('more.disconnect_btn')}</span>
+                              </button>
+                            )}
+                          </div>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {accessText}
+                          </span>
+                        </div>
+
+                        <details className="cockpit-disclosure rounded-xl border border-slate-200/70 bg-slate-950/[0.025] px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/35">
+                          <summary className="text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
+                            <span>{t('devices.disclosure_summary')}</span>
+                          </summary>
+                          <div className="mt-2.5 space-y-2.5 border-t border-slate-200/60 pt-2.5 dark:border-slate-800/80">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.credential_cert_label')}
+                                </span>
+                                <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
+                                  {dev.certificate_serial || '--'}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.lan_verified_at_label')}
+                                </span>
+                                <span className="mt-0.5 block truncate font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                  {verLan
+                                    ? dev.lan_verified_at || t('devices.lan_verified_badge')
+                                    : t('devices.not_verified_lan')}
+                                </span>
+                              </div>
+                              {verMaster && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.master_verified_at_label')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                    {dev.master_verified_at || '--'}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.first_seen_label')}
+                                </span>
+                                <span className="mt-0.5 block truncate font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                  {dev.first_seen || '--'}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('more.last_visit_label')}
+                                </span>
+                                <span className="mt-0.5 block truncate font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                  {dev.last_seen || '--'}
+                                </span>
+                              </div>
+                              {(osInfo || archInfo) && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.os_arch_label')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
+                                    {[osInfo, archInfo].filter(Boolean).join(' · ')}
+                                  </span>
+                                </div>
+                              )}
+                              {(manufacturerInfo || modelInfo || hostnameInfo) && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.hardware_label')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
+                                    {[manufacturerInfo, modelInfo, hostnameInfo].filter(Boolean).join(' · ')}
+                                  </span>
+                                </div>
+                              )}
+                              {kernelInfo && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.spec_kernel')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
+                                    {kernelInfo}
+                                  </span>
+                                </div>
+                              )}
+                              {screenRes && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.spec_screen')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                    {screenRes}
+                                  </span>
+                                </div>
+                              )}
+                              {macInfo && (
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    MAC
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono text-slate-700 dark:text-slate-200">
+                                    {macInfo}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.credential_root_label')}
+                                </span>
+                                <span
+                                  className={`mt-0.5 inline-flex items-center gap-1 font-mono font-semibold ${
+                                    hasRoot
+                                      ? 'text-emerald-700 dark:text-[#c6f19d]'
+                                      : 'text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {rootLabel}
+                                </span>
+                              </div>
+                              {installIds.length > 0 && (
+                                <div className="min-w-0 sm:col-span-2">
+                                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {t('devices.install_ids_label')}
+                                  </span>
+                                  <span className="mt-0.5 block truncate font-mono text-[10.5px] text-slate-600 dark:text-slate-300">
+                                    {installIds.join(', ')}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {observedIps.length > 0 && (
+                              <div className="rounded-lg border border-slate-200/70 bg-white/40 p-2 dark:border-slate-800/80 dark:bg-slate-950/40">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.observed_ips_label')}
+                                </span>
+                                <div className="mt-1 space-y-1">
+                                  {observedIps.map((ipItem, idx) => (
+                                    <div
+                                      key={`${ipItem.ip}-${idx}`}
+                                      className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]"
+                                    >
+                                      <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                                        <span className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[9px] font-bold dark:bg-slate-800">
+                                          {ipItem.mode || 'LAN'}
+                                        </span>
+                                        <span>{ipItem.ip}</span>
+                                      </span>
+                                      <span className="text-slate-400 tabular-nums">{ipItem.last_seen || ipItem.first_seen || '--'}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {clientsList.length > 0 && (
+                              <div className="rounded-lg border border-slate-200/70 bg-white/40 p-2 dark:border-slate-800/80 dark:bg-slate-950/40">
+                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  {t('devices.associated_clients_label')}
+                                </span>
+                                <div className="mt-1 space-y-1">
+                                  {clientsList.map((cl, idx) => (
+                                    <div
+                                      key={cl.client_key || `${dev.id}-det-cl-${idx}`}
+                                      className="rounded border border-slate-200/50 px-2 py-1 dark:border-slate-800/60"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                          {cl.client_label || cl.client_type}
+                                          {cl.app_version ? ` · v${cl.app_version}` : ''}
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                          {cl.connection_mode || 'LAN'}
+                                          {cl.ip ? ` · ${cl.ip}` : ''} · {cl.last_seen || '--'}
+                                        </span>
+                                      </div>
+                                      {cl.user_agent && (
+                                        <p className="mt-0.5 truncate font-mono text-[9.5px] text-slate-400" title={cl.user_agent}>
+                                          {cl.user_agent}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <pre
+                              data-cockpit-scroll-contain="true"
+                              className="cockpit-scroll-panel w-full max-w-full overflow-auto overscroll-contain rounded-lg border border-slate-200/70 bg-slate-950/[0.03] p-2 font-mono text-[10px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300"
+                            >
+                              {JSON.stringify(
+                                {
+                                  id: dev.id,
+                                  certificado: dev.certificate_serial,
+                                  physical_key: dev.physical_key,
+                                  verified_in_lan: verLan,
+                                  lan_verified_at: verLan ? dev.lan_verified_at || null : null,
+                                  verified_by_master_key: verMaster,
+                                  master_verified_at: verMaster ? dev.master_verified_at || null : null,
+                                  provenance: dev.provenance || { hardware_source: isNativeHw ? 'native_os' : 'web_browser' },
+                                  root_access: hasRoot,
+                                  root_method: rootMethod || 'none',
+                                  hardware: dev.device_telemetry,
+                                },
+                                null,
+                                2
+                              )}
+                            </pre>
+                          </div>
+                        </details>
+                      </footer>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* 3. Manual Interactivo */}
       {subTab === 'manual' && (

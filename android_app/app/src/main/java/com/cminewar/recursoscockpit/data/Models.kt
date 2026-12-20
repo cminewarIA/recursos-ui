@@ -56,7 +56,8 @@ data class NativeDeviceTelemetry(
     @SerializedName("screen_resolution") val screenResolution: String = "",
     @SerializedName("local_ip") val localIp: String = "",
     @SerializedName("interface_name") val interfaceName: String = "",
-    @SerializedName("mac_address") val macAddress: String = ""
+    @SerializedName("mac_address") val macAddress: String = "",
+    @SerializedName("telemetry_source") val telemetrySource: String = "native_os"
 )
 
 data class DiscoveredServerNode(

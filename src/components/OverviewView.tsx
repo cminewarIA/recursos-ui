@@ -904,6 +904,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const lanTimestamps = timestamps;
   const lanEpochTs = epochTs;
   const routerSourceLabel =
+    wifiSummary?.wan_traffic_source ||
     wifiSummary?.router_traffic_source ||
     wifiSummary?.router_model ||
     wifiSummary?.gateway_name ||
