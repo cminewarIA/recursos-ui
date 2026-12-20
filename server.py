@@ -2561,6 +2561,23 @@ def fetch_system_logs(priority_max=3, limit=80, force=False):
                 else:
                     unit_name = comm or "sistema"
 
+                if category == "docker" and priority_max <= 3:
+                    m_low = msg_str.lower()
+                    is_s6_info = (
+                        "s6-rc: info:" in m_low
+                        or "services-up: info:" in m_low
+                        or "s6-overlay/libexec/preinit: info:" in m_low
+                        or "s6-rc-compile: warning:" in m_low
+                    )
+                    is_benign_lifecycle = (
+                        m_low.endswith("successfully started")
+                        or m_low.endswith("successfully stopped")
+                    ) and not any(
+                        tok in m_low for tok in ("error", "fail", "fatal", "exception", "panic", "traceback", "crit")
+                    )
+                    if is_s6_info or is_benign_lifecycle:
+                        continue
+
                 prio_num = 3
                 try:
                     prio_num = int(item.get("PRIORITY", 3))
@@ -11578,11 +11595,44 @@ def resolve_log_client_identity(handler):
         return f"{real_ip} ({safe_name})"
     return real_ip
 
+_OWN_WAN_IP_CACHE = {"ts": 0.0, "ip": ""}
+
+def _get_own_public_wan_ip():
+    """Obtiene dinámicamente la IP pública WAN actual del servidor (Zero-Hardcoding, TTL 120s)."""
+    now = time.monotonic()
+    if (now - _OWN_WAN_IP_CACHE["ts"]) < 120.0:
+        return _OWN_WAN_IP_CACHE["ip"]
+    detected = ""
+    try:
+        cache_file = get_duckdns_ip_cache_file()
+        if cache_file and os.path.isfile(cache_file):
+            with open(cache_file, "r", encoding="utf-8") as cf:
+                cand = cf.read().strip()
+            if cand:
+                ip_obj = ipaddress.ip_address(cand)
+                if not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local):
+                    detected = str(ip_obj)
+    except Exception:
+        pass
+    if not detected:
+        try:
+            dom = detect_system_dns_domain()
+            if dom and "." in dom:
+                cand = socket.gethostbyname(dom)
+                ip_obj = ipaddress.ip_address(cand)
+                if not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local):
+                    detected = str(ip_obj)
+        except Exception:
+            pass
+    _OWN_WAN_IP_CACHE["ts"] = now
+    _OWN_WAN_IP_CACHE["ip"] = detected
+    return detected
+
 def is_local_ip(ip_str):
     """
-    Determina con total precisión si una dirección IP es local (LAN de casa, loopback o Tailscale),
+    Determina con total precisión si una dirección IP es local (LAN de casa, loopback, Tailscale o NAT Hairpinning propio),
     desempaquetando direcciones IPv4-mapped IPv6 (::ffff:x.x.x.x).
-    Cualquier IP pública o externa fuera de estas subredes se considera EXTERIOR (Datos móviles / WAN).
+    Cualquier otra IP pública o externa se considera EXTERIOR (Datos móviles / WAN).
     """
     try:
         clean_ip = _normalize_ip_str(ip_str)
@@ -11599,6 +11649,9 @@ def is_local_ip(ip_str):
                     ipaddress.ip_network('100.64.0.0/10')]:
             if ip in net:
                 return True
+        own_wan_ip = _get_own_public_wan_ip()
+        if own_wan_ip and str(ip) == own_wan_ip:
+            return True
     except Exception:
         pass
     return False
