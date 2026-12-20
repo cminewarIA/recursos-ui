@@ -88,11 +88,37 @@ _ALLOWED_GITHUB_HOSTS = frozenset({
 })
 
 
-def set_active_locale(locale_code):
+def detect_system_locale():
+    """Detecta automáticamente el idioma del sistema desde LC_ALL/LC_MESSAGES/LANG con fallback a 'en'."""
+    supported = set(get_supported_locales().keys()) or {"en", "es"}
+    candidates = [
+        os.environ.get("LC_ALL", ""),
+        os.environ.get("LC_MESSAGES", ""),
+        os.environ.get("LANG", ""),
+    ]
+    try:
+        import locale as _loc
+        sys_loc = _loc.getlocale()[0] or ""
+        if sys_loc:
+            candidates.append(sys_loc)
+    except Exception:
+        pass
+    for raw in candidates:
+        clean = str(raw or "").split(".")[0].split("@")[0].strip().lower()
+        if not clean or clean in ("c", "posix"):
+            continue
+        if clean in supported:
+            return clean
+        base = clean.split("_")[0].split("-")[0]
+        if base in supported:
+            return base
+    return "en" if "en" in supported else next(iter(supported), "en")
+
+
+def set_active_locale(locale_code=None):
     global _ACTIVE_LOCALE
     clean = str(locale_code or "").strip().lower()
-    if clean:
-        _ACTIVE_LOCALE = clean
+    _ACTIVE_LOCALE = clean if clean else detect_system_locale()
 
 
 def get_active_locale():
@@ -662,10 +688,10 @@ class ServerConnectionManager:
         self.wan_domain = os.environ.get("RECURSOS_WAN_DOMAIN", "").strip()
         self.is_revoked = False
         self.ui_theme = "system"  # system, light, dark
-        self.ui_theme_id = "alethia-matrix"
-        self.ui_interface_id = "editorial-dock"
+        self.ui_theme_id = "ubuntu-yaru"
+        self.ui_interface_id = "yaru-split"
         self.ui_appearance_updated_at = 0
-        self.ui_locale = "es"
+        self.ui_locale = detect_system_locale()
         self.discovered_nodes = []
         self.github_release_info = None
         self._deb_install_lock = threading.Lock()
@@ -673,6 +699,8 @@ class ServerConnectionManager:
         self._stop_log_uploader = threading.Event()
         self.device_telemetry = collect_native_device_telemetry()
         self._load_config()
+        # Idioma siempre autodetectado del SO (sin persistencia manual)
+        self.ui_locale = detect_system_locale()
         set_active_locale(self.ui_locale)
         self._start_native_log_uploader()
         try:
@@ -706,9 +734,7 @@ class ServerConnectionManager:
                     self.ui_appearance_updated_at = int(data.get("ui_appearance_updated_at") or 0)
                 except Exception:
                     self.ui_appearance_updated_at = 0
-                loc = str(data.get("ui_locale") or "es").strip().lower()
-                if loc:
-                    self.ui_locale = loc
+                self.ui_locale = detect_system_locale()
         except Exception:
             pass
 
@@ -724,10 +750,6 @@ class ServerConnectionManager:
                     "wan_domain": self.wan_domain,
                     "is_revoked": self.is_revoked,
                     "ui_theme": self.ui_theme,
-                    "ui_theme_id": self.ui_theme_id,
-                    "ui_interface_id": self.ui_interface_id,
-                    "ui_appearance_updated_at": self.ui_appearance_updated_at,
-                    "ui_locale": self.ui_locale,
                     "hardware_id": self.device_telemetry.get("hardware_id", ""),
                 }
                 fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

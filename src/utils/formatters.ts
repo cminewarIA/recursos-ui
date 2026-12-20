@@ -119,11 +119,12 @@ const CANONICAL_SUBTAB_SLUG: Record<AppViewId, Record<string, string>> = {
     containers: 'contenedores',
     services: 'servicios',
     media: 'multimedia',
+    videoface: 'reconocimiento',
+    dubbing: 'traductor',
     bots: 'bots',
   },
   mas: {
     updates: 'actualizaciones',
-    themes: 'temas',
     console: 'consola',
     'native-logs': 'logs-nativos',
     devices: 'dispositivos',
@@ -156,12 +157,14 @@ export function normalizeSubTabForView(view: AppViewId, hint?: string): string |
     if (['processes', 'procesos', 'process'].includes(h)) return 'processes';
     if (['containers', 'contenedores', 'docker'].includes(h)) return 'containers';
     if (['services', 'servicios', 'systemd', 'aplicaciones'].includes(h)) return 'services';
-    if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(h)) return 'media';
+    if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents'].includes(h)) return 'media';
+    if (['videoface', 'reconocimiento', 'reconocimiento-facial', 'immich', 'caras', 'faces', 'facial'].includes(h)) return 'videoface';
+    if (['dubbing', 'traductor', 'traduccion', 'doblaje', 'subtitulos'].includes(h)) return 'dubbing';
     if (['bots', 'bot', 'telegram'].includes(h)) return 'bots';
     return 'processes';
   }
   if (view === 'mas') {
-    if (['themes', 'temas', 'apariencia', 'appearance', 'matrix'].includes(h)) return 'themes';
+    if (['themes', 'temas', 'apariencia', 'appearance', 'matrix'].includes(h)) return 'updates';
     if (['console', 'consola', 'terminal', 'shell', 'stdout'].includes(h)) return 'console';
     if (['native-logs', 'logs-nativos', 'client-logs', 'app-logs', 'logs-apps'].includes(h)) return 'native-logs';
     if (['devices', 'dispositivos', 'nodos', 'security', 'seguridad'].includes(h)) return 'devices';
@@ -211,9 +214,11 @@ export function resolveAppRoute(pathStr: string): AppRouteInfo {
   if (['procesos', 'processes'].includes(p0)) return { view: 'programas', subTab: 'processes' };
   if (['contenedores', 'containers', 'docker'].includes(p0)) return { view: 'programas', subTab: 'containers' };
   if (['aplicaciones', 'servicios', 'services', 'systemd'].includes(p0)) return { view: 'programas', subTab: 'services' };
-  if (['multimedia', 'media', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(p0)) return { view: 'programas', subTab: 'media' };
+  if (['multimedia', 'media', 'descargas', 'downloads', 'emby', 'torrents'].includes(p0)) return { view: 'programas', subTab: 'media' };
+  if (['videoface', 'reconocimiento', 'reconocimiento-facial', 'immich', 'caras', 'faces', 'facial'].includes(p0)) return { view: 'programas', subTab: 'videoface' };
+  if (['dubbing', 'traductor', 'traduccion', 'doblaje', 'subtitulos'].includes(p0)) return { view: 'programas', subTab: 'dubbing' };
   if (['bots', 'bot', 'telegram'].includes(p0)) return { view: 'programas', subTab: 'bots' };
-  if (['temas', 'themes', 'apariencia', 'appearance'].includes(p0)) return { view: 'mas', subTab: 'themes' };
+  if (['temas', 'themes', 'apariencia', 'appearance'].includes(p0)) return { view: 'mas', subTab: 'updates' };
   if (['consola', 'console', 'terminal'].includes(p0)) return { view: 'mas', subTab: 'console' };
   if (['logs-nativos', 'native-logs', 'client-logs', 'app-logs', 'logs-apps'].includes(p0)) return { view: 'mas', subTab: 'native-logs' };
   if (['actualizaciones', 'updates', 'version', 'ajustes', 'settings', 'cloud', 'nube', 'health', 'salud', 'logs'].includes(p0)) return { view: 'mas', subTab: 'updates' };

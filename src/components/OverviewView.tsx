@@ -38,6 +38,7 @@ import {
   WifiClient,
 } from '../types/telemetry';
 import { apiFetchJson } from '../utils/api';
+import type { ConnectionState, SeriesPoint, TelemetrySnapshotV1 } from '../sync/telemetrySync';
 import {
   formatBytes,
   formatMbRate,
@@ -71,12 +72,36 @@ export interface ExpandChartSpec {
 
 interface OverviewViewProps {
   metrics: MetricsPayload | null;
+  telemetryV1?: TelemetrySnapshotV1 | null;
+  connectionState?: ConnectionState;
   theme: ThemeMode;
   onNavigate: (tab: MainTabId, subTab?: string) => void;
   onExpandChart: (spec: ExpandChartSpec) => void;
   onPowerAction: (action: 'wake' | 'shutdown', client: WifiClient) => void;
   actionPendingMac: string | null;
 }
+
+const MiniSparkline: React.FC<{ points?: SeriesPoint[]; color?: string }> = ({ points, color = 'var(--accent)' }) => {
+  if (!points || points.length < 2) return null;
+  const vals = points.map((p) => Number(p.v) || 0);
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = max - min || 1;
+  const w = 120;
+  const h = 24;
+  const d = vals
+    .map((v, i) => {
+      const x = (i / (vals.length - 1)) * w;
+      const y = h - 2 - ((v - min) / span) * (h - 4);
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="mt-1.5 h-6 w-full" preserveAspectRatio="none" aria-hidden="true">
+      <path d={d} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+};
 
 const OVERVIEW_WINDOW_SECONDS = 300; // Ventana en vivo de 5 minutos en Inicio
 
@@ -427,6 +452,8 @@ const OverviewDiskCard = React.memo<OverviewDiskCardProps>(
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
   metrics,
+  telemetryV1,
+  connectionState = 'offline',
   theme,
   onNavigate,
   onExpandChart,
@@ -946,8 +973,103 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }, [localFaultHistory, metrics?.system_errors_summary?.ai_fault_history, metrics?.system_errors_summary?.ai_fault_insights]);
 
   return (
-    <div className="space-y-[clamp(1rem,2.2dvh,1.75rem)]">
-      {/* CAPA 1 — Alethia Obsidian Command Deck: Impacto ejecutivo + ruta directa al dato */}
+    <div className="space-y-4">
+      {/* Canonical v1.0 High-Density Telemetry Summary Strip */}
+      {telemetryV1 && (
+        <section aria-label="Canonical telemetry summary" className="ui-summary-grid">
+          <button
+            type="button"
+            onClick={() => onNavigate('equipo', 'cpu')}
+            className="ui-summary-cell text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <span>CPU</span>
+              <span className="font-mono tabular-nums">{telemetryV1.metrics.cpu.temp_c != null ? `${telemetryV1.metrics.cpu.temp_c.toFixed(0)}°C` : connectionState}</span>
+            </div>
+            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+              {(telemetryV1.metrics.cpu.value_pct ?? 0).toFixed(1)}%
+            </div>
+            <MiniSparkline points={telemetryV1.metrics.cpu.series} color="var(--accent)" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('equipo', 'ram')}
+            className="ui-summary-cell text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <span>RAM</span>
+              <span className="font-mono tabular-nums">
+                {telemetryV1.metrics.ram.total_bytes ? formatBytes(telemetryV1.metrics.ram.used_bytes || 0) : ''}
+              </span>
+            </div>
+            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+              {(telemetryV1.metrics.ram.used_pct ?? telemetryV1.metrics.ram.value_pct ?? 0).toFixed(1)}%
+            </div>
+            <MiniSparkline points={telemetryV1.metrics.ram.series} color="var(--ok)" />
+          </button>
+
+          {telemetryV1.metrics.gpu && (
+            <button
+              type="button"
+              onClick={() => onNavigate('equipo', 'gpu')}
+              className="ui-summary-cell text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                <span>GPU</span>
+                <span className="font-mono tabular-nums">{telemetryV1.metrics.gpu.temp_c != null ? `${telemetryV1.metrics.gpu.temp_c.toFixed(0)}°C` : ''}</span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {(telemetryV1.metrics.gpu.value_pct ?? 0).toFixed(1)}%
+              </div>
+              <MiniSparkline points={telemetryV1.metrics.gpu.series} color="var(--warn)" />
+            </button>
+          )}
+
+          {telemetryV1.metrics.disk && (
+            <button
+              type="button"
+              onClick={() => onNavigate('equipo', 'storage')}
+              className="ui-summary-cell text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                <span>DISK</span>
+                <span className="font-mono tabular-nums">
+                  {telemetryV1.metrics.disk.total_bytes ? formatBytes(telemetryV1.metrics.disk.total_bytes) : ''}
+                </span>
+              </div>
+              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {(telemetryV1.metrics.disk.used_pct ?? telemetryV1.metrics.disk.value_pct ?? 0).toFixed(1)}%
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                <div
+                  className="h-full bg-[var(--accent)]"
+                  style={{ width: `${Math.min(100, Math.max(0, telemetryV1.metrics.disk.used_pct ?? 0))}%` }}
+                />
+              </div>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onNavigate('red', 'traffic')}
+            className="ui-summary-cell text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <span>{telemetryV1.metrics.lan.iface || 'LAN'}</span>
+              <span className="font-mono tabular-nums">
+                {telemetryV1.network_summary.latency_ms != null ? `${telemetryV1.network_summary.latency_ms.toFixed(1)} ms` : telemetryV1.network_summary.link_up ? 'UP' : 'DOWN'}
+              </span>
+            </div>
+            <div className="mt-1 font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
+              ↓ {formatSpeed((telemetryV1.network_summary.rx_bps || 0) / 8)} · ↑ {formatSpeed((telemetryV1.network_summary.tx_bps || 0) / 8)}
+            </div>
+            <MiniSparkline points={telemetryV1.metrics.lan.series} color="var(--accent)" />
+          </button>
+        </section>
+      )}
+
+      {/* CAPA 1 — Summary deck */}
       <motion.section
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}

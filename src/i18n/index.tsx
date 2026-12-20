@@ -5,7 +5,6 @@ import type { DiskInfo, WifiClient } from '../types/telemetry';
 
 export type SupportedLocale = string;
 
-const STORAGE_KEY = 'recursos_lang';
 const OTA_CSV_STORAGE_KEY = 'recursos_i18n_github_csv';
 const OTA_TS_STORAGE_KEY = 'recursos_i18n_github_ts';
 const OTA_SYNC_TTL_MS = 15 * 60 * 1000;
@@ -16,6 +15,8 @@ const bundledCatalog: ParsedDictionaryCatalog = parseCsvDictionary(dictionaryCsv
 function loadInitialCatalog(): ParsedDictionaryCatalog {
   if (typeof window === 'undefined') return bundledCatalog;
   try {
+    // Purge legacy manual language persistence
+    window.localStorage.removeItem('recursos_lang');
     const cachedCsv = window.localStorage.getItem(OTA_CSV_STORAGE_KEY);
     const cachedTs = window.localStorage.getItem(OTA_TS_STORAGE_KEY) || undefined;
     if (cachedCsv) {
@@ -30,19 +31,28 @@ function loadInitialCatalog(): ParsedDictionaryCatalog {
 
 let liveCatalog: ParsedDictionaryCatalog = loadInitialCatalog();
 
-function resolveInitialLocale(catalog: ParsedDictionaryCatalog): SupportedLocale {
-  const defLoc = catalog.meta.default_locale || 'es';
-  const supported = catalog.meta.supported_locales || [defLoc];
-  if (typeof window === 'undefined') return defLoc;
-  try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    if (stored && supported.includes(stored)) {
-      return stored;
-    }
-  } catch {
-    // ignore storage failures
+function detectBrowserLocale(catalog: ParsedDictionaryCatalog): SupportedLocale {
+  const supported = catalog.meta.supported_locales || ['en'];
+  const fallback = supported.includes('en') ? 'en' : (catalog.meta.default_locale || supported[0] || 'en');
+  if (typeof navigator === 'undefined') return fallback;
+  const candidates =
+    Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : navigator.language
+        ? [navigator.language]
+        : [];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (supported.includes(clean)) return clean;
+    const base = clean.split(/[-_]/)[0];
+    if (base && supported.includes(base)) return base;
   }
-  return defLoc;
+  return fallback;
+}
+
+function resolveInitialLocale(catalog: ParsedDictionaryCatalog): SupportedLocale {
+  return detectBrowserLocale(catalog);
 }
 
 let activeLocaleRuntime: SupportedLocale = resolveInitialLocale(liveCatalog);
@@ -194,21 +204,19 @@ interface I18nContextValue {
   otaSource: string;
   otaSyncedAt: string | null;
   isSyncingLanguages: boolean;
-  setLocale: (loc: SupportedLocale) => void;
   syncFromGitHub: () => Promise<{ ok: boolean; localesCount: number; source: string }>;
   t: (key: string, params?: Record<string, string | number | null | undefined>, fallback?: string) => string;
 }
 
 const I18nContext = createContext<I18nContextValue>({
-  locale: liveCatalog.meta.default_locale || 'es',
+  locale: liveCatalog.meta.default_locale || 'en',
   supportedLocales: liveCatalog.meta.supported_locales,
   localeNames: liveCatalog.meta.locale_names,
   otaSource: liveCatalog.meta.ota_source || 'local',
   otaSyncedAt: liveCatalog.meta.ota_synced_at || null,
   isSyncingLanguages: false,
-  setLocale: () => undefined,
   syncFromGitHub: async () => ({ ok: false, localesCount: liveCatalog.meta.supported_locales.length, source: 'local' }),
-  t: (key, params, fallback) => translateKey(liveCatalog.meta.default_locale || 'es', key, params, fallback, liveCatalog),
+  t: (key, params, fallback) => translateKey(liveCatalog.meta.default_locale || 'en', key, params, fallback, liveCatalog),
 });
 
 function readAuthHeaders(): Record<string, string> {
@@ -239,21 +247,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applyResolvedCatalog = useCallback((nextCat: ParsedDictionaryCatalog) => {
     liveCatalog = nextCat;
     setCatalog(nextCat);
-    const def = nextCat.meta.default_locale || 'es';
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved && nextCat.meta.supported_locales.includes(saved)) {
-        activeLocaleRuntime = saved;
-        setLocaleState(saved);
-        return;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    if (!nextCat.meta.supported_locales.includes(activeLocaleRuntime)) {
-      activeLocaleRuntime = def;
-      setLocaleState(def);
-    }
+    const detected = detectBrowserLocale(nextCat);
+    activeLocaleRuntime = detected;
+    setLocaleState(detected);
   }, []);
 
   const fetchDirectFromGitHub = useCallback(async (baseCatalog: ParsedDictionaryCatalog): Promise<ParsedDictionaryCatalog | null> => {
@@ -366,23 +362,18 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [applyResolvedCatalog, fetchDirectFromGitHub]);
 
-  const setLocale = useCallback(
-    (next: SupportedLocale) => {
-      const supported = catalog.meta.supported_locales || ['es'];
-      const valid = supported.includes(next) ? next : catalog.meta.default_locale || 'es';
-      activeLocaleRuntime = valid;
-      setLocaleState(valid);
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(STORAGE_KEY, valid);
-        } catch {
-          // ignore storage failures
-        }
-        document.documentElement.lang = valid;
-      }
-    },
-    [catalog]
-  );
+  // React dynamically to browser/OS language preference changes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onLangChange = () => {
+      const detected = detectBrowserLocale(catalog);
+      activeLocaleRuntime = detected;
+      setLocaleState(detected);
+      if (typeof document !== 'undefined') document.documentElement.lang = detected;
+    };
+    window.addEventListener('languagechange', onLangChange);
+    return () => window.removeEventListener('languagechange', onLangChange);
+  }, [catalog]);
 
   useEffect(() => {
     activeLocaleRuntime = locale;
@@ -405,11 +396,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       otaSource: catalog.meta.ota_source || 'local',
       otaSyncedAt: catalog.meta.ota_synced_at || null,
       isSyncingLanguages,
-      setLocale,
       syncFromGitHub,
       t,
     }),
-    [locale, catalog, isSyncingLanguages, setLocale, syncFromGitHub, t]
+    [locale, catalog, isSyncingLanguages, syncFromGitHub, t]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

@@ -42,6 +42,8 @@ import com.cminewar.recursoscockpit.BuildConfig
 import com.cminewar.recursoscockpit.R
 import com.cminewar.recursoscockpit.data.*
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
+import com.cminewar.recursoscockpit.theme.AndroidDesignLanguage
+import com.cminewar.recursoscockpit.theme.LocalCockpitPalette
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -111,6 +113,9 @@ fun CockpitDashboard(
     var systemSubTab by remember { mutableStateOf("updates") }
 
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showQuickActionsSheet by remember { mutableStateOf(false) }
+    val designLang = LocalCockpitPalette.current.designLanguage
+    val isOneUi = designLang == AndroidDesignLanguage.ONE_UI
     var globalSearchQuery by remember { mutableStateOf("") }
     var forwardedSearchQuery by remember { mutableStateOf("") }
 
@@ -271,8 +276,8 @@ fun CockpitDashboard(
             GlobalSearchHit("Contenedores Docker", "Programas · Iniciar, reiniciar y detener", "Vista", 3, "docker"),
             GlobalSearchHit("Servicios Systemd", "Programas · Control de unidades", "Vista", 3, "services"),
             GlobalSearchHit("Multimedia (Emby y Torrents)", "Programas · Streams y descargas", "Vista", 3, "media"),
-            GlobalSearchHit("ImmichVideoFace", "Programas · Caras IA, progreso y recursos", "Vista", 3, "media"),
-            GlobalSearchHit("Doblaje IA (ImmichDubbing)", "Programas · Traducción de vídeos, subtítulos y re-doblaje IA", "Vista", 3, "media"),
+            GlobalSearchHit("ImmichVideoFace", "Programas · Caras IA, progreso y recursos", "Vista", 3, "videoface"),
+            GlobalSearchHit("Doblaje IA (ImmichDubbing)", "Programas · Traducción de vídeos, subtítulos y re-doblaje IA", "Vista", 3, "dubbing"),
             GlobalSearchHit("Bot de Telegram", "Programas · Mensajes, avisos y lista blanca", "Vista", 3, "telegram"),
             GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
             GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),
@@ -354,162 +359,11 @@ fun CockpitDashboard(
         if (isCertifiedConnected) {
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = {
-                    if (resolvedInterfaceId == "kiosk-dense") {
-                        // Modo Kiosco: barra superior ultra-compacta con navegación integrada
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        navItems.forEachIndexed { idx, item ->
-                                            val isSel = selectedTab == idx
-                                            Surface(
-                                                shape = MaterialTheme.shapes.small,
-                                                color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                modifier = Modifier
-                                                    .clip(MaterialTheme.shapes.small)
-                                                    .clickable { selectedTab = idx }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    Icon(
-                                                        item.icon,
-                                                        contentDescription = item.label,
-                                                        tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Text(
-                                                        item.label,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (systemErrorCount > 0) {
-                                        IconButton(onClick = { navigateToSection(4, "console") }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    IconButton(onClick = { globalSearchQuery = ""; showGlobalSearch = true }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Search, contentDescription = "Buscar", modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = onRefresh, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar", modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                            }
-                        }
-                    } else {
-                        Column {
-                            TopAppBar(
-                                title = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = navItems[selectedTab].label,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        AssistChip(
-                                            onClick = onRescanLocalServers,
-                                            label = {
-                                                Text(
-                                                    text = if (connectionMode == ConnectionMode.CONNECTED_WAN) "WAN" else "LAN",
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        )
-                                    }
-                                },
-                                actions = {
-                                    if (systemErrorCount > 0) {
-                                        AssistChip(
-                                            onClick = { navigateToSection(4, "console") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Default.Warning,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    "$systemErrorCount",
-                                                    color = MaterialTheme.colorScheme.error,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        globalSearchQuery = ""
-                                        showGlobalSearch = true
-                                    }) {
-                                        Icon(Icons.Default.Search, contentDescription = "Buscar")
-                                    }
-                                    IconButton(onClick = onRefresh) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
-                                    }
-                                }
-                            )
-                            if (resolvedInterfaceId == "tactical-corner") {
-                                HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.primary)
-                            }
-                            if (resolvedInterfaceId == "top-command") {
-                                ScrollableTabRow(
-                                    selectedTabIndex = selectedTab,
-                                    edgePadding = 12.dp,
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = MaterialTheme.colorScheme.primary
-                                ) {
-                                    navItems.forEachIndexed { idx, item ->
-                                        Tab(
-                                            selected = selectedTab == idx,
-                                            onClick = { selectedTab = idx },
-                                            text = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            icon = { Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(18.dp)) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
                 bottomBar = {
-                    if (!isWideScreen && resolvedInterfaceId in setOf("editorial-dock", "pro-sidebar", "right-modular")) {
+                    if (!isWideScreen) {
                         NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 3.dp
+                            containerColor = if (isOneUi) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
+                            tonalElevation = if (isOneUi) 0.dp else 2.dp
                         ) {
                             navItems.forEachIndexed { idx, item ->
                                 NavigationBarItem(
@@ -529,11 +383,14 @@ fun CockpitDashboard(
                         .padding(innerPadding)
                 ) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        // Panel Lateral Pro: NavigationRail a la izquierda en pantallas anchas/TV
-                        if (resolvedInterfaceId == "pro-sidebar" && isWideScreen) {
+                        if (isWideScreen) {
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant
                             ) {
+                                Spacer(Modifier.height(12.dp))
+                                IconButton(onClick = { showQuickActionsSheet = true }) {
+                                    Icon(Icons.Default.MoreHoriz, contentDescription = "Acciones")
+                                }
                                 Spacer(Modifier.height(8.dp))
                                 navItems.forEachIndexed { idx, item ->
                                     NavigationRailItem(
@@ -550,14 +407,50 @@ fun CockpitDashboard(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .padding(
-                                    bottom = when {
-                                        resolvedInterfaceId == "tactical-corner" -> 70.dp
-                                        resolvedInterfaceId == "editorial-dock" && isWideScreen -> 74.dp
-                                        else -> 0.dp
-                                    }
-                                )
                         ) {
+                            // Cabecera integrada dentro del contenido (sin TopAppBar fija heredada)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = if (isOneUi) 20.dp else 16.dp,
+                                        end = 12.dp,
+                                        top = if (isOneUi) 18.dp else 12.dp,
+                                        bottom = 6.dp
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = navItems[selectedTab].label,
+                                        style = if (isOneUi) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${rawMetrics?.optJSONObject("system")?.optString("hostname", "Host").orEmpty().ifBlank { "Host" }} · ${if (connectionMode == ConnectionMode.CONNECTED_WAN) "WAN" else "LAN"} · ${designLang.displayName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (systemErrorCount > 0) {
+                                        AssistChip(
+                                            onClick = { navigateToSection(4, "console") },
+                                            label = { Text("$systemErrorCount", color = MaterialTheme.colorScheme.error, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                                        )
+                                    }
+                                    IconButton(onClick = { showQuickActionsSheet = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Acciones")
+                                    }
+                                }
+                            }
+
                         // Banner OTA de actualización APK disponible
                         AnimatedVisibility(
                             visible = githubAndroidRelease?.updateAvailable == true && !updateBannerDismissed,
@@ -689,134 +582,10 @@ fun CockpitDashboard(
                         }
                         }
 
-                        // Vista Dividida Modular: NavigationRail a la derecha en pantallas anchas/TV
-                        if (resolvedInterfaceId == "right-modular" && isWideScreen) {
-                            NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Spacer(Modifier.height(8.dp))
-                                navItems.forEachIndexed { idx, item ->
-                                    NavigationRailItem(
-                                        selected = selectedTab == idx,
-                                        onClick = { selectedTab = idx },
-                                        icon = { Icon(item.icon, contentDescription = item.label) },
-                                        label = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Dock flotante inferior centrado para Editorial Dock en pantallas grandes / TV
-                    if (resolvedInterfaceId == "editorial-dock" && isWideScreen) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 6.dp,
-                            shadowElevation = 8.dp,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 14.dp)
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                navItems.forEachIndexed { idx, item ->
-                                    val isSel = selectedTab == idx
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable { selectedTab = idx }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                item.icon,
-                                                contentDescription = item.label,
-                                                tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                item.label,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Cockpit Táctico GTA VI: Dock flotante en esquina inferior izquierda con borde de acento
-                    if (resolvedInterfaceId == "tactical-corner") {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                            tonalElevation = 8.dp,
-                            shadowElevation = 10.dp,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 12.dp, bottom = 12.dp, end = 12.dp)
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                navItems.forEachIndexed { idx, item ->
-                                    val isSel = selectedTab == idx
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                        modifier = Modifier
-                                            .clip(MaterialTheme.shapes.small)
-                                            .clickable { selectedTab = idx }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Icon(
-                                                item.icon,
-                                                contentDescription = item.label,
-                                                tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            if (isSel || isWideScreen) {
-                                                Text(
-                                                    item.label,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
 
-            // Modal de Búsqueda Global Nativa
             if (showGlobalSearch) {
                 AlertDialog(
                     onDismissRequest = { showGlobalSearch = false },

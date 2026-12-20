@@ -2,8 +2,6 @@ import React from 'react';
 import { ChevronRight } from 'lucide-react';
 import { ThemeMode } from '../types/telemetry';
 import { useI18n } from '../i18n';
-import { useThemeCatalog } from '../themes';
-import { getActiveThemeChartPalette } from '../themes/types';
 
 interface RadialKpiGaugeProps {
   value: number;
@@ -31,37 +29,29 @@ export const RadialKpiGauge: React.FC<RadialKpiGaugeProps> = ({
   invertedDark = false,
   showPercentSign = true,
 }) => {
-  const { activeTheme } = useThemeCatalog();
   const pct = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - pct / 100);
   const darkSurface = invertedDark || theme === 'dark';
-  const chartPal = getActiveThemeChartPalette(activeTheme, darkSurface ? 'dark' : 'light');
-  const isCustomTheme = activeTheme.id !== 'alethia-matrix';
 
   const resolvedStroke =
     color ??
     (pct >= 88
       ? darkSurface
-        ? '#fb7185'
-        : '#dc2626'
+        ? '#f85149'
+        : '#cf222e'
       : pct >= 70
         ? darkSurface
-          ? '#fbbf24'
-          : '#d97706'
-        : isCustomTheme && chartPal?.primary
-          ? chartPal.primary
-          : darkSurface
-            ? '#c6f19d'
-            : '#1e6b38');
+          ? '#d29922'
+          : '#9a6700'
+        : darkSurface
+          ? '#58a6ff'
+          : '#1f6feb');
 
-  const trackColor =
-    isCustomTheme && chartPal?.grid
-      ? chartPal.grid
-      : darkSurface
-        ? 'rgba(198, 241, 157, 0.14)'
-        : 'rgba(15, 31, 16, 0.09)';
+  const trackColor = darkSurface
+    ? 'rgba(240, 242, 245, 0.12)'
+    : 'rgba(17, 19, 24, 0.08)';
 
   return (
     <div className="inline-flex flex-col items-center justify-center shrink-0">

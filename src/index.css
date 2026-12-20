@@ -1,31 +1,31 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *));
 
-/* Alethia Mineral-Obsidian Neutral Scale + Botanical Accent Harmony */
+/* Unified High-Density Infrastructure Design Tokens (Light / Dark via color-scheme) */
 @theme {
-  --color-slate-50: #f8f8f6;
-  --color-slate-100: #f5f4f2;
-  --color-slate-200: #e4e3dd;
-  --color-slate-300: #cfcfc7;
-  --color-slate-400: #8e988f;
-  --color-slate-500: #5f6c61;
-  --color-slate-600: #425044;
-  --color-slate-700: #29382b;
-  --color-slate-800: #1a281c;
-  --color-slate-900: #111f13;
-  --color-slate-950: #0a140b;
+  --color-slate-50: #f9fafb;
+  --color-slate-100: #f3f4f6;
+  --color-slate-200: #e5e7eb;
+  --color-slate-300: #d1d5db;
+  --color-slate-400: #9ca3af;
+  --color-slate-500: #6b7280;
+  --color-slate-600: #4b5563;
+  --color-slate-700: #374151;
+  --color-slate-800: #1f2937;
+  --color-slate-900: #111827;
+  --color-slate-950: #0a0c10;
 
-  --color-sky-50: #f0f9eb;
-  --color-sky-100: #e2f5d6;
-  --color-sky-200: #c6f19d;
-  --color-sky-300: #c6f19d;
-  --color-sky-400: #a8e474;
-  --color-sky-500: #3d9a50;
-  --color-sky-600: #1e6b38;
-  --color-sky-700: #16542c;
-  --color-sky-800: #134022;
-  --color-sky-900: #0f1f10;
-  --color-sky-950: #0a140b;
+  --color-sky-50: #eff6ff;
+  --color-sky-100: #dbeafe;
+  --color-sky-200: #bfdbfe;
+  --color-sky-300: #93c5fd;
+  --color-sky-400: #60a5fa;
+  --color-sky-500: #3b82f6;
+  --color-sky-600: #2563eb;
+  --color-sky-700: #1d4ed8;
+  --color-sky-800: #1e40af;
+  --color-sky-900: #1e3a8a;
+  --color-sky-950: #172554;
 }
 
 @layer base {
@@ -34,82 +34,146 @@
     --font-sans: 'Geist', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-    /* Alethia Light Editorial Translucent Tokens (overridden dynamically by active theme) */
-    --bg-canvas: #eaf2e6;
-    --bg-surface: rgba(255, 255, 255, 0.78);
-    --bg-surface-solid: #ffffff;
-    --bg-subtle: rgba(240, 246, 237, 0.70);
-    --bg-hover: rgba(224, 238, 217, 0.82);
-    --surface-topbar: rgba(255, 255, 255, 0.76);
-    --surface-bento: rgba(255, 255, 255, 0.78);
-    --surface-subtile: rgba(240, 246, 237, 0.70);
-    --surface-segmented: rgba(255, 255, 255, 0.76);
-    --surface-dock: rgba(255, 255, 255, 0.80);
-    --surface-hero-bg: rgba(249, 253, 247, 0.74);
-    --surface-hero-grad-a: rgba(198, 241, 157, 0.28);
-    --surface-hero-grad-b: rgba(30, 107, 56, 0.08);
-    --surface-hero-dot: rgba(30, 107, 56, 0.08);
-    --surface-blur: 14px;
-    --border-hairline: rgba(20, 66, 34, 0.14);
-    --border-strong: rgba(20, 66, 34, 0.26);
-    --text-primary: #0b1a0c;
-    --text-secondary: #2c3f2f;
-    --text-muted: #4b5e4e;
+    /* Raw light/dark pairs */
+    --canvas-light: #f6f7f9;
+    --canvas-dark: #0c0d10;
+    --surface-light: #ffffff;
+    --surface-dark: #14161b;
+    --header-light: #ffffff;
+    --header-dark: #101216;
+    --subtle-light: #f0f2f5;
+    --subtle-dark: #1a1d24;
+    --hover-light: #e8ecf1;
+    --hover-dark: #222630;
+    --active-light: #e2e7ee;
+    --active-dark: #272c38;
+    --border-light: #e2e5ea;
+    --border-dark: #252933;
+    --border-strong-light: #cbd2db;
+    --border-strong-dark: #373d4b;
+    --text-primary-light: #111318;
+    --text-primary-dark: #f0f2f5;
+    --text-secondary-light: #434a57;
+    --text-secondary-dark: #b4bcc9;
+    --text-muted-light: #6b7280;
+    --text-muted-dark: #8891a2;
+    --accent-light: #1f6feb;
+    --accent-dark: #58a6ff;
+    --accent-soft-light: rgba(31, 111, 235, 0.1);
+    --accent-soft-dark: rgba(88, 166, 255, 0.14);
+    --ok-light: #1a7f37;
+    --ok-dark: #3fb950;
+    --warn-light: #9a6700;
+    --warn-dark: #d29922;
+    --danger-light: #cf222e;
+    --danger-dark: #f85149;
 
-    /* Signature Alethia Botanical Tokens */
-    --alethia-obsidian: #0f1f10;
-    --alethia-obsidian-elevated: #162818;
-    --alethia-lime: #c6f19d;
-    --alethia-lime-soft: #e5f8d3;
-    --alethia-lime-ink: #0f1f10;
+    /* Semantic resolved tokens (fallback for older browsers) */
+    --bg-canvas: var(--canvas-light);
+    --bg-surface: var(--surface-light);
+    --bg-surface-solid: var(--surface-light);
+    --bg-header: var(--header-light);
+    --bg-subtle: var(--subtle-light);
+    --bg-hover: var(--hover-light);
+    --bg-active: var(--active-light);
+    --border: var(--border-light);
+    --border-hairline: var(--border-light);
+    --border-strong: var(--border-strong-light);
+    --text-primary: var(--text-primary-light);
+    --text-secondary: var(--text-secondary-light);
+    --text-muted: var(--text-muted-light);
+    --accent: var(--accent-light);
+    --accent-blue: var(--accent-light);
+    --accent-soft: var(--accent-soft-light);
+    --accent-ink: #ffffff;
+    --ok: var(--ok-light);
+    --warn: var(--warn-light);
+    --danger: var(--danger-light);
 
-    /* Zeus Vision Simplified Semantic Palette */
-    --accent: #1e6b38;
-    --accent-blue: #1e6b38;
-    --accent-sky: #0e7490;
-    --ok: #15803d;
-    --warn: #b45309;
-    --danger: #b91c1c;
-    --violet: #4f46e5;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --shadow-menu: 0 8px 24px -6px rgba(10, 12, 16, 0.16), 0 0 0 1px var(--border);
 
-    --ui-shadow: 0 6px 20px -6px rgba(15, 31, 16, 0.08), 0 1px 3px 0 rgba(15, 31, 16, 0.05);
-    --ui-shadow-strong: 0 16px 36px -8px rgba(15, 31, 16, 0.16), 0 4px 10px -4px rgba(15, 31, 16, 0.08);
+    color-scheme: light dark;
+    accent-color: var(--accent);
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg-canvas: var(--canvas-dark);
+      --bg-surface: var(--surface-dark);
+      --bg-surface-solid: var(--surface-dark);
+      --bg-header: var(--header-dark);
+      --bg-subtle: var(--subtle-dark);
+      --bg-hover: var(--hover-dark);
+      --bg-active: var(--active-dark);
+      --border: var(--border-dark);
+      --border-hairline: var(--border-dark);
+      --border-strong: var(--border-strong-dark);
+      --text-primary: var(--text-primary-dark);
+      --text-secondary: var(--text-secondary-dark);
+      --text-muted: var(--text-muted-dark);
+      --accent: var(--accent-dark);
+      --accent-blue: var(--accent-dark);
+      --accent-soft: var(--accent-soft-dark);
+      --accent-ink: #0c0d10;
+      --ok: var(--ok-dark);
+      --warn: var(--warn-dark);
+      --danger: var(--danger-dark);
+      --shadow-menu: 0 12px 32px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border);
+    }
   }
 
   [data-theme="dark"],
   .dark {
-    /* Alethia Deep Botanical Obsidian Translucent Tokens */
-    --bg-canvas: #061007;
-    --bg-surface: rgba(11, 23, 13, 0.75);
-    --bg-surface-solid: #0e1d10;
-    --bg-subtle: rgba(18, 36, 21, 0.66);
-    --bg-hover: rgba(27, 51, 30, 0.78);
-    --surface-topbar: rgba(10, 22, 12, 0.74);
-    --surface-bento: rgba(11, 23, 13, 0.75);
-    --surface-subtile: rgba(18, 36, 21, 0.66);
-    --surface-segmented: rgba(11, 23, 13, 0.75);
-    --surface-dock: rgba(9, 20, 11, 0.80);
-    --surface-hero-bg: rgba(10, 21, 12, 0.72);
-    --surface-hero-grad-a: rgba(198, 241, 157, 0.14);
-    --surface-hero-grad-b: rgba(56, 168, 86, 0.12);
-    --surface-hero-dot: rgba(198, 241, 157, 0.10);
-    --surface-blur: 14px;
-    --border-hairline: rgba(198, 241, 157, 0.16);
-    --border-strong: rgba(198, 241, 157, 0.30);
-    --text-primary: #f4f7f2;
-    --text-secondary: #cad7c8;
-    --text-muted: #8fa391;
+    color-scheme: dark;
+    --bg-canvas: var(--canvas-dark);
+    --bg-surface: var(--surface-dark);
+    --bg-surface-solid: var(--surface-dark);
+    --bg-header: var(--header-dark);
+    --bg-subtle: var(--subtle-dark);
+    --bg-hover: var(--hover-dark);
+    --bg-active: var(--active-dark);
+    --border: var(--border-dark);
+    --border-hairline: var(--border-dark);
+    --border-strong: var(--border-strong-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --text-muted: var(--text-muted-dark);
+    --accent: var(--accent-dark);
+    --accent-blue: var(--accent-dark);
+    --accent-soft: var(--accent-soft-dark);
+    --accent-ink: #0c0d10;
+    --ok: var(--ok-dark);
+    --warn: var(--warn-dark);
+    --danger: var(--danger-dark);
+    --shadow-menu: 0 12px 32px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border);
+  }
 
-    --accent: #c6f19d;
-    --accent-blue: #c6f19d;
-    --accent-sky: #5eead4;
-    --ok: #86efac;
-    --warn: #fbbf24;
-    --danger: #fb7185;
-    --violet: #a5b4fc;
-
-    --ui-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.56), 0 2px 6px -2px rgba(0, 0, 0, 0.4);
-    --ui-shadow-strong: 0 18px 42px -8px rgba(0, 0, 0, 0.74), 0 4px 12px -4px rgba(0, 0, 0, 0.5);
+  @supports (color: light-dark(white, black)) {
+    :root {
+      --bg-canvas: light-dark(var(--canvas-light), var(--canvas-dark));
+      --bg-surface: light-dark(var(--surface-light), var(--surface-dark));
+      --bg-surface-solid: light-dark(var(--surface-light), var(--surface-dark));
+      --bg-header: light-dark(var(--header-light), var(--header-dark));
+      --bg-subtle: light-dark(var(--subtle-light), var(--subtle-dark));
+      --bg-hover: light-dark(var(--hover-light), var(--hover-dark));
+      --bg-active: light-dark(var(--active-light), var(--active-dark));
+      --border: light-dark(var(--border-light), var(--border-dark));
+      --border-hairline: light-dark(var(--border-light), var(--border-dark));
+      --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+      --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+      --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+      --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+      --accent: light-dark(var(--accent-light), var(--accent-dark));
+      --accent-blue: light-dark(var(--accent-light), var(--accent-dark));
+      --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+      --ok: light-dark(var(--ok-light), var(--ok-dark));
+      --warn: light-dark(var(--warn-light), var(--warn-dark));
+      --danger: light-dark(var(--danger-light), var(--danger-dark));
+    }
   }
 
   html,
@@ -122,17 +186,12 @@
     overflow-x: clip;
   }
 
-  [data-theme="dark"] body,
-  .dark body {
-    letter-spacing: 0.005em;
-  }
-
   h1,
   h2,
   h3,
   .font-display {
     font-family: var(--font-display);
-    letter-spacing: -0.024em;
+    letter-spacing: -0.02em;
     text-wrap: balance;
   }
 
@@ -140,480 +199,158 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Custom subtle mineral scrollbar */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: #c8c6bd;
-    border-radius: 3px;
-  }
-  [data-theme="dark"] ::-webkit-scrollbar-thumb {
-    background: #29382b;
-  }
-}
-
-@keyframes cockpitPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.84);
-  }
-}
-
-@keyframes cockpitPingRing {
-  0% {
-    transform: scale(0.95);
-    opacity: 0.75;
-  }
-  75%, 100% {
-    transform: scale(2.25);
-    opacity: 0;
-  }
-}
-
-@keyframes cockpitFadeSlideUp {
-  0% {
-    opacity: 0;
-    transform: translateY(12px) scale(0.988);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes cockpitModalPop {
-  0% {
-    opacity: 0;
-    transform: translateY(16px) scale(0.96);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes cockpitToastIn {
-  0% {
-    opacity: 0;
-    transform: translateX(20px) scale(0.96);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-  }
-}
-
-@keyframes cockpitTooltipPop {
-  0% {
-    opacity: 0;
-    transform: translateY(5px) scale(0.96);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 4px;
+    }
   }
 }
 
 @layer components {
-  .cockpit-live-dot {
-    position: relative;
-    animation: cockpitPulse 1.8s infinite ease-in-out;
+  /* Unified topbar & dropdown menus */
+  .ui-topbar {
+    background-color: var(--bg-header);
   }
 
-  .cockpit-live-ring {
-    position: relative;
+  .ui-nav-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 32px;
+    padding: 0 0.65rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
   }
-  .cockpit-live-ring::after {
-    content: "";
+
+  .ui-nav-trigger:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .ui-nav-trigger-active {
+    background-color: var(--bg-active);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .ui-dropdown-panel {
     position: absolute;
-    inset: -2px;
-    border-radius: 9999px;
-    background: currentColor;
-    opacity: 0.52;
-    pointer-events: none;
-    animation: cockpitPingRing 2.1s cubic-bezier(0, 0, 0.2, 1) infinite;
+    inset-block-start: calc(100% + 6px);
+    inset-inline-start: 0;
+    min-width: 224px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    background-color: var(--bg-surface);
+    box-shadow: var(--shadow-menu);
+    z-index: 60;
   }
 
-  .cockpit-modal-enter {
-    animation: cockpitModalPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-
-  /* Evita encadenar el scroll al documento de fondo al llegar al final de una ventana modal o desplegable */
-  html:has([aria-modal="true"]),
-  body:has([aria-modal="true"]),
-  html[data-cockpit-modal-open="true"],
-  html[data-cockpit-modal-open="true"] body {
-    overscroll-behavior: none !important;
-    touch-action: none;
-  }
-  [aria-modal="true"],
-  [data-cockpit-scroll-contain="true"] {
-    overscroll-behavior: contain;
-    overscroll-behavior-y: contain;
-    touch-action: pan-y;
-  }
-
-  /* Dedicated dark semi-transparent overlay & elevated card for #login-modal */
-  #login-modal {
-    --bg-canvas: #061007;
-    --bg-surface: #111f13;
-    --bg-subtle: #18291a;
-    --surface-bento: rgba(11, 23, 13, 0.84);
-    --surface-subtile: rgba(18, 34, 20, 0.78);
-    --border-hairline: rgba(198, 241, 157, 0.18);
-    --border-strong: rgba(198, 241, 157, 0.32);
-    --text-primary: #f5f4f2;
-    --text-secondary: #cdd6ce;
-    --accent: #c6f19d;
-    color-scheme: dark;
-    color: #f5f4f2;
-    position: fixed;
-    inset: 0;
-    z-index: 50;
+  .ui-dropdown-item {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: clamp(1rem, 3vw, 2rem);
-    overflow-y: auto;
-    background-color: rgba(5, 12, 6, 0.82);
-    background-image:
-      radial-gradient(640px circle at 50% 0%, rgba(198, 241, 157, 0.12), transparent 64%),
-      radial-gradient(540px circle at 50% 100%, rgba(30, 107, 56, 0.16), transparent 62%);
-    backdrop-filter: blur(20px) saturate(1.2);
-    -webkit-backdrop-filter: blur(20px) saturate(1.2);
-  }
-  #login-modal .login-modal-card {
     width: 100%;
-    max-width: 26rem;
-    margin: auto;
-    border-radius: var(--panel-radius, 24px);
-    background: rgba(11, 23, 13, 0.82);
-    border: 1px solid rgba(198, 241, 157, 0.24);
-    color: #f5f4f2;
-    box-shadow:
-      0 24px 56px -12px rgba(0, 0, 0, 0.78),
-      0 0 0 1px rgba(198, 241, 157, 0.1),
-      inset 0 1px 0 rgba(198, 241, 157, 0.16);
-    backdrop-filter: blur(22px) saturate(1.25);
-    -webkit-backdrop-filter: blur(22px) saturate(1.25);
-  }
-  #login-modal .cockpit-pill-amber {
-    background: rgba(180, 83, 9, 0.3);
-    border: 1px solid rgba(251, 191, 36, 0.48);
-    color: #fde68a;
-  }
-  #login-modal .cockpit-input {
-    background: rgba(6, 15, 8, 0.76);
-    border: 1px solid rgba(198, 241, 157, 0.24);
-    color: #f5f4f2;
-  }
-  #login-modal .cockpit-input::placeholder {
-    color: #97a89a;
-  }
-  #login-modal .cockpit-input:focus-visible {
-    outline: none;
-    border-color: #c6f19d;
-    background: rgba(8, 19, 10, 0.9);
-    box-shadow: 0 0 0 3px rgba(198, 241, 157, 0.24);
-  }
-  #login-modal .cockpit-btn-accent {
-    background: #c6f19d;
-    border: 1px solid #d5eebc;
-    color: #0b170d;
-    box-shadow: 0 8px 20px -6px rgba(198, 241, 157, 0.34);
-  }
-  #login-modal .cockpit-btn-accent:hover:not(:disabled) {
-    background: #d7f7b7;
-    border-color: #e4fad0;
-  }
-  #login-modal .cockpit-btn {
-    background: rgba(245, 244, 242, 0.07);
-    border: 1px solid rgba(198, 241, 157, 0.24);
-    color: #f5f4f2;
-  }
-  #login-modal .cockpit-btn:hover:not(:disabled) {
-    background: rgba(198, 241, 157, 0.14);
-    border-color: rgba(198, 241, 157, 0.44);
-    color: #ffffff;
-  }
-  #login-modal .cockpit-subtile {
-    background: rgba(6, 15, 8, 0.72);
-    border: 1px solid rgba(198, 241, 157, 0.2);
-    color: #dce3dd;
-  }
-  @keyframes loginAuthPulseRing {
-    0% {
-      box-shadow:
-        0 0 0 0 rgba(198, 241, 157, 0.5),
-        0 8px 20px -6px rgba(198, 241, 157, 0.34);
-    }
-    70% {
-      box-shadow:
-        0 0 0 9px rgba(198, 241, 157, 0),
-        0 10px 24px -4px rgba(198, 241, 157, 0.42);
-    }
-    100% {
-      box-shadow:
-        0 0 0 0 rgba(198, 241, 157, 0),
-        0 8px 20px -6px rgba(198, 241, 157, 0.34);
-    }
-  }
-  @keyframes loginAuthBorderBreath {
-    0%, 100% {
-      opacity: 0.42;
-      transform: scale(1);
-    }
-    50% {
-      opacity: 0.88;
-      transform: scale(1.015, 1.09);
-    }
-  }
-  #login-modal .login-auth-btn {
-    position: relative;
-    isolation: isolate;
-  }
-  #login-modal .login-auth-btn[data-authenticating="true"] {
-    opacity: 0.96;
-    cursor: progress;
-    animation: loginAuthPulseRing 1.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  }
-  #login-modal .login-auth-btn[data-authenticating="true"]::after {
-    content: "";
-    position: absolute;
-    inset: -4px;
-    border-radius: calc(0.75rem + 4px);
-    border: 1.5px solid rgba(198, 241, 157, 0.58);
-    pointer-events: none;
-    animation: loginAuthBorderBreath 1.65s ease-in-out infinite;
-  }
-
-  .cockpit-toast-enter {
-    animation: cockpitToastIn 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-
-  .cockpit-tooltip-enter {
-    animation: cockpitTooltipPop 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-
-  /* Alethia Architectural Top Bar (Translucent across all themes & modes) */
-  .cockpit-topbar {
-    background: var(--surface-topbar);
-    border: 1px solid var(--border-hairline);
-    border-radius: 16px;
-    box-shadow: var(--ui-shadow);
-    backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.15);
-    -webkit-backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.15);
-    transition: border-color 200ms ease, box-shadow 200ms ease, background-color 200ms ease;
-  }
-  [data-theme="dark"] .cockpit-topbar,
-  .dark .cockpit-topbar {
-    background: var(--surface-topbar);
-    border-color: var(--border-hairline);
-  }
-
-  /* Alethia Editorial Hero Command Deck (Translucent Light Mineral <-> Translucent Dark Obsidian) */
-  .cockpit-hero {
-    position: relative;
-    overflow: hidden;
-    min-width: 0;
-    max-width: 100%;
-    color: var(--text-primary);
-    background-color: var(--surface-hero-bg);
-    background-image:
-      radial-gradient(560px circle at 92% -12%, var(--surface-hero-grad-a), transparent 62%),
-      radial-gradient(420px circle at 6% 112%, var(--surface-hero-grad-b), transparent 56%),
-      radial-gradient(var(--surface-hero-dot) 1px, transparent 1px);
-    background-size: 100% 100%, 100% 100%, 24px 24px;
-    border: 1px solid var(--border-hairline);
-    border-radius: 22px;
-    box-shadow: var(--ui-shadow);
-    backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.15);
-    -webkit-backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.15);
-    transition: background-color 240ms ease, border-color 240ms ease, box-shadow 240ms ease, color 200ms ease;
-  }
-  [data-theme="dark"] .cockpit-hero,
-  .dark .cockpit-hero {
-    color: var(--text-primary);
-    background-color: var(--surface-hero-bg);
-    border-color: var(--border-strong);
-    box-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(198, 241, 157, 0.06);
-  }
-
-  /* Adaptive glass pill inside Alethia Hero */
-  .alethia-hero-chip {
-    min-width: 0;
-    max-width: 100%;
-    background: rgba(245, 244, 242, 0.85);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-primary);
-    border-radius: 10px;
-    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
-  }
-  .alethia-hero-chip:hover {
-    background: #eaf7de;
-    border-color: #9bd86b;
-    color: #144d23;
-  }
-  [data-theme="dark"] .alethia-hero-chip,
-  .dark .alethia-hero-chip {
-    background: rgba(245, 244, 242, 0.06);
-    border: 1px solid rgba(198, 241, 157, 0.18);
-    color: #e9ece7;
-  }
-  [data-theme="dark"] .alethia-hero-chip:hover,
-  .dark .alethia-hero-chip:hover {
-    background: rgba(198, 241, 157, 0.14);
-    border-color: rgba(198, 241, 157, 0.42);
-    color: #c6f19d;
-  }
-
-  /* Alethia Section Micro-Tag (Adaptive Light Botanical -> Dark Electric Lime) */
-  .cockpit-tag-lime {
-    display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
-    background-color: #e5f8d3;
-    border: 1px solid #9bd86b;
-    color: #144d23;
-    border-radius: 4px;
-    padding: 0.18rem 0.55rem;
-    font-family: var(--font-mono);
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    line-height: 1.25;
-    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
-  }
-  [data-theme="dark"] .cockpit-tag-lime,
-  .dark .cockpit-tag-lime {
-    background-color: #c6f19d;
-    border-color: #c6f19d;
-    color: #0f1f10;
+    gap: 0.55rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.8125rem;
+    font-weight: 450;
+    color: var(--text-secondary);
+    text-align: start;
+    cursor: pointer;
+    transition: background-color 100ms ease, color 100ms ease;
   }
 
-  /* Signature Alethia Hairline Button with Nested Square Lime Badge (alethia_1.png & alethia_3.png) */
-  .cockpit-btn-alethia {
-    display: inline-flex;
+  .ui-dropdown-item:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .ui-dropdown-item-active {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Native details/summary progressive disclosure */
+  .ui-mobile-group > summary,
+  details.ui-disclosure > summary {
+    list-style: none;
+  }
+  .ui-mobile-group > summary::-webkit-details-marker,
+  details.ui-disclosure > summary::-webkit-details-marker {
+    display: none;
+  }
+  details.ui-disclosure::details-content {
+    overflow: clip;
+    contain: layout;
+  }
+  details.ui-disclosure {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background-color: var(--bg-surface);
+  }
+  details.ui-disclosure > summary {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    border-radius: 10px;
-    padding: 0.4rem 0.45rem 0.4rem 0.9rem;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
+    padding: 0.65rem 0.9rem;
+    font-size: 0.8125rem;
     font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    transition: background-color 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
-  }
-  .cockpit-btn-alethia-dark {
-    background: rgba(245, 244, 242, 0.05);
-    border: 1px solid rgba(198, 241, 157, 0.32);
-    color: #f5f4f2;
-  }
-  .cockpit-btn-alethia-dark:hover:not(:disabled) {
-    background: rgba(198, 241, 157, 0.12);
-    border-color: rgba(198, 241, 157, 0.62);
-  }
-  .cockpit-btn-alethia-surface {
-    background: var(--bg-surface);
-    border: 1px solid var(--border-strong);
     color: var(--text-primary);
+    cursor: pointer;
   }
-  .cockpit-btn-alethia-surface:hover:not(:disabled) {
-    border-color: #1e6b38;
-    background: #f5f9f0;
-  }
-  [data-theme="dark"] .cockpit-btn-alethia-surface:hover:not(:disabled),
-  .dark .cockpit-btn-alethia-surface:hover:not(:disabled) {
-    border-color: rgba(198, 241, 157, 0.48);
-    background: rgba(198, 241, 157, 0.08);
-  }
-  .cockpit-btn-alethia-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.75rem;
-    height: 1.75rem;
-    border-radius: 6px;
-    background-color: #1e6b38;
-    color: #ffffff;
-    flex-shrink: 0;
-    transition: background-color 180ms ease, color 180ms ease;
-  }
-  [data-theme="dark"] .cockpit-btn-alethia-icon,
-  .dark .cockpit-btn-alethia-icon {
-    background-color: #c6f19d;
-    color: #0f1f10;
+  details.ui-disclosure > summary:hover {
+    background-color: var(--bg-hover);
   }
 
-  /* Clean Editorial Bento Surface (Translucent Glass + Gestalt Encierro con borde mineral fino) */
-  .cockpit-bento {
-    min-width: 0;
-    max-width: 100%;
-    background-color: var(--surface-bento, var(--bg-surface));
-    border: 1px solid var(--border-hairline);
-    border-radius: 18px;
-    box-shadow: var(--ui-shadow);
-    backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.12);
-    -webkit-backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.12);
-    transition: box-shadow 240ms ease, border-color 220ms ease, background-color 220ms ease;
+  /* Shared structural surface classes (rebuilt flat, crisp, zero glassmorphism/neon) */
+  .cockpit-shell {
+    width: 100%;
+    max-width: 1600px;
+    margin-inline: auto;
+    padding-inline: clamp(0.75rem, 1.5vw, 1.25rem);
   }
-  @media (hover: hover) {
-    .cockpit-bento:hover {
-      border-color: var(--border-strong);
-      box-shadow: var(--ui-shadow-strong);
-    }
-    [data-theme="dark"] .cockpit-bento:hover,
-    .dark .cockpit-bento:hover {
-      border-color: var(--border-strong);
-    }
+
+  .cockpit-bento {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    min-width: 0;
   }
 
   .cockpit-subtile {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
     min-width: 0;
-    max-width: 100%;
-    background-color: var(--surface-subtile, var(--bg-subtle));
-    border: 1px solid var(--border-hairline);
-    border-radius: 12px;
-    backdrop-filter: blur(calc(var(--surface-blur, 14px) * 0.65));
-    -webkit-backdrop-filter: blur(calc(var(--surface-blur, 14px) * 0.65));
-    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
-  }
-  [data-theme="dark"] .cockpit-subtile,
-  .dark .cockpit-subtile {
-    border-color: var(--border-hairline);
   }
 
   .cockpit-segmented {
-    min-width: 0;
-    max-width: 100%;
-    background-color: var(--surface-segmented, var(--bg-surface));
-    border: 1px solid var(--border-hairline);
-    border-radius: 16px;
-    box-shadow: var(--ui-shadow);
-    backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.12);
-    -webkit-backdrop-filter: blur(var(--surface-blur, 14px)) saturate(1.12);
-    transition: box-shadow 220ms ease, border-color 220ms ease;
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 3px;
   }
 
-  /* Barra superior de subapartados autoajustable: jamás recorta ni oculta pestañas al estrechar la ventana */
   .cockpit-subtabs-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: stretch;
-    gap: clamp(0.25rem, 0.55vw, 0.45rem);
-    padding: clamp(0.3rem, 0.65vw, 0.45rem);
+    gap: 3px;
     width: 100%;
     max-width: 100%;
   }
@@ -622,928 +359,111 @@
     flex: 1 1 auto;
     min-width: 0;
     max-width: 100%;
-    min-height: clamp(34px, min(5.4dvh, 4.8vw), 44px);
-    padding: clamp(0.32rem, 0.65dvh, 0.5rem) clamp(0.55rem, 1.1vw, 0.9rem);
-    font-size: clamp(0.6875rem, 0.7vw + 0.42rem, 0.8125rem);
-    gap: clamp(0.3rem, 0.5vw, 0.5rem);
+    min-height: 34px;
+    padding: 0.35rem 0.7rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.75rem;
+    gap: 0.35rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    cursor: pointer;
   }
 
-  /* Contenedores de altura fluida sincronizados al alto y ancho de la ventana */
+  .cockpit-btn-accent {
+    background-color: var(--accent);
+    color: var(--accent-ink);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: opacity 120ms ease;
+  }
+  .cockpit-btn-accent:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .cockpit-pill-emerald {
+    background-color: color-mix(in srgb, var(--ok) 12%, transparent);
+    color: var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
+  }
+  .cockpit-pill-amber {
+    background-color: color-mix(in srgb, var(--warn) 12%, transparent);
+    color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+  .cockpit-pill-cyan,
+  .cockpit-pill-blue,
+  .cockpit-pill-lime {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .cockpit-pill-rose {
+    background-color: color-mix(in srgb, var(--danger) 12%, transparent);
+    color: var(--danger);
+    border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+  }
+  .cockpit-pill-slate {
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+
   .cockpit-chart-compact {
     height: clamp(86px, 13.8dvh, 144px);
   }
   .cockpit-chart-medium {
-    height: clamp(124px, 22dvh, 232px);
+    height: clamp(180px, 26dvh, 260px);
   }
-  .cockpit-chart-tall {
-    height: clamp(152px, 27dvh, 304px);
+  .cockpit-chart-hero {
+    height: clamp(210px, 32dvh, 320px);
   }
-  .cockpit-chart-modal {
-    height: clamp(172px, 35dvh, 420px);
+  .cockpit-modal-surface {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-menu);
   }
-  .cockpit-map-box {
-    height: clamp(230px, 46dvh, 560px);
+  .cockpit-toast {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-menu);
   }
-  .cockpit-manual-frame {
-    height: clamp(260px, 68dvh, 860px);
-  }
-  .cockpit-scroll-panel {
-    max-height: clamp(120px, 30dvh, 280px);
-  }
-
-  /* Alethia Floating Dock (Translucent Light Mineral Glass <-> Translucent Dark Obsidian Glass) */
-  .cockpit-dock {
-    background: var(--surface-dock);
-    border: 1px solid var(--border-hairline);
-    border-radius: 20px;
-    box-shadow: 0 14px 36px -10px rgba(15, 31, 16, 0.16), 0 2px 8px -2px rgba(15, 31, 16, 0.06);
-    backdrop-filter: blur(calc(var(--surface-blur, 14px) + 4px)) saturate(1.18);
-    -webkit-backdrop-filter: blur(calc(var(--surface-blur, 14px) + 4px)) saturate(1.18);
-    transition: background-color 240ms ease, box-shadow 240ms ease, border-color 240ms ease;
-  }
-  [data-theme="dark"] .cockpit-dock,
-  .dark .cockpit-dock {
-    background: var(--surface-dock);
-    border-color: var(--border-strong);
-    box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(198, 241, 157, 0.08);
-  }
-
-  /* Active Pill inside Subtabs / Segmented Controls */
-  .cockpit-tab-active {
-    background: #e5f8d3;
-    border: 1px solid #9bd86b;
-    color: #0f1f10;
-    transition: all 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  [data-theme="dark"] .cockpit-tab-active,
-  .dark .cockpit-tab-active {
-    background: rgba(198, 241, 157, 0.16);
-    border-color: rgba(198, 241, 157, 0.46);
-    color: #c6f19d;
-  }
-
-  /* Active Pill inside the Floating Dock (Light Soft Botanical <-> Dark Electric Lime) */
-  .cockpit-dock .cockpit-tab-active {
-    background: #e5f8d3;
-    border: 1px solid #9bd86b;
-    color: #0f1f10;
-    box-shadow: 0 4px 12px -4px rgba(30, 107, 56, 0.2);
-  }
-  [data-theme="dark"] .cockpit-dock .cockpit-tab-active,
-  .dark .cockpit-dock .cockpit-tab-active {
-    background: #c6f19d;
-    border: 1px solid #d5eebc;
-    color: #0f1f10;
-    box-shadow: 0 4px 14px -4px rgba(198, 241, 157, 0.45);
-  }
-
   .cockpit-progress-fill {
-    position: relative;
-    overflow: hidden;
-    transition: width 580ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms ease;
+    background-color: var(--accent);
   }
-  .cockpit-progress-fill::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.22) 50%, rgba(255, 255, 255, 0.04) 100%);
-    pointer-events: none;
+  .cockpit-morph-pill {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
   }
-
-  /* Primary Alethia Action CTA */
-  .cockpit-btn-accent {
-    background: #0f1f10;
-    border: 1px solid #1e3a20;
-    color: #c6f19d;
-    box-shadow: 0 6px 16px -4px rgba(15, 31, 16, 0.28);
-    transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
-  }
-  .cockpit-btn-accent:hover:not(:disabled) {
-    background: #172e19;
-    border-color: rgba(198, 241, 157, 0.45);
-    box-shadow: 0 10px 22px -6px rgba(15, 31, 16, 0.38);
-  }
-  [data-theme="dark"] .cockpit-btn-accent,
-  .dark .cockpit-btn-accent {
-    background: #c6f19d;
-    border-color: #d5eebc;
-    color: #0f1f10;
-    box-shadow: 0 6px 18px -4px rgba(198, 241, 157, 0.26);
-  }
-  [data-theme="dark"] .cockpit-btn-accent:hover:not(:disabled),
-  .dark .cockpit-btn-accent:hover:not(:disabled) {
-    background: #d5eebc;
-  }
-
-  .cockpit-btn-wol {
-    background: #eaf7de;
-    border: 1px solid #9bd86b;
-    color: #144d23;
-    transition: background-color 180ms ease, border-color 180ms ease;
-  }
-  .cockpit-btn-wol:hover:not(:disabled) {
-    background: #daf2c4;
-  }
-  [data-theme="dark"] .cockpit-btn-wol,
-  .dark .cockpit-btn-wol {
-    background: rgba(198, 241, 157, 0.14);
-    border-color: rgba(198, 241, 157, 0.38);
-    color: #c6f19d;
-  }
-  [data-theme="dark"] .cockpit-btn-wol:hover:not(:disabled),
-  .dark .cockpit-btn-wol:hover:not(:disabled) {
-    background: rgba(198, 241, 157, 0.24);
-  }
-
-  .cockpit-btn-off {
-    background: #fef2f2;
-    border: 1px solid #fca5a5;
-    color: #b91c1c;
-    transition: background-color 180ms ease, border-color 180ms ease;
-  }
-  .cockpit-btn-off:hover:not(:disabled) {
-    background: #fee2e2;
-  }
-  [data-theme="dark"] .cockpit-btn-off,
-  .dark .cockpit-btn-off {
-    background: rgba(127, 29, 29, 0.42);
-    border-color: rgba(251, 113, 133, 0.48);
-    color: #fda4af;
-  }
-  [data-theme="dark"] .cockpit-btn-off:hover:not(:disabled),
-  .dark .cockpit-btn-off:hover:not(:disabled) {
-    background: rgba(127, 29, 29, 0.65);
-  }
-
-  /* Semantic Pills — Zeus Vision Simplified Palette (High Contrast Light & Dark) */
-  .cockpit-pill-lime {
-    background: #c6f19d;
-    border: 1px solid #a2d972;
-    color: #0f1f10;
-  }
-  [data-theme="dark"] .cockpit-pill-lime,
-  .dark .cockpit-pill-lime {
-    background: #c6f19d;
-    border-color: #d5eebc;
-    color: #0f1f10;
-  }
-
-  .cockpit-pill-cyan {
-    background: #e9f6de;
-    border: 1px solid #a8dc7a;
-    color: #164f27;
-  }
-  [data-theme="dark"] .cockpit-pill-cyan,
-  .dark .cockpit-pill-cyan {
-    background: rgba(198, 241, 157, 0.14);
-    border-color: rgba(198, 241, 157, 0.36);
-    color: #c6f19d;
-  }
-
-  .cockpit-pill-emerald {
-    background: #e6f5ee;
-    border: 1px solid #7bd1a8;
-    color: #0f5132;
-  }
-  [data-theme="dark"] .cockpit-pill-emerald,
-  .dark .cockpit-pill-emerald {
-    background: rgba(16, 185, 129, 0.16);
-    border-color: rgba(94, 234, 212, 0.36);
-    color: #86efac;
-  }
-
-  .cockpit-pill-violet {
-    background: #eef0fb;
-    border: 1px solid #c2c8f2;
-    color: #3730a3;
-  }
-  [data-theme="dark"] .cockpit-pill-violet,
-  .dark .cockpit-pill-violet {
-    background: rgba(99, 102, 241, 0.18);
-    border-color: rgba(165, 180, 252, 0.38);
-    color: #c7d2fe;
-  }
-
-  .cockpit-pill-amber {
-    background: #fef3c7;
-    border: 1px solid #f5c95c;
-    color: #92400e;
-  }
-  [data-theme="dark"] .cockpit-pill-amber,
-  .dark .cockpit-pill-amber {
-    background: rgba(180, 83, 9, 0.28);
-    border-color: rgba(251, 191, 36, 0.44);
-    color: #fcd34d;
-  }
-
-  .cockpit-pill-red,
-  .cockpit-pill-rose {
-    background: #fef2f2;
-    border: 1px solid #fca5a5;
-    color: #b91c1c;
-  }
-  [data-theme="dark"] .cockpit-pill-red,
-  .dark .cockpit-pill-red,
-  [data-theme="dark"] .cockpit-pill-rose,
-  .dark .cockpit-pill-rose {
-    background: rgba(127, 29, 29, 0.42);
-    border-color: rgba(251, 113, 133, 0.45);
-    color: #fda4af;
-  }
-
-  /* Contenedor fluido de ancho completo alineado entre barra superior y contenido */
-  .cockpit-shell {
-    width: 100%;
-    margin-left: auto;
-    margin-right: auto;
-    padding-left: clamp(0.65rem, 1.8vw, 2.25rem);
-    padding-right: clamp(0.65rem, 1.8vw, 2.25rem);
-  }
-  [data-tv="true"] .cockpit-shell {
-    padding-left: max(1.5rem, 2.5vw);
-    padding-right: max(1.5rem, 2.5vw);
-  }
-
-  /* Rejilla automática multi-columna fluida proporcional al viewport */
-  .cockpit-auto-grid {
-    --cockpit-grid-min: clamp(235px, 21vw, 320px);
-    display: grid;
-    gap: clamp(0.55rem, 1.15vw, 1rem);
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--cockpit-grid-min)), 1fr));
-    align-items: stretch;
-  }
-  .cockpit-auto-grid > * {
-    min-width: 0;
-  }
-
-  /* Rejilla automática multi-columna fluida para tarjetas de red, contenedores y dispositivos */
-  .cockpit-auto-grid-cards {
-    --cockpit-card-min: clamp(275px, 24vw, 370px);
-    display: grid;
-    gap: clamp(0.5rem, 1vw, 0.9rem);
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--cockpit-card-min)), 1fr));
-    align-items: stretch;
-  }
-  .cockpit-auto-grid-cards > * {
-    min-width: 0;
-  }
-
-  /* Rejilla fluida para núcleos CPU */
-  .cockpit-cores-grid {
-    display: grid;
-    gap: clamp(0.35rem, 0.7vw, 0.55rem);
-    grid-template-columns: repeat(auto-fit, minmax(clamp(46px, 5.2vw, 66px), 1fr));
+  .cockpit-hero-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
   }
 }
 
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-/* Leaflet integration fixes under Tailwind Preflight */
-.leaflet-container {
-  font-family: var(--font-sans);
-  z-index: 1;
-}
-.cockpit-map-hit-target {
-  cursor: pointer !important;
-}
-.cockpit-map-count-badge {
-  pointer-events: none;
-}
-.leaflet-popup-content-wrapper,
-.leaflet-popup-tip {
-  background: rgba(255, 255, 255, 0.97);
-  color: #0f1f10;
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(15, 31, 16, 0.14);
-  box-shadow: 0 14px 32px rgba(15, 31, 16, 0.16);
-}
-.leaflet-popup-content {
-  margin: 12px 14px;
-}
-[data-theme="dark"] .leaflet-popup-content-wrapper,
-[data-theme="dark"] .leaflet-popup-tip,
-html.dark .leaflet-popup-content-wrapper,
-html.dark .leaflet-popup-tip {
-  background: rgba(15, 31, 16, 0.96);
-  color: #f5f4f2;
-  border-color: rgba(198, 241, 157, 0.24);
-  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.6);
-}
-[data-theme="dark"] .leaflet-popup-close-button,
-html.dark .leaflet-popup-close-button {
-  color: #9ba89c !important;
-}
-[data-theme="dark"] .leaflet-popup-close-button:hover,
-html.dark .leaflet-popup-close-button:hover {
-  color: #c6f19d !important;
-}
-.leaflet-tooltip {
-  background: rgba(255, 255, 255, 0.96);
-  color: #0f1f10;
-  border: 1px solid rgba(15, 31, 16, 0.16);
-  border-radius: 10px;
-  padding: 4px 9px;
-  font-size: 11px;
-  font-weight: 600;
-  box-shadow: 0 8px 20px rgba(15, 31, 16, 0.14);
-}
-[data-theme="dark"] .leaflet-tooltip,
-html.dark .leaflet-tooltip {
-  background: rgba(15, 31, 16, 0.95);
-  color: #f5f4f2;
-  border: 1px solid rgba(198, 241, 157, 0.32);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
-}
-.cockpit-osm-dark-fallback .leaflet-tile-pane {
-  filter: invert(100%) hue-rotate(140deg) brightness(86%) contrast(94%);
+/* Dense summary strip on Overview */
+.ui-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 1px;
+  background-color: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
 }
 
-/* Android TV / Leanback D-Pad Focus Ring & Overscan Safe Scrolling */
-[data-tv="true"] {
-  scroll-padding-top: 76px;
-  scroll-padding-bottom: 48px;
-}
-
-[data-tv="true"] :focus-visible,
-[data-tv="true"] [role="button"]:focus {
-  outline: 3px solid #c6f19d !important;
-  outline-offset: 3px !important;
-  box-shadow: 0 0 0 6px rgba(198, 241, 157, 0.28) !important;
-  scroll-margin-block: 84px;
-}
-
-[data-paused="true"] *,
-[data-paused="true"] *::before,
-[data-paused="true"] *::after {
-  animation-play-state: paused !important;
+.ui-summary-cell {
+  background-color: var(--bg-surface);
+  padding: 0.85rem 1rem;
+  min-width: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cockpit-live-dot,
-  .cockpit-live-ring::after,
-  .cockpit-modal-enter,
-  .cockpit-toast-enter,
-  .cockpit-tooltip-enter,
-  .cockpit-hero,
-  .cockpit-progress-fill::after,
-  #login-modal .login-auth-btn[data-authenticating="true"],
-  #login-modal .login-auth-btn[data-authenticating="true"]::after {
-    animation: none !important;
-  }
-  .cockpit-bento,
-  .cockpit-subtile,
-  .cockpit-dock,
-  .cockpit-segmented,
-  .cockpit-btn-accent,
-  .cockpit-btn-alethia,
-  .cockpit-btn-wol,
-  .cockpit-btn-off,
-  .cockpit-progress-fill {
-    transition: none !important;
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }
-
-/* ============================================================================
- * MOTOR DE TEMAS ESPACIALES (Schema v2):
- * Superficies (frosted / beveled / sharp / rounded), acentos por tema
- * y reubicación espacial de menús en escritorio con adaptación limpia en móvil.
- * ============================================================================ */
-
-/* 1. Unificación cromática dinámica para temas distintos a Alethia Matrix */
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-tab-active,
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-dock .cockpit-tab-active {
-  background: var(--accent) !important;
-  border-color: var(--accent) !important;
-  color: #090c12 !important;
-  box-shadow: 0 4px 16px -4px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-btn-accent {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #090c12;
-  box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--accent) 42%, transparent);
-}
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-btn-accent:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-tag-lime,
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-pill-lime {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #090c12;
-}
-
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-btn-alethia-icon {
-  background-color: var(--accent);
-  color: #090c12;
-}
-
-html:not([data-cockpit-theme-id="alethia-matrix"]) .cockpit-pill-cyan {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
-  color: var(--accent);
-}
-
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-tab-active,
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-btn-accent,
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-tag-lime,
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-pill-lime,
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-btn-alethia-icon {
-  color: #ffffff !important;
-}
-
-/* Contraste garantizado para botones activos de navegación en las 6 interfaces y todos los temas */
-.cockpit-nav-btn-active {
-  color: #0f1f10;
-}
-html[data-cockpit-theme-id="alethia-matrix"][data-theme="dark"] .cockpit-topbar .cockpit-nav-btn-active {
-  color: #c6f19d;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-nav-btn-active {
-  color: #001d35;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-nav-btn-active {
-  color: #c2e7ff;
-}
-html[data-cockpit-theme-id="navidad-escarcha"][data-theme="light"] .cockpit-nav-btn-active,
-html[data-cockpit-theme-id="gta-vi"] .cockpit-nav-btn-active {
-  color: #ffffff;
-}
-
-/* 2. Acabado Hielo / Escarcha Cristalina (Navidad · Escarcha Invernal) */
-html[data-cockpit-surface="frosted"] .cockpit-bento,
-html[data-cockpit-surface="frosted"] .cockpit-topbar,
-html[data-cockpit-surface="frosted"] .cockpit-hero,
-html[data-cockpit-surface="frosted"] .cockpit-dock,
-html[data-cockpit-surface="frosted"] .cockpit-segmented {
-  border-radius: var(--panel-radius, 20px);
-  background-image:
-    linear-gradient(
-      145deg,
-      color-mix(in srgb, var(--frost-highlight, rgba(255, 255, 255, 0.72)) 26%, transparent) 0%,
-      transparent 42%,
-      color-mix(in srgb, var(--accent-blue, #7dd3fc) 11%, transparent) 100%
-    );
-  box-shadow:
-    inset 0 1px 0 var(--frost-highlight, rgba(255, 255, 255, 0.65)),
-    inset 0 0 24px rgba(186, 230, 253, 0.16),
-    var(--ui-shadow);
-}
-html[data-cockpit-surface="frosted"] .cockpit-subtile {
-  border-radius: 14px;
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--frost-highlight, #ffffff) 48%, transparent);
-}
-
-/* 3. Acabado HUD Biselado Netrunner (Cyberpunk 2077) */
-html[data-cockpit-surface="beveled"] .cockpit-bento,
-html[data-cockpit-surface="beveled"] .cockpit-hero,
-html[data-cockpit-surface="beveled"] .cockpit-topbar,
-html[data-cockpit-surface="beveled"] .cockpit-segmented {
-  border-radius: 2px;
-  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
-  box-shadow:
-    inset 3px 0 0 var(--accent, #fcee09),
-    0 12px 28px -8px rgba(0, 0, 0, 0.72);
-}
-html[data-cockpit-surface="beveled"] .cockpit-subtile {
-  border-radius: 2px;
-  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
-}
-html[data-cockpit-surface="beveled"] .cockpit-dock {
-  border-radius: 2px;
-  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
-  border-color: var(--accent, #fcee09);
-  box-shadow: 0 0 24px -6px rgba(252, 238, 9, 0.34), inset 0 0 0 1px rgba(0, 240, 255, 0.25);
-}
-html[data-cockpit-surface="beveled"] h1,
-html[data-cockpit-surface="beveled"] h2,
-html[data-cockpit-surface="beveled"] h3,
-html[data-cockpit-surface="beveled"] .font-display {
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-/* 4. Acabado Recto Táctico (GTA III, GTA: San Andreas, GTA IV, GTA V) */
-html[data-cockpit-surface="sharp"] .cockpit-bento,
-html[data-cockpit-surface="sharp"] .cockpit-topbar,
-html[data-cockpit-surface="sharp"] .cockpit-hero,
-html[data-cockpit-surface="sharp"] .cockpit-segmented,
-html[data-cockpit-surface="sharp"] .cockpit-dock {
-  border-radius: var(--panel-radius, 2px);
-}
-html[data-cockpit-surface="sharp"] .cockpit-subtile {
-  border-radius: 2px;
-}
-html[data-cockpit-theme-id="gta-san-andreas"] h1,
-html[data-cockpit-theme-id="gta-san-andreas"] h2,
-html[data-cockpit-theme-id="gta-san-andreas"] .font-display,
-html[data-cockpit-theme-id="gta-iii"] h1,
-html[data-cockpit-theme-id="gta-iii"] h2,
-html[data-cockpit-theme-id="gta-v"] h1,
-html[data-cockpit-theme-id="gta-v"] h2 {
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
-}
-
-/* 5. Reflejo Neón Sutil para Vice City y GTA VI */
-html[data-cockpit-theme-id="gta-vice-city"] .cockpit-bento,
-html[data-cockpit-theme-id="gta-vice-city"] .cockpit-topbar,
-html[data-cockpit-theme-id="gta-vice-city"] .cockpit-dock {
-  box-shadow:
-    0 12px 32px -10px rgba(0, 0, 0, 0.68),
-    0 0 22px -10px rgba(255, 79, 216, 0.34);
-}
-html[data-cockpit-theme-id="gta-vi"] .cockpit-bento,
-html[data-cockpit-theme-id="gta-vi"] .cockpit-topbar,
-html[data-cockpit-theme-id="gta-vi"] .cockpit-dock {
-  box-shadow:
-    0 14px 36px -10px rgba(0, 0, 0, 0.66),
-    0 0 24px -10px rgba(255, 77, 141, 0.28);
-}
-
-/* 6. Reubicación Espacial y Densidad del Escenario para las 6 Interfaces (100 % compatible con todos los temas) */
-@media (min-width: 768px) {
-  html[data-cockpit-layout="left-hud"] .cockpit-stage-wrap {
-    padding-left: clamp(204px, 16.5vw, 240px);
-    padding-bottom: 1.75rem;
-  }
-  html[data-cockpit-layout="left-sidebar"] .cockpit-stage-wrap {
-    padding-left: clamp(216px, 17vw, 252px);
-    padding-bottom: 1.75rem;
-  }
-  html[data-cockpit-layout="right-rail"] .cockpit-stage-wrap {
-    padding-right: clamp(204px, 16vw, 238px);
-    padding-bottom: 1.75rem;
-  }
-  html[data-cockpit-layout="top-bar"] .cockpit-stage-wrap,
-  html[data-cockpit-layout="top-tabs"] .cockpit-stage-wrap {
-    padding-bottom: 1.75rem;
-  }
-  html[data-cockpit-layout="corner-dock"] .cockpit-stage-wrap {
-    padding-bottom: 5.75rem;
-  }
-}
-
-/* Interfaz 3: Cockpit Táctico GTA VI — geometría y realce adaptable a cualquier tema */
-html[data-cockpit-interface="tactical-corner"] .cockpit-topbar {
-  border-bottom: 2px solid var(--accent);
-}
-html[data-cockpit-interface="tactical-corner"] .cockpit-dock {
-  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-  box-shadow:
-    0 18px 42px -12px rgba(0, 0, 0, 0.45),
-    0 0 24px -10px color-mix(in srgb, var(--accent) 38%, transparent);
-}
-
-/* Interfaz 4: Barra Superior Compacta — ancho útil total y cabecera condensada */
-html[data-cockpit-interface="top-command"] .cockpit-stage-wrap {
-  max-width: min(1760px, 100%);
-}
-
-/* Interfaz 5: Vista Dividida Modular — énfasis sobre el lienzo y borde de raíl derecho */
-html[data-cockpit-interface="right-modular"] .cockpit-dock {
-  border-left: 2px solid color-mix(in srgb, var(--accent) 40%, var(--border-hairline));
-}
-
-/* Interfaz 6: Modo Kiosco / Cuadrícula Densa — máxima telemetría visible */
-html[data-cockpit-density="dense"] .cockpit-stage-wrap {
-  max-width: 100%;
-  padding-top: 0.5rem;
-  padding-left: 0.75rem;
-  padding-right: 0.75rem;
-}
-@media (min-width: 768px) {
-  html[data-cockpit-density="dense"] .cockpit-stage-wrap {
-    padding-bottom: 1rem;
-  }
-}
-html[data-cockpit-density="dense"] .cockpit-topbar {
-  padding-top: 0.35rem;
-  padding-bottom: 0.35rem;
-}
-html[data-cockpit-density="dense"] .cockpit-bento {
-  padding: 0.85rem !important;
-}
-html[data-cockpit-density="dense"] .cockpit-hero {
-  padding: 1rem 1.25rem !important;
-}
-html[data-cockpit-density="dense"] .cockpit-subtile {
-  padding: 0.55rem 0.75rem !important;
-}
-html[data-cockpit-density="dense"] table td,
-html[data-cockpit-density="dense"] table th {
-  padding-top: 0.4rem;
-  padding-bottom: 0.4rem;
-}
-
-/* ============================================================================
- * GOOGLE MATERIAL DESIGN 3 (MATERIAL YOU) — Fidelidad Estricta a M3 Spec
- * Jerarquía tonal opaca (sin blur), elevación M3, indicador píldora Secondary
- * Container, botones pill Filled/Tonal, chips 8dp y tipografía Roboto.
- * ============================================================================ */
-html[data-cockpit-theme-id="material-you"] body {
-  font-family: 'Roboto', system-ui, -apple-system, sans-serif;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  -webkit-font-smoothing: antialiased;
-}
-
-html[data-cockpit-theme-id="material-you"] h1,
-html[data-cockpit-theme-id="material-you"] h2,
-html[data-cockpit-theme-id="material-you"] h3,
-html[data-cockpit-theme-id="material-you"] .font-display {
-  font-family: 'Plus Jakarta Sans', 'Roboto', system-ui, sans-serif;
-  letter-spacing: -0.012em;
-  text-transform: none;
-}
-
-/* Superficies tonales M3 opacas (cero glassmorphism/blur) */
-html[data-cockpit-theme-id="material-you"] .cockpit-bento,
-html[data-cockpit-theme-id="material-you"] .cockpit-hero,
-html[data-cockpit-theme-id="material-you"] .cockpit-topbar,
-html[data-cockpit-theme-id="material-you"] .cockpit-dock,
-html[data-cockpit-theme-id="material-you"] .cockpit-subtile,
-html[data-cockpit-theme-id="material-you"] .cockpit-segmented {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-/* Tarjetas M3 (Outlined / Elevated Tonal Card — 24px corner radius) */
-html[data-cockpit-theme-id="material-you"] .cockpit-bento {
-  border-radius: 24px;
-  background: var(--surface-bento);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--ui-shadow);
-  transition: box-shadow 200ms cubic-bezier(0.2, 0, 0, 1), border-color 200ms cubic-bezier(0.2, 0, 0, 1), background-color 200ms cubic-bezier(0.2, 0, 0, 1);
-}
-html[data-cockpit-theme-id="material-you"] .cockpit-bento:hover {
-  box-shadow: var(--ui-shadow-strong);
-}
-
-/* Hero M3 (Extra-Large Tonal Surface Container Low — 28px) */
-html[data-cockpit-theme-id="material-you"] .cockpit-hero {
-  border-radius: 28px;
-  background: var(--surface-hero-bg);
-  background-image: linear-gradient(135deg, var(--surface-hero-grad-a) 0%, var(--surface-hero-grad-b) 100%);
-  border: 1px solid var(--border-hairline);
-  box-shadow: none;
-}
-
-/* Subtiles internos M3 (Surface Container Low — 16px) */
-html[data-cockpit-theme-id="material-you"] .cockpit-subtile {
-  border-radius: 16px;
-  background: var(--surface-subtile);
-  border: 1px solid transparent;
-}
-
-/* Top App Bar M3 plana y limpia */
-html[data-cockpit-theme-id="material-you"] .cockpit-topbar {
-  border-radius: 0 0 20px 20px;
-  background: var(--surface-topbar);
-  border-bottom: 1px solid var(--border-hairline);
-  box-shadow: none;
-}
-
-/* Navigation Drawer / Rail (escritorio) y Navigation Bar (móvil) con indicador píldora M3 */
-html[data-cockpit-theme-id="material-you"] .cockpit-dock {
-  background: var(--surface-dock);
-  border: 1px solid var(--border-hairline);
-  border-radius: 28px;
-  box-shadow: var(--ui-shadow);
-}
-
-/* Indicador activo M3: Secondary Container Pill (#C2E7FF / #004A77) con tinta On-Secondary Container */
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-tab-active,
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-dock .cockpit-tab-active {
-  background: #c2e7ff !important;
-  border-color: transparent !important;
-  color: #001d35 !important;
-  border-radius: 9999px !important;
-  font-weight: 600 !important;
-  box-shadow: none !important;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-tab-active,
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-dock .cockpit-tab-active {
-  background: #004a77 !important;
-  border-color: transparent !important;
-  color: #c2e7ff !important;
-  border-radius: 9999px !important;
-  font-weight: 600 !important;
-  box-shadow: none !important;
-}
-
-/* Botón Filled Primary M3 (Full Pill, Google Blue #0B57D0 / #A8C7FA) */
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-accent {
-  background: #0b57d0 !important;
-  border-color: transparent !important;
-  color: #ffffff !important;
-  border-radius: 9999px !important;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  box-shadow: none !important;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-accent:hover:not(:disabled) {
-  background: #0842a0 !important;
-  filter: none;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 1px 3px 1px rgba(0, 0, 0, 0.14) !important;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-accent {
-  background: #a8c7fa !important;
-  border-color: transparent !important;
-  color: #062e6f !important;
-  border-radius: 9999px !important;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  box-shadow: none !important;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-accent:hover:not(:disabled) {
-  background: #d3e3fd !important;
-  filter: none;
-}
-
-/* Chips y badges M3 (Primary Container tonal, 8px / full-pill) */
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-tag-lime,
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-pill-lime {
-  background: #d3e3fd !important;
-  border-color: transparent !important;
-  color: #041e49 !important;
-  border-radius: 8px;
-  font-weight: 500;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-tag-lime,
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-pill-lime {
-  background: #0842a0 !important;
-  border-color: transparent !important;
-  color: #d3e3fd !important;
-  border-radius: 8px;
-  font-weight: 500;
-}
-
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-pill-cyan {
-  background: #e8f0fe !important;
-  border-color: #c2e7ff !important;
-  color: #0b57d0 !important;
-  border-radius: 8px;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-pill-cyan {
-  background: #004a77 !important;
-  border-color: transparent !important;
-  color: #c2e7ff !important;
-  border-radius: 8px;
-}
-
-/* Icon button tonal M3 */
-html[data-cockpit-theme-id="material-you"][data-theme="light"] .cockpit-btn-alethia-icon {
-  background-color: #d3e3fd !important;
-  color: #041e49 !important;
-  border-radius: 9999px;
-}
-html[data-cockpit-theme-id="material-you"][data-theme="dark"] .cockpit-btn-alethia-icon {
-  background-color: #0842a0 !important;
-  color: #d3e3fd !important;
-  border-radius: 9999px;
-}
-
-/* Segmented Button M3 (Full pill container con contorno Outline) */
-html[data-cockpit-theme-id="material-you"] .cockpit-segmented {
-  border-radius: 9999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-bento);
-  padding: 3px;
-}
-
-/* Barras de progreso lineales M3 (4px track con esquinas redondeadas) */
-html[data-cockpit-theme-id="material-you"] .cockpit-progress-fill {
-  border-radius: 9999px;
-}
-
-/* Foco accesible estilo Google Material 3 */
-html[data-cockpit-theme-id="material-you"] :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* === Modern Web Guidance: Tarjetas de Dispositivos (Container Queries) y Divulgación Progresiva (<details>) === */
-.cockpit-device-card {
-  container-type: inline-size;
-}
-
-@container (min-width: 420px) {
-  .cockpit-device-card .cockpit-device-meta-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (max-width: 419px) {
-  .cockpit-device-card .cockpit-device-meta-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.cockpit-provenance-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.25;
-  padding: 0.16rem 0.48rem;
-  border-radius: 9999px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-}
-
-.cockpit-provenance-chip--native {
-  border-color: rgba(21, 128, 61, 0.28);
-  background: rgba(21, 128, 61, 0.08);
-  color: var(--ok);
-}
-
-[data-theme="dark"] .cockpit-provenance-chip--native,
-.dark .cockpit-provenance-chip--native {
-  border-color: rgba(198, 241, 157, 0.26);
-  background: rgba(198, 241, 157, 0.09);
-  color: #c6f19d;
-}
-
-.cockpit-provenance-chip--estimate {
-  border-color: rgba(180, 83, 9, 0.30);
-  background: rgba(180, 83, 9, 0.09);
-  color: var(--warn);
-}
-
-[data-theme="dark"] .cockpit-provenance-chip--estimate,
-.dark .cockpit-provenance-chip--estimate {
-  border-color: rgba(251, 191, 36, 0.30);
-  background: rgba(251, 191, 36, 0.10);
-  color: #fbbf24;
-}
-
-details.cockpit-disclosure > summary {
-  list-style: none;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  user-select: none;
-}
-
-details.cockpit-disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-details.cockpit-disclosure > summary::before {
-  content: "";
-  inline-size: 0.65rem;
-  block-size: 0.65rem;
-  flex-shrink: 0;
-  border-right: 1.75px solid currentColor;
-  border-bottom: 1.75px solid currentColor;
-  transform: rotate(-45deg) translate(-1px, -1px);
-  opacity: 0.75;
-}
-
-details.cockpit-disclosure[open] > summary::before {
-  transform: rotate(45deg) translate(-1px, -1px);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  details.cockpit-disclosure > summary::before {
-    transition: transform 0.2s ease;
-  }
-
-  details.cockpit-disclosure::details-content {
-    transition: block-size, content-visibility, display;
-    transition-duration: 0.25s;
-    transition-timing-function: ease-out;
-    transition-behavior: allow-discrete;
-  }
-}
-
-details.cockpit-disclosure::details-content {
-  interpolate-size: allow-keywords;
-  overflow: clip;
-  contain: layout;
-}
-
-details.cockpit-disclosure:not([open])::details-content {
-  block-size: 0;
-}
-
-

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { LayoutGroup, motion } from 'motion/react';
 import {
   AlertTriangle,
   Battery,
@@ -16,18 +16,15 @@ import {
   Globe,
   HardDrive,
   KeyRound,
-  Languages,
   Laptop,
   Lock,
   Maximize2,
   Minimize2,
   Minus,
   Moon,
-  Palette,
   RefreshCw,
   RotateCcw,
   ScrollText,
-  Search,
   Server,
   ShieldCheck,
   Smartphone,
@@ -41,7 +38,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { COCKPIT_SPRING, MorphPill, ViewStage } from './MotionPrimitives';
+import { MorphPill, ViewStage } from './MotionPrimitives';
 import { ServiceConsoleView } from './ServiceConsoleView';
 import { NativeClientLogsView } from './NativeClientLogsView';
 import {
@@ -62,34 +59,13 @@ import { apiFetchJson, detectNativeEnvironment, sendUbuntuWindowAction } from '.
 import { formatBytes, getDisplayVersionString } from '../utils/formatters';
 import { getCanonicalDisplayVersion, getCanonicalVersion, resolveDecoupledNativeVersion } from '../utils/version';
 import { useI18n } from '../i18n';
-import { resolveThemeLocalizedText, useThemeCatalog } from '../themes';
-import { ThemeNavPosition } from '../themes/types';
+type MoreSubTab = 'updates' | 'console' | 'native-logs' | 'devices' | 'manual' | 'dex' | 'ubuntu';
 
-function getThemeLayoutLabelKey(pos?: ThemeNavPosition): string {
-  switch (pos) {
-    case 'left-hud':
-      return 'themes.layout_left_hud';
-    case 'left-sidebar':
-      return 'themes.layout_left_sidebar';
-    case 'right-rail':
-      return 'themes.layout_right_rail';
-    case 'top-bar':
-      return 'themes.layout_top_bar';
-    case 'top-tabs':
-      return 'themes.layout_top_tabs';
-    case 'corner-dock':
-      return 'themes.layout_corner_dock';
-    default:
-      return 'themes.layout_bottom_dock';
-  }
-}
-
-type MoreSubTab = 'updates' | 'themes' | 'console' | 'native-logs' | 'devices' | 'manual' | 'dex' | 'ubuntu';
 
 function resolveMoreSubTab(hint?: string): MoreSubTab | undefined {
   if (!hint) return undefined;
   const h = hint.toLowerCase();
-  if (['themes', 'temas', 'apariencia', 'appearance', 'matrix'].includes(h)) return 'themes';
+  if (['themes', 'temas', 'apariencia', 'appearance', 'matrix'].includes(h)) return 'updates';
   if (['console', 'consola', 'terminal', 'shell', 'stdout'].includes(h)) return 'console';
   if (['native-logs', 'logs-nativos', 'client-logs', 'app-logs', 'logs-apps'].includes(h)) return 'native-logs';
   if (['updates', 'actualizaciones', 'logs', 'sistema', 'version', 'settings', 'ajustes', 'health', 'salud'].includes(h)) return 'updates';
@@ -123,23 +99,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onNotify,
   onSubTabChange,
 }) => {
-  const { locale, supportedLocales, localeNames, otaSource, isSyncingLanguages, setLocale, syncFromGitHub, t } = useI18n();
-  const {
-    themes: themeCatalog,
-    interfaces: interfaceCatalog,
-    activeThemeId,
-    activeInterfaceId,
-    selectTheme,
-    selectInterface,
-    otaSource: themesOtaSource,
-    syncedAt: themesSyncedAt,
-    packVersion: themesPackVersion,
-    packFile: themesPackFile,
-    isModeLocked,
-    getThemeBackdropUrl,
-    isSyncingThemes,
-    syncThemesFromGitHub,
-  } = useThemeCatalog();
+  const { locale, t } = useI18n();
   const { isUbuntuNative, isAndroidNative } = detectNativeEnvironment();
   const installedAndroidVersion = useMemo(() => {
     if (!isAndroidNative || typeof window === 'undefined') return '';
@@ -156,36 +116,6 @@ export const MoreView: React.FC<MoreViewProps> = ({
     onSubTabChange?.(id);
   };
   const manualIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [langPickerOpen, setLangPickerOpen] = useState(false);
-  const [langSearch, setLangSearch] = useState('');
-  const langPickerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!langPickerOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLangPickerOpen(false);
-    };
-    const onPointerDown = (e: MouseEvent) => {
-      if (langPickerRef.current && !langPickerRef.current.contains(e.target as Node)) {
-        setLangPickerOpen(false);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onPointerDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onPointerDown);
-    };
-  }, [langPickerOpen]);
-
-  const filteredLocales = useMemo(() => {
-    const q = langSearch.trim().toLowerCase();
-    if (!q) return supportedLocales;
-    return supportedLocales.filter((loc) => {
-      const displayName = (localeNames[loc] || loc).toLowerCase();
-      return loc.toLowerCase().includes(q) || displayName.includes(q);
-    });
-  }, [langSearch, supportedLocales, localeNames]);
 
   useEffect(() => {
     try {
@@ -567,9 +497,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ force: true }),
     });
-    // Sincronizar también el diccionario de idiomas y el catálogo de temas directamente desde GitHub
-    void syncFromGitHub();
-    void syncThemesFromGitHub();
+    // Sin sincronización manual de temas/idioma (i18n 100 % automática del sistema)
     setInstallingUpdate(false);
     if (res.data?.output) setUpdateOutput(res.data.output);
     if (res.data?.version_info) {
@@ -928,7 +856,6 @@ export const MoreView: React.FC<MoreViewProps> = ({
         <div className="cockpit-segmented cockpit-subtabs-bar">
           {[
             { id: 'updates' as const, label: t('more.subtabs.updates'), icon: <GitCommit className="h-4 w-4" /> },
-            { id: 'themes' as const, label: t('more.subtabs.themes'), icon: <Palette className="h-4 w-4" /> },
             { id: 'console' as const, label: t('more.subtabs.console'), icon: <Terminal className="h-4 w-4" /> },
             { id: 'native-logs' as const, label: t('more.subtabs.native_logs'), icon: <ScrollText className="h-4 w-4" /> },
             { id: 'devices' as const, label: t('more.subtabs.devices'), icon: <ShieldCheck className="h-4 w-4" /> },
@@ -967,185 +894,36 @@ export const MoreView: React.FC<MoreViewProps> = ({
       {/* 1. Actualizaciones y aspecto (Selector de Tema Claro/Oscuro e Idioma integrado aquí) */}
       {subTab === 'updates' && (
         <div className="space-y-4">
-          {/* Theme & Spreadsheet Dictionary Switcher */}
-          <section className="cockpit-bento p-5">
-            <div className="flex flex-col gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
+          {/* Clean Appearance Control (Language is fully automatic from OS/Browser) */}
+          <section className="cockpit-bento p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
                   {t('more.appearance_title')}
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[var(--text-muted)]">
                   {t('more.appearance_desc')}
                 </p>
               </div>
-              <LayoutGroup id="theme-switcher">
-                <div
-                  className={`cockpit-subtile inline-flex items-center gap-1 p-1 shrink-0 ${
-                    isModeLocked ? 'opacity-65' : ''
-                  }`}
-                  title={isModeLocked ? t('themes.locked_atmosphere_hint') : undefined}
-                >
-                  {(['light', 'dark'] as const).map((mode) => {
-                    const active = theme === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        disabled={isModeLocked}
-                        onClick={() => onChangeTheme(mode)}
-                        className={`relative inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors ${
-                          isModeLocked ? 'cursor-not-allowed' : 'cursor-pointer'
-                        } ${
-                          active
-                            ? 'text-sky-700 dark:text-sky-300'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                        }`}
-                      >
-                        {active && <MorphPill layoutId="theme-switcher-pill" className="rounded-lg" />}
-                        <span className="relative z-10 inline-flex items-center gap-2">
-                          {isModeLocked && active ? (
-                            <Lock className="h-3.5 w-3.5 opacity-80" />
-                          ) : mode === 'light' ? (
-                            <Sun className="h-4 w-4" />
-                          ) : (
-                            <Moon className="h-4 w-4" />
-                          )}
-                          <span>{mode === 'light' ? t('more.theme_light') : t('more.theme_dark')}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </LayoutGroup>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="inline-flex items-center gap-1.5 font-display text-sm font-semibold text-slate-900 dark:text-white">
-                    <Languages className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                    <span>{t('more.language_label')}</span>
-                  </h3>
-                  <span className="cockpit-pill-cyan rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold">
-                    {t('more.language_columns_count', { count: supportedLocales.length })}
-                  </span>
-                  <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold">
-                    {otaSource === 'github' ? t('more.language_ota_github') : t('more.language_ota_local')}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t('more.language_desc')}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  data-testid="sync-languages-btn"
-                  disabled={isSyncingLanguages}
-                  onClick={async () => {
-                    const res = await syncFromGitHub();
-                    if (res.ok) {
-                      onNotify(t('more.language_synced', { count: res.localesCount }));
-                    } else {
-                      onNotify(t('more.language_sync_error'), true);
-                    }
-                  }}
-                  className="cockpit-subtile inline-flex min-h-[38px] items-center gap-1.5 px-3 text-xs font-semibold text-slate-700 hover:text-sky-700 disabled:opacity-60 dark:text-slate-200 dark:hover:text-sky-300 transition-colors"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isSyncingLanguages ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingLanguages ? t('more.language_syncing') : t('more.language_sync_btn')}</span>
-                </button>
-                <div ref={langPickerRef} className="relative w-full sm:w-auto">
-                  <button
-                    type="button"
-                    data-testid="language-picker-btn"
-                    aria-haspopup="listbox"
-                    aria-expanded={langPickerOpen}
-                    aria-label={t('more.language_select_aria')}
-                    onClick={() => {
-                      setLangPickerOpen((o) => !o);
-                      setLangSearch('');
-                    }}
-                    className="cockpit-subtile inline-flex min-h-[40px] w-full sm:w-auto sm:min-w-[200px] items-center justify-between gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-sky-400/70 dark:text-slate-100"
-                  >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <span className="cockpit-pill-cyan rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
-                        {locale}
-                      </span>
-                      <span className="truncate">{localeNames[locale] || locale.toUpperCase()}</span>
-                    </span>
-                    <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${langPickerOpen ? 'rotate-180' : ''}`} />
-                  </button>
-
-                  <AnimatePresence>
-                    {langPickerOpen && (
-                      <motion.div
-                        data-cockpit-scroll-contain="true"
-                        initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 4, scale: 0.98 }}
-                        transition={COCKPIT_SPRING}
-                        className="cockpit-bento absolute left-0 right-0 sm:left-auto sm:right-0 z-40 mt-2 sm:w-[clamp(240px,26vw,340px)] overflow-hidden p-2.5 shadow-2xl"
-                      >
-                        <div className="relative">
-                          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                          <input
-                            type="search"
-                            data-testid="language-search-input"
-                            value={langSearch}
-                            onChange={(e) => setLangSearch(e.target.value)}
-                            placeholder={t('more.language_search_placeholder')}
-                            autoFocus
-                            className="cockpit-subtile min-h-[36px] w-full pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-sky-500 dark:text-white"
-                          />
-                        </div>
-                        <div
-                          role="listbox"
-                          aria-label={t('more.language_label')}
-                          data-cockpit-scroll-contain="true"
-                          className="cockpit-scroll-panel mt-2 space-y-1 overflow-y-auto overscroll-contain pr-0.5"
-                        >
-                          {filteredLocales.length === 0 ? (
-                            <p className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                              {t('more.language_no_results', { query: langSearch })}
-                            </p>
-                          ) : (
-                            filteredLocales.map((loc) => {
-                              const active = locale === loc;
-                              return (
-                                <button
-                                  key={loc}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={active}
-                                  data-lang-option={loc}
-                                  onClick={() => {
-                                    setLocale(loc);
-                                    setLangPickerOpen(false);
-                                    setLangSearch('');
-                                  }}
-                                  className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                    active
-                                      ? 'cockpit-pill-cyan font-semibold'
-                                      : 'text-slate-700 hover:bg-slate-100/80 dark:text-slate-200 dark:hover:bg-slate-800/70'
-                                  }`}
-                                >
-                                  <span className="flex items-center gap-2 min-w-0">
-                                    <span className="cockpit-subtile inline-flex w-8 shrink-0 items-center justify-center rounded-md py-0.5 font-mono text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
-                                      {loc}
-                                    </span>
-                                    <span className="truncate">{localeNames[loc] || loc.toUpperCase()}</span>
-                                  </span>
-                                  {active && <Check className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />}
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
+              <div className="cockpit-subtile inline-flex items-center gap-1 p-1 shrink-0">
+                {(['light', 'dark'] as const).map((mode) => {
+                  const active = theme === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onChangeTheme(mode)}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {mode === 'light' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                      <span>{mode === 'light' ? t('more.theme_light') : t('more.theme_dark')}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>
@@ -1818,647 +1596,6 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   </p>
                 )}
               </div>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* 1b. Selector de Interfaces + Catálogo de Temas Visuales (100 % combinables y sincronizados) */}
-      {subTab === 'themes' && (
-        <div className="space-y-4">
-          {/* Bloque A: Selector de Interfaces (6 disposiciones compatibles con todos los temas) */}
-          <section className="cockpit-bento p-5" data-testid="interface-selector-section">
-            <div className="flex flex-col gap-2 pb-4 border-b border-slate-200/70 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                    {t('more.interfaces.title')}
-                  </h2>
-                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    {interfaceCatalog.length} · {t('more.interfaces.synced_server')}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {t('more.interfaces.subtitle')}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {interfaceCatalog.map((iface) => {
-                const isIfaceActive = iface.id === activeInterfaceId;
-                const ifaceName = t(iface.nameKey);
-                const ifaceDesc = t(iface.descKey);
-                const isDensePreview = iface.density === 'dense';
-                return (
-                  <button
-                    key={iface.id}
-                    type="button"
-                    data-testid={`interface-card-${iface.id}`}
-                    onClick={() => {
-                      selectInterface(iface.id);
-                      onNotify(`${t('more.interfaces.active_badge')}: ${ifaceName}`);
-                    }}
-                    className={`cockpit-subtile group flex flex-col justify-between gap-3 p-3.5 text-left transition-all cursor-pointer ${
-                      isIfaceActive
-                        ? 'ring-2 ring-[var(--accent)] border-[var(--accent)]'
-                        : 'hover:border-[var(--accent)]/50'
-                    }`}
-                  >
-                    <div className="space-y-2.5 w-full">
-                      {/* Mini-esquema estructural coloreado en vivo con el tema activo */}
-                      <div
-                        className="relative h-24 w-full overflow-hidden rounded-xl border p-2"
-                        style={{
-                          backgroundColor: 'var(--bg-canvas)',
-                          borderColor: isIfaceActive ? 'var(--accent)' : 'var(--border-hairline)',
-                        }}
-                      >
-                        {/* Cabecera superior */}
-                        <div
-                          className={`mx-auto mb-1.5 flex items-center justify-between rounded px-1.5 ${
-                            isDensePreview ? 'h-2.5' : 'h-3.5'
-                          }`}
-                          style={{
-                            backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                            border: '1px solid var(--border-hairline)',
-                            borderBottom:
-                              iface.id === 'tactical-corner'
-                                ? '2px solid var(--accent)'
-                                : '1px solid var(--border-hairline)',
-                          }}
-                        >
-                          <span className="h-1 w-8 rounded-full" style={{ backgroundColor: 'var(--text-primary)', opacity: 0.7 }} />
-                          <span className="h-1.5 w-3 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
-                        </div>
-
-                        {/* Navegación superior (top-command / kiosk-dense) */}
-                        {(iface.navPosition === 'top-tabs' || iface.navPosition === 'top-bar') && (
-                          <div
-                            className={`mb-1.5 grid grid-cols-5 gap-1 rounded px-1 py-0.5 ${
-                              isDensePreview ? 'h-2.5' : 'h-3.5'
-                            }`}
-                            style={{
-                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                              border: '1px solid var(--border-hairline)',
-                            }}
-                          >
-                            <span className="rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
-                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                          </div>
-                        )}
-
-                        {/* Cuerpo principal con posible barra izquierda o derecha */}
-                        <div className="flex h-[calc(100%-22px)] gap-1.5">
-                          {iface.navPosition === 'left-sidebar' && (
-                            <div
-                              className="flex w-7 shrink-0 flex-col gap-1 rounded p-1"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                                border: '1px solid var(--border-hairline)',
-                              }}
-                            >
-                              <span className="h-2 w-full rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
-                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            </div>
-                          )}
-
-                          <div
-                            className={`grid flex-1 ${
-                              isDensePreview ? 'grid-cols-3 gap-1' : 'grid-cols-2 gap-1.5'
-                            }`}
-                          >
-                            <div
-                              className="rounded border"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                                borderColor: 'var(--border-hairline)',
-                              }}
-                            />
-                            <div
-                              className="rounded border"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                                borderColor: 'var(--border-hairline)',
-                              }}
-                            />
-                            {isDensePreview && (
-                              <div
-                                className="rounded border"
-                                style={{
-                                  backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                                  borderColor: 'var(--border-hairline)',
-                                }}
-                              />
-                            )}
-                          </div>
-
-                          {iface.navPosition === 'right-rail' && (
-                            <div
-                              className="flex w-6 shrink-0 flex-col gap-1 rounded p-1"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                                border: '1px solid var(--border-hairline)',
-                                borderLeft: '2px solid var(--accent)',
-                              }}
-                            >
-                              <span className="h-2 w-full rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
-                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                              <span className="h-1.5 w-full rounded-sm opacity-30" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Dock inferior centrado (editorial-dock) */}
-                        {iface.navPosition === 'bottom-dock' && (
-                          <div
-                            className="absolute bottom-1.5 left-1/2 flex h-3.5 w-24 -translate-x-1/2 items-center justify-around rounded-full px-1.5"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                              border: '1px solid var(--border-strong)',
-                            }}
-                          >
-                            <span className="h-1.5 w-4 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
-                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="h-1.5 w-2 rounded-full opacity-35" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                          </div>
-                        )}
-
-                        {/* Dock táctico en esquina inferior izquierda (tactical-corner GTA VI) */}
-                        {iface.navPosition === 'corner-dock' && (
-                          <div
-                            className="absolute bottom-1.5 left-2 flex h-3.5 items-center gap-1 rounded-lg px-1.5"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-solid, var(--bg-surface))',
-                              border: '1.5px solid var(--accent)',
-                            }}
-                          >
-                            <span className="h-1.5 w-4 rounded-sm" style={{ backgroundColor: 'var(--accent)' }} />
-                            <span className="h-1.5 w-2 rounded-sm opacity-40" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                            <span className="h-1.5 w-2 rounded-sm opacity-40" style={{ backgroundColor: 'var(--text-secondary)' }} />
-                          </div>
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
-                            {ifaceName}
-                          </h3>
-                          {isIfaceActive && (
-                            <span className="cockpit-pill-lime inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold shrink-0">
-                              <Check className="h-3 w-3" />
-                              <span>{t('more.interfaces.active_badge')}</span>
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                          {ifaceDesc}
-                        </p>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Bloque B: Selector de Temas Visuales */}
-          <section className="cockpit-bento p-5">
-            <div className="flex flex-col gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="inline-flex items-center gap-2 font-display text-base font-semibold text-slate-900 dark:text-white">
-                    <Palette className="h-4 w-4 text-[var(--accent)]" />
-                    <span>{t('more.themes.visual_section_title')}</span>
-                  </h2>
-                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    {t('themes.count_badge', { count: themeCatalog.length })} · {t('themes.pack_badge', { ver: themesPackVersion || '2.0.0' })} · {themesOtaSource === 'github' ? t('themes.ota_github') : t('themes.ota_local')}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {t('more.themes.visual_section_subtitle')}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <LayoutGroup id="themes-tab-mode-switcher">
-                  <div
-                    className={`cockpit-subtile inline-flex items-center gap-1 p-1 ${
-                      isModeLocked ? 'opacity-65' : ''
-                    }`}
-                    title={isModeLocked ? t('themes.locked_atmosphere_hint') : undefined}
-                  >
-                    {(['light', 'dark'] as const).map((modeOpt) => {
-                      const active = theme === modeOpt;
-                      return (
-                        <button
-                          key={modeOpt}
-                          type="button"
-                          disabled={isModeLocked}
-                          onClick={() => onChangeTheme(modeOpt)}
-                          className={`relative inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
-                            isModeLocked
-                              ? 'cursor-not-allowed'
-                              : 'cursor-pointer'
-                          } ${
-                            active
-                              ? 'text-[var(--accent)]'
-                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                          }`}
-                        >
-                          {active && <MorphPill layoutId="themes-tab-mode-pill" className="rounded-lg" />}
-                          <span className="relative z-10 inline-flex items-center gap-1.5">
-                            {isModeLocked && active ? (
-                              <Lock className="h-3 w-3 opacity-80" />
-                            ) : modeOpt === 'light' ? (
-                              <Sun className="h-3.5 w-3.5" />
-                            ) : (
-                              <Moon className="h-3.5 w-3.5" />
-                            )}
-                            <span>{modeOpt === 'light' ? t('more.theme_light') : t('more.theme_dark')}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </LayoutGroup>
-
-                <button
-                  type="button"
-                  data-testid="sync-themes-btn"
-                  disabled={isSyncingThemes}
-                  onClick={async () => {
-                    const res = await syncThemesFromGitHub();
-                    if (res.ok) {
-                      onNotify(t('themes.synced_ok', { count: res.count }));
-                    } else {
-                      onNotify(t('themes.sync_error'), true);
-                    }
-                  }}
-                  className="cockpit-btn-accent inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isSyncingThemes ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingThemes ? t('themes.syncing') : t('themes.sync_btn')}</span>
-                </button>
-              </div>
-            </div>
-
-            {isModeLocked && (
-              <div className="mt-3 cockpit-subtile flex items-center gap-2 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
-                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                <span>{t('themes.locked_atmosphere_hint')}</span>
-              </div>
-            )}
-
-            <div className="mt-4 cockpit-auto-grid-cards">
-              {themeCatalog.map((item) => {
-                const isActive = item.id === activeThemeId;
-                const itemName = resolveThemeLocalizedText(item.name, locale, item.id);
-                const itemDesc = resolveThemeLocalizedText(item.description, locale, '');
-                const backdropUrl = getThemeBackdropUrl(item);
-                const navPos: ThemeNavPosition = item.layout?.navPosition || 'bottom-dock';
-                const layoutLabel = t(getThemeLayoutLabelKey(navPos));
-                const isLockedAtmosphere = item.colorModePolicy === 'locked-dark' || item.colorModePolicy === 'locked-light';
-                const effectType = item.backgroundEffect?.type || 'none';
-                const isAnimated = effectType !== 'none';
-
-                const lightPrev = item.preview?.light || {
-                  canvas: item.tokens.light['--bg-canvas'] || '#eaf2e6',
-                  surface: item.tokens.light['--surface-bento'] || 'rgba(255,255,255,0.50)',
-                  accent: item.tokens.light['--accent'] || '#1e6b38',
-                  rain: item.backgroundEffect?.light?.headColor || '#1e6b38',
-                };
-                const darkPrev = item.preview?.dark || {
-                  canvas: item.tokens.dark['--bg-canvas'] || '#061007',
-                  surface: item.tokens.dark['--surface-bento'] || 'rgba(11,23,13,0.75)',
-                  accent: item.tokens.dark['--accent'] || '#c6f19d',
-                  rain: item.backgroundEffect?.dark?.headColor || '#c6f19d',
-                };
-                const chartDarkPrimary = item.chartPalette?.dark?.primary || darkPrev.accent;
-                const chartDarkSecondary = item.chartPalette?.dark?.secondary || item.tokens.dark['--hud-accent-2'] || darkPrev.accent;
-
-                const renderMiniNavWireframe = (accentColor: string) => {
-                  if (navPos === 'left-hud' || navPos === 'left-sidebar') {
-                    return (
-                      <div
-                        aria-hidden="true"
-                        className="absolute left-1.5 top-2 bottom-2 z-20 flex w-2.5 flex-col justify-center gap-1 rounded-sm p-0.5"
-                        style={{ backgroundColor: 'rgba(6, 10, 14, 0.72)', border: `1px solid ${accentColor}88` }}
-                      >
-                        <span className="h-2 w-full rounded-[1px]" style={{ backgroundColor: accentColor }} />
-                        <span className="h-1.5 w-full rounded-[1px] bg-white/40" />
-                        <span className="h-1.5 w-full rounded-[1px] bg-white/40" />
-                        <span className="h-1.5 w-full rounded-[1px] bg-white/40" />
-                      </div>
-                    );
-                  }
-                  if (navPos === 'right-rail') {
-                    return (
-                      <div
-                        aria-hidden="true"
-                        className="absolute right-1.5 top-2 bottom-2 z-20 flex w-2.5 flex-col justify-center gap-1 rounded-full p-0.5"
-                        style={{ backgroundColor: 'rgba(14, 6, 26, 0.76)', border: `1px solid ${accentColor}99` }}
-                      >
-                        <span className="h-2 w-full rounded-full" style={{ backgroundColor: accentColor }} />
-                        <span className="h-1.5 w-full rounded-full bg-white/40" />
-                        <span className="h-1.5 w-full rounded-full bg-white/40" />
-                      </div>
-                    );
-                  }
-                  if (navPos === 'top-bar' || navPos === 'top-tabs') {
-                    return (
-                      <div
-                        aria-hidden="true"
-                        className="absolute left-2 right-2 top-1.5 z-20 flex h-2.5 items-center gap-1 px-1"
-                        style={{ backgroundColor: 'rgba(8, 10, 14, 0.78)', borderBottom: `1px solid ${accentColor}` }}
-                      >
-                        <span className="h-1 w-4" style={{ backgroundColor: accentColor }} />
-                        <span className="h-1 w-3 bg-white/45" />
-                        <span className="h-1 w-3 bg-white/45" />
-                        <span className="h-1 w-3 bg-white/45" />
-                      </div>
-                    );
-                  }
-                  if (navPos === 'corner-dock') {
-                    return (
-                      <div
-                        aria-hidden="true"
-                        className="absolute right-2 bottom-1.5 z-20 flex h-2.5 items-center gap-1 rounded-full px-1.5"
-                        style={{ backgroundColor: 'rgba(12, 8, 22, 0.80)', border: `1px solid ${accentColor}` }}
-                      >
-                        <span className="h-1 w-3 rounded-full" style={{ backgroundColor: accentColor }} />
-                        <span className="h-1 w-1.5 rounded-full bg-white/45" />
-                        <span className="h-1 w-1.5 rounded-full bg-white/45" />
-                      </div>
-                    );
-                  }
-                  return (
-                    <div
-                      aria-hidden="true"
-                      className="absolute left-1/2 bottom-1.5 z-20 flex h-2.5 -translate-x-1/2 items-center gap-1 rounded-full px-2"
-                      style={{ backgroundColor: 'rgba(10, 18, 12, 0.74)', border: `1px solid ${accentColor}88` }}
-                    >
-                      <span className="h-1 w-3 rounded-full" style={{ backgroundColor: accentColor }} />
-                      <span className="h-1 w-1.5 rounded-full bg-white/45" />
-                      <span className="h-1 w-1.5 rounded-full bg-white/45" />
-                    </div>
-                  );
-                };
-
-                return (
-                  <motion.div
-                    key={item.id}
-                    layout
-                    className={`cockpit-subtile flex flex-col justify-between gap-4 p-4 transition-all ${
-                      isActive ? 'ring-2 ring-[var(--accent)]' : ''
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      {/* Visual Preview Canvas: Cinematic Artwork for Game Themes / Dual Light+Dark for Dual Themes */}
-                      {isLockedAtmosphere && backdropUrl ? (
-                        <div
-                          className="relative h-28 overflow-hidden rounded-xl border border-black/15 dark:border-white/15"
-                          style={{ backgroundColor: darkPrev.canvas }}
-                        >
-                          <img
-                            src={backdropUrl}
-                            alt=""
-                            aria-hidden="true"
-                            loading="lazy"
-                            className="absolute inset-0 h-full w-full object-cover"
-                          />
-                          <div
-                            aria-hidden="true"
-                            className="absolute inset-0"
-                            style={{ backgroundColor: item.backdrop?.scrimDark || 'rgba(8, 10, 14, 0.42)' }}
-                          />
-                          {renderMiniNavWireframe(darkPrev.accent)}
-
-                          {/* Translucent HUD sample widget */}
-                          <div
-                            className={`relative z-10 flex h-full flex-col justify-between p-2.5 ${
-                              navPos === 'left-hud' || navPos === 'left-sidebar'
-                                ? 'pl-6'
-                                : navPos === 'right-rail'
-                                  ? 'pr-6'
-                                  : navPos === 'top-bar' || navPos === 'top-tabs'
-                                    ? 'pt-5'
-                                    : ''
-                            }`}
-                          >
-                            <div
-                              className="flex flex-1 flex-col justify-between rounded-lg border p-2 backdrop-blur-md"
-                              style={{
-                                backgroundColor: darkPrev.surface,
-                                borderColor: `${darkPrev.accent}55`,
-                                color: item.tokens.dark['--text-primary'] || '#f4f7f2',
-                              }}
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span
-                                  className="font-mono text-[9px] font-bold uppercase tracking-wider truncate"
-                                  style={{ color: darkPrev.accent }}
-                                >
-                                  {layoutLabel}
-                                </span>
-                                <span className="flex items-center gap-1 shrink-0">
-                                  <span
-                                    className="h-2 w-2 rounded-full"
-                                    style={{ backgroundColor: chartDarkPrimary }}
-                                  />
-                                  <span
-                                    className="h-2 w-2 rounded-full"
-                                    style={{ backgroundColor: chartDarkSecondary }}
-                                  />
-                                </span>
-                              </div>
-
-                              {/* Mini themed chart sparkline */}
-                              <svg viewBox="0 0 120 26" className="h-6 w-full overflow-visible" aria-hidden="true">
-                                <polyline
-                                  fill="none"
-                                  stroke={chartDarkSecondary}
-                                  strokeWidth="1.4"
-                                  strokeDasharray="3 2"
-                                  opacity="0.7"
-                                  points="0,20 20,17 42,19 66,12 88,15 120,9"
-                                />
-                                <polyline
-                                  fill="none"
-                                  stroke={chartDarkPrimary}
-                                  strokeWidth="2"
-                                  points="0,22 18,16 38,18 60,7 84,12 104,5 120,8"
-                                />
-                              </svg>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2">
-                          {[
-                            {
-                              key: 'light',
-                              label: t('themes.preview_light'),
-                              p: lightPrev,
-                              ink: item.tokens.light['--text-primary'] || '#0b1a0c',
-                              scrim: item.backdrop?.scrimLight,
-                            },
-                            {
-                              key: 'dark',
-                              label: t('themes.preview_dark'),
-                              p: darkPrev,
-                              ink: item.tokens.dark['--text-primary'] || '#f4f7f2',
-                              scrim: item.backdrop?.scrimDark,
-                            },
-                          ].map((sw) => (
-                            <div
-                              key={sw.key}
-                              className="relative h-28 overflow-hidden rounded-xl border border-black/10 dark:border-white/10 p-2"
-                              style={{ backgroundColor: sw.p.canvas }}
-                            >
-                              {backdropUrl && (
-                                <>
-                                  <img
-                                    src={backdropUrl}
-                                    alt=""
-                                    aria-hidden="true"
-                                    loading="lazy"
-                                    className="absolute inset-0 h-full w-full object-cover"
-                                  />
-                                  {sw.scrim && (
-                                    <div
-                                      aria-hidden="true"
-                                      className="absolute inset-0"
-                                      style={{ backgroundColor: sw.scrim }}
-                                    />
-                                  )}
-                                </>
-                              )}
-                              {effectType === 'matrix-telemetry' && (
-                                <div
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute inset-0 flex justify-around px-1.5 font-mono text-[8px] font-bold leading-tight opacity-85 select-none"
-                                  style={{ color: sw.p.rain || sw.p.accent }}
-                                >
-                                  <span className="flex flex-col">
-                                    <span>C</span><span>P</span><span>U</span><span>4</span><span>2</span><span>%</span>
-                                  </span>
-                                  <span className="flex flex-col pt-2">
-                                    <span>5</span><span>1</span><span>°</span><span>C</span><span>R</span><span>A</span>
-                                  </span>
-                                  <span className="flex flex-col">
-                                    <span>W</span><span>A</span><span>N</span><span>↓</span><span>8</span><span>M</span>
-                                  </span>
-                                  <span className="flex flex-col pt-1">
-                                    <span>I</span><span>O</span><span>1</span><span>2</span><span>M</span><span>S</span>
-                                  </span>
-                                </div>
-                              )}
-                              {effectType === 'snowfall' && (
-                                <div
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute inset-0 select-none"
-                                  style={{
-                                    backgroundImage:
-                                      'radial-gradient(circle, rgba(255,255,255,0.92) 1.5px, transparent 2px), radial-gradient(circle, rgba(224,242,254,0.8) 1px, transparent 1.5px)',
-                                    backgroundSize: '26px 26px, 18px 18px',
-                                    backgroundPosition: '4px 6px, 12px 14px',
-                                  }}
-                                />
-                              )}
-                              <div
-                                className="relative z-10 flex h-full flex-col justify-between rounded-lg border border-black/10 dark:border-white/20 p-2 backdrop-blur-md"
-                                style={{ backgroundColor: sw.p.surface, color: sw.ink }}
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="font-mono text-[9px] font-semibold uppercase tracking-wider opacity-85">
-                                    {sw.label}
-                                  </span>
-                                  <span
-                                    className="h-2.5 w-2.5 rounded-full"
-                                    style={{ backgroundColor: sw.p.accent }}
-                                  />
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className="h-1.5 flex-1 rounded-full opacity-85"
-                                    style={{ backgroundColor: sw.p.accent }}
-                                  />
-                                  <span className="h-1.5 w-5 rounded-full bg-current opacity-25" />
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                            {itemName}
-                          </h3>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="cockpit-subtile rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                              v{item.version || '1.0.0'}
-                            </span>
-                            <span className="cockpit-pill-cyan rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold">
-                              {isLockedAtmosphere ? t('themes.mode_native_badge') : t('themes.mode_dual_badge')}
-                            </span>
-                            {isAnimated && (
-                              <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold">
-                                {t('themes.animated_badge')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        {itemDesc && (
-                          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                            {itemDesc}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/80">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
-                        {layoutLabel} · {themesPackFile || 'themes-pack.rcpack.gz'}
-                      </span>
-                      {isActive ? (
-                        <span className="cockpit-pill-lime inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold shrink-0">
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{t('themes.active_badge')}</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            selectTheme(item.id);
-                            onNotify(t('themes.applied_toast', { name: itemName }));
-                          }}
-                          className="cockpit-btn-accent inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer shrink-0"
-                        >
-                          <span>{t('themes.apply_btn')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
-            </div>
-
-            <div className="mt-4 cockpit-subtile flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300">
-              <span>{t('themes.ota_hint')}</span>
-              {themesSyncedAt ? (
-                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {new Date(themesSyncedAt * 1000).toLocaleString()}
-                </span>
-              ) : null}
             </div>
           </section>
         </div>

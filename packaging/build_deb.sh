@@ -52,22 +52,14 @@ cp "$PROJECT_ROOT/desktop_app/native_theme.py" "$PKG_DIR/usr/lib/$PKG_NAME/nativ
 cp "$PROJECT_ROOT/desktop_app/native_charts.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_charts.py"
 cp "$PROJECT_ROOT/desktop_app/native_views.py" "$PKG_DIR/usr/lib/$PKG_NAME/native_views.py"
 cp "$PROJECT_ROOT/desktop_app/dex_controller.py" "$PKG_DIR/usr/lib/$PKG_NAME/dex_controller.py"
+cp "$PROJECT_ROOT/desktop_app/telemetry_sync.py" "$PKG_DIR/usr/lib/$PKG_NAME/telemetry_sync.py"
 if [ -f "$PROJECT_ROOT/i18n_catalog.py" ]; then
     cp "$PROJECT_ROOT/i18n_catalog.py" "$PKG_DIR/usr/lib/$PKG_NAME/i18n_catalog.py"
-fi
-if [ -f "$PROJECT_ROOT/themes_catalog.py" ]; then
-    cp "$PROJECT_ROOT/themes_catalog.py" "$PKG_DIR/usr/lib/$PKG_NAME/themes_catalog.py"
 fi
 if [ -f "$PROJECT_ROOT/i18n/dictionary.csv" ]; then
     mkdir -p "$PKG_DIR/usr/lib/$PKG_NAME/i18n"
     cp "$PROJECT_ROOT/i18n/dictionary.csv" "$PKG_DIR/usr/lib/$PKG_NAME/i18n/dictionary.csv"
     chmod 644 "$PKG_DIR/usr/lib/$PKG_NAME/i18n/dictionary.csv"
-fi
-if [ -d "$PROJECT_ROOT/themes" ]; then
-    mkdir -p "$PKG_DIR/usr/lib/$PKG_NAME/themes"
-    cp "$PROJECT_ROOT/themes/"*.json "$PKG_DIR/usr/lib/$PKG_NAME/themes/" 2>/dev/null || true
-    cp "$PROJECT_ROOT/themes/"*.rcpack.gz "$PKG_DIR/usr/lib/$PKG_NAME/themes/" 2>/dev/null || true
-    chmod 644 "$PKG_DIR/usr/lib/$PKG_NAME/themes/"*.json "$PKG_DIR/usr/lib/$PKG_NAME/themes/"*.rcpack.gz 2>/dev/null || true
 fi
 if [ -f "$PROJECT_ROOT/static/index.html" ]; then
     cp "$PROJECT_ROOT/static/index.html" "$PKG_DIR/usr/lib/$PKG_NAME/static/index.html"

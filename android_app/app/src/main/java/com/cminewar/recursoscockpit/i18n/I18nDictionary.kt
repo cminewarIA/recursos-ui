@@ -34,12 +34,21 @@ object I18nDictionary {
     var catalogRevision by mutableStateOf(0)
         private set
 
-    var activeLocaleOverride by mutableStateOf("")
-        private set
+    // Mantener propiedad de solo lectura por compatibilidad (siempre vacía: idioma 100% del sistema)
+    val activeLocaleOverride: String = ""
 
-    fun setActiveLocale(code: String) {
-        activeLocaleOverride = code.trim().lowercase(Locale.ROOT)
-        catalogRevision += 1
+    private fun resolveSystemLocale(context: Context, cat: Catalog): String {
+        val locales = context.resources.configuration.locales
+        for (i in 0 until locales.size()) {
+            val loc = locales.get(i) ?: continue
+            val lang = loc.language.orEmpty().lowercase(Locale.ROOT)
+            if (lang.isNotEmpty() && cat.flat.containsKey(lang)) return lang
+            val normalized = if (lang == "nb" || lang == "nn") "no" else lang
+            if (cat.flat.containsKey(normalized)) return normalized
+        }
+        val jvmLang = Locale.getDefault().language.orEmpty().lowercase(Locale.ROOT)
+        if (jvmLang.isNotEmpty() && cat.flat.containsKey(jvmLang)) return jvmLang
+        return if (cat.flat.containsKey("en")) "en" else cat.defaultLocale
     }
 
     private fun detectDelimiter(headerLine: String): Char {
@@ -318,14 +327,12 @@ object I18nDictionary {
         val snapRevision = catalogRevision
         if (snapRevision < 0) return key
         val cat = ensureLoaded(context)
-        val deviceLang = (
-            langOverride?.takeIf { it.isNotBlank() }
-                ?: activeLocaleOverride.takeIf { it.isNotBlank() }
-                ?: Locale.getDefault().language
-                ?: cat.defaultLocale
-            ).lowercase(Locale.ROOT)
-        val targetLang = if (cat.flat.containsKey(deviceLang)) deviceLang else cat.defaultLocale
+        val targetLang = langOverride?.takeIf { it.isNotBlank() && cat.flat.containsKey(it.lowercase(Locale.ROOT)) }
+            ?.lowercase(Locale.ROOT)
+            ?: resolveSystemLocale(context, cat)
+        val fallbackLoc = if (cat.flat.containsKey("en")) "en" else cat.defaultLocale
         var text = cat.flat[targetLang]?.get(key)
+            ?: cat.flat[fallbackLoc]?.get(key)
             ?: cat.flat[cat.defaultLocale]?.get(key)
             ?: fallback
             ?: key

@@ -3,8 +3,6 @@ import { FloatingTooltip, FloatingTooltipData } from './FloatingTooltip';
 import { formatRelativeIndexAge } from '../utils/formatters';
 import { TelemetryMetricKey, ThemeMode } from '../types/telemetry';
 import { useI18n } from '../i18n';
-import { useThemeCatalog } from '../themes';
-import { getActiveThemeChartPalette, getActiveThemeModeTokens } from '../themes/types';
 
 function withColorAlpha(color: string, alpha: number): string {
   const clamped = Math.max(0, Math.min(1, alpha));
@@ -441,31 +439,7 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
   showPeakBadge = true,
 }) => {
   const { t } = useI18n();
-  const { activeTheme } = useThemeCatalog();
-  const themeChartPalette = useMemo(
-    () => getActiveThemeChartPalette(activeTheme, theme),
-    [activeTheme, theme]
-  );
-  const themeModeTokens = useMemo(
-    () => getActiveThemeModeTokens(activeTheme, theme),
-    [activeTheme, theme]
-  );
-  const isCustomChartTheme = activeTheme.id !== 'alethia-matrix' && Boolean(themeChartPalette);
-
-  const themedSeries = useMemo(() => {
-    if (!isCustomChartTheme || !themeChartPalette) return series;
-    const slots = [
-      themeChartPalette.primary,
-      themeChartPalette.secondary,
-      themeChartPalette.tertiary,
-      themeChartPalette.quaternary,
-    ].filter((c): c is string => Boolean(c));
-    if (slots.length === 0) return series;
-    return series.map((s, idx) => ({
-      ...s,
-      color: slots[idx % slots.length] || s.color,
-    }));
-  }, [series, isCustomChartTheme, themeChartPalette]);
+  const themedSeries = series;
 
   const resolvedEmptyMessage = emptyMessage ?? t('charts.empty_collecting');
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -581,7 +555,6 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
   }, [themedSeries, size.width]);
 
   const resolvedMonoFont =
-    activeTheme.typography?.monoFont ||
     '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
   // Memoización del diseño de ejes, etiquetas de escala y rejilla temporal
@@ -766,34 +739,17 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
     ctx.clearRect(0, 0, w, h);
 
     const gridColor =
-      themeChartPalette?.grid ||
-      (theme === 'dark' ? 'rgba(198, 241, 157, 0.11)' : 'rgba(15, 31, 16, 0.09)');
+      theme === 'dark' ? 'rgba(240, 242, 245, 0.08)' : 'rgba(17, 19, 24, 0.08)';
     const topLineColor =
-      isCustomChartTheme && themeChartPalette?.averageLine
-        ? themeChartPalette.averageLine
-        : theme === 'dark'
-          ? 'rgba(198, 241, 157, 0.2)'
-          : 'rgba(15, 31, 16, 0.16)';
+      theme === 'dark' ? 'rgba(240, 242, 245, 0.16)' : 'rgba(17, 19, 24, 0.16)';
     const axisLabelColor =
-      isCustomChartTheme && themeModeTokens['--text-muted']
-        ? themeModeTokens['--text-muted']
-        : theme === 'dark'
-          ? 'rgba(158, 174, 159, 0.92)'
-          : 'rgba(95, 108, 97, 0.95)';
+      theme === 'dark' ? 'rgba(136, 145, 162, 0.95)' : 'rgba(107, 114, 128, 0.95)';
     const peakLabelColor =
-      isCustomChartTheme && themeChartPalette?.primary
-        ? themeChartPalette.primary
-        : theme === 'dark'
-          ? 'rgba(198, 241, 157, 0.98)'
-          : 'rgba(30, 107, 56, 0.98)';
+      theme === 'dark' ? '#58a6ff' : '#1f6feb';
     const crosshairColor =
-      isCustomChartTheme && themeChartPalette?.averageLine
-        ? themeChartPalette.averageLine
-        : theme === 'dark'
-          ? 'rgba(198, 241, 157, 0.55)'
-          : 'rgba(30, 107, 56, 0.45)';
-    const crispLines = themeChartPalette?.lineStyle === 'crisp';
-    const neonGlow = Boolean(themeChartPalette?.glow || themeChartPalette?.lineStyle === 'neon');
+      theme === 'dark' ? 'rgba(88, 166, 255, 0.5)' : 'rgba(31, 111, 235, 0.45)';
+    const crispLines = true;
+    const neonGlow = false;
 
     // Horizontal grid lines + Left/Right Y-axis scale labels
     ctx.font = fontAxis;
@@ -918,7 +874,7 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
       ctx.restore();
     }
 
-    const dotBgFill = themeModeTokens['--bg-surface-solid'] || (theme === 'dark' ? '#111f13' : '#ffffff');
+    const dotBgFill = theme === 'dark' ? '#14161b' : '#ffffff';
 
     // 2.5 Zeus Vision + Alethia: Dashed mean reference line (primary) & true global peak callout pill (all left-axis solid series)
     const solidLeftGeoms = computedSeriesGeometry.filter((g) => g.s.axis !== 'right' && !g.s.dashed && g.pts.length >= 2);
@@ -965,8 +921,7 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
         ctx.moveTo(padL, avgY);
         ctx.lineTo(padL + plotW, avgY);
         ctx.strokeStyle =
-          themeChartPalette?.averageLine ||
-          (theme === 'dark' ? 'rgba(198, 241, 157, 0.36)' : 'rgba(30, 107, 56, 0.30)');
+          theme === 'dark' ? 'rgba(88, 166, 255, 0.35)' : 'rgba(31, 111, 235, 0.30)';
         ctx.lineWidth = 1.15;
         ctx.setLineDash([4, 4]);
         ctx.stroke();
@@ -988,16 +943,8 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
         const peakY = padT + plotH - peakRatio * plotH;
         const pUnit = globalPeakSeries.unit ?? leftUnit;
         const peakText = formatAxisTick(globalPeakVal, pUnit, true);
-        const peakPillBg = isCustomChartTheme
-          ? themeModeTokens['--alethia-lime'] || themeChartPalette?.primary || '#c6f19d'
-          : theme === 'dark'
-            ? '#c6f19d'
-            : '#0f1f10';
-        const peakPillInk = isCustomChartTheme
-          ? themeModeTokens['--alethia-lime-ink'] || '#0b0e14'
-          : theme === 'dark'
-            ? '#0f1f10'
-            : '#c6f19d';
+        const peakPillBg = theme === 'dark' ? '#58a6ff' : '#111318';
+        const peakPillInk = theme === 'dark' ? '#0c0d10' : '#ffffff';
 
         ctx.save();
         ctx.font = `700 9.5px ${resolvedMonoFont}`;
@@ -1021,8 +968,7 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
         ctx.stroke();
 
         // Rounded or HUD-sharp peak badge
-        const surfaceShape = activeTheme.layout?.surfaceShape;
-        const r = surfaceShape === 'sharp' || surfaceShape === 'beveled' ? 1.5 : 4;
+        const r = 4;
         ctx.beginPath();
         ctx.moveTo(clampedX + r, clampedY);
         ctx.lineTo(clampedX + pillW - r, clampedY);
@@ -1133,11 +1079,6 @@ const TelemetryChartComponent: React.FC<TelemetryChartProps> = ({
     hoverIdx,
     showAverageLine,
     showPeakBadge,
-    activeTheme.id,
-    activeTheme.layout?.surfaceShape,
-    isCustomChartTheme,
-    themeChartPalette,
-    themeModeTokens,
     resolvedMonoFont,
   ]);
 

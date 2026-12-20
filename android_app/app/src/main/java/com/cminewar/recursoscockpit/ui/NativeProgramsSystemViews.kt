@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cminewar.recursoscockpit.BuildConfig
 import com.cminewar.recursoscockpit.data.ApiService
-import com.cminewar.recursoscockpit.data.CANONICAL_ANDROID_INTERFACES
 import com.cminewar.recursoscockpit.data.DEFAULT_ANDROID_THEMES
 import com.cminewar.recursoscockpit.data.GithubAndroidReleaseInfo
 import com.cminewar.recursoscockpit.data.NativeLogUploader
@@ -129,6 +128,8 @@ fun NativeProgramsTab(
                 "docker" to I18nDictionary.t(ctx, "apps.subtabs.containers", "Docker"),
                 "services" to I18nDictionary.t(ctx, "apps.subtabs.services", "Servicios"),
                 "media" to I18nDictionary.t(ctx, "apps.subtabs.media", "Multimedia"),
+                "videoface" to I18nDictionary.t(ctx, "apps.subtabs.videoface", "Reconocimiento facial"),
+                "dubbing" to I18nDictionary.t(ctx, "apps.subtabs.dubbing", "Traductor IA"),
                 "telegram" to I18nDictionary.t(ctx, "apps.subtabs.bots", "Telegram")
             ),
             selected = selectedSubTab,
@@ -424,7 +425,9 @@ fun NativeProgramsTab(
                             }
                         }
                     }
+                }
 
+                "videoface" -> {
                     NativeVideoFaceSection(
                         apiService = apiService,
                         activeUrl = activeUrl,
@@ -432,7 +435,9 @@ fun NativeProgramsTab(
                         isDark = isDark,
                         onToast = onToast
                     )
+                }
 
+                "dubbing" -> {
                     NativeDubbingSection(
                         apiService = apiService,
                         activeUrl = activeUrl,
@@ -1183,213 +1188,22 @@ fun NativeSystemTab(
                 }
 
                 "prefs" -> {
-                    // 1. Selector de Interfaces (6 disposiciones compatibles con cualquier tema)
+                    val designLang = remember(ctx) { com.cminewar.recursoscockpit.theme.DesignSystemDetector.detect(ctx) }
+                    val isDex = remember(ctx) { com.cminewar.recursoscockpit.theme.DesignSystemDetector.isSamsungDex(ctx) }
+                    val curPref = uiThemePref.ifBlank { securePreferences.uiTheme }.ifBlank { "system" }
+
                     ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                I18nDictionary.t(ctx, "more.interfaces.title", "Selector de Interfaces"),
-                                style = MaterialTheme.typography.titleSmall,
+                                I18nDictionary.t(ctx, "more.themes.color_mode", "Apariencia"),
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                I18nDictionary.t(
-                                    ctx,
-                                    "more.interfaces.subtitle",
-                                    "Cambia la estructura de navegación y densidad. Compatible con todos los temas y sincronizado desde el servidor."
-                                ),
+                                "${designLang.displayName}${if (isDex) " · Samsung DeX" else ""} · Idioma automático del sistema",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            CANONICAL_ANDROID_INTERFACES.forEach { preset ->
-                                val selected = activeInterfaceId == preset.id
-                                Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.small)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 0.5.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                            shape = MaterialTheme.shapes.small
-                                        )
-                                        .clickable {
-                                            onSelectInterface(preset.id)
-                                            onToast(I18nDictionary.t(ctx, preset.nameKey, preset.fallbackName))
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                I18nDictionary.t(ctx, preset.nameKey, preset.fallbackName),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                I18nDictionary.t(ctx, preset.descKey, preset.fallbackDesc),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (selected) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Icon(
-                                                Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 2. Selector de Temas Visuales (compatible con las 6 interfaces)
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    I18nDictionary.t(ctx, "more.themes.visual_section_title", "Selector de Temas Visuales"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = {
-                                    onSyncThemesOta()
-                                    onToast(I18nDictionary.t(ctx, "themes.syncing", "Sincronizando temas OTA..."))
-                                }) {
-                                    Text(I18nDictionary.t(ctx, "themes.sync_btn", "Sincronizar OTA"), fontSize = 11.sp)
-                                }
-                            }
-                            Text(
-                                I18nDictionary.t(
-                                    ctx,
-                                    "more.themes.visual_section_subtitle",
-                                    "Paletas de color, formas y gráficas. Compatible con las 6 interfaces y sincronizado en todos los dispositivos."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            themesCatalog.forEach { themeItem ->
-                                val selected = activeThemeId == themeItem.id
-                                val pal = when (themeItem.colorModePolicy.lowercase()) {
-                                    "locked-dark" -> themeItem.darkPalette
-                                    "locked-light" -> themeItem.lightPalette
-                                    else -> if (isDarkTheme) themeItem.darkPalette else themeItem.lightPalette
-                                }
-                                val cCanvas = parseThemeHexColor(pal.canvas, MaterialTheme.colorScheme.background)
-                                val cSurface = parseThemeHexColor(pal.surface, MaterialTheme.colorScheme.surface)
-                                val cAccent = parseThemeHexColor(pal.accent, MaterialTheme.colorScheme.primary)
-
-                                Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.small)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 0.5.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                            shape = MaterialTheme.shapes.small
-                                        )
-                                        .clickable {
-                                            onSelectTheme(themeItem.id)
-                                            onToast(themeItem.name)
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cCanvas).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
-                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cSurface).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
-                                            Box(Modifier.size(14.dp).clip(CircleShape).background(cAccent).border(0.75.dp, Color.Gray.copy(alpha = 0.5f), CircleShape))
-                                        }
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                themeItem.name,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (themeItem.description.isNotBlank()) {
-                                                Text(
-                                                    themeItem.description,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                        if (selected) {
-                                            Icon(
-                                                Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Esquema de color, Idioma OTA y Servidor
-                    ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val activeThemePolicy = themesCatalog
-                                .firstOrNull { it.id == activeThemeId }
-                                ?.colorModePolicy
-                                ?.lowercase(Locale.ROOT)
-                                ?: "dual"
-                            val isModeLocked = activeThemePolicy == "locked-dark" || activeThemePolicy == "locked-light"
-                            val curPref = when (activeThemePolicy) {
-                                "locked-dark" -> "dark"
-                                "locked-light" -> "light"
-                                else -> uiThemePref.ifBlank { securePreferences.uiTheme }.ifBlank { "system" }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    I18nDictionary.t(ctx, "more.themes.color_mode", "Esquema de color"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (isModeLocked) {
-                                    Text(
-                                        text = if (activeThemePolicy == "locked-dark") {
-                                            I18nDictionary.t(ctx, "themes.badge_dark_only", "Solo oscuro")
-                                        } else {
-                                            I18nDictionary.t(ctx, "themes.badge_light_only", "Solo claro")
-                                        },
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
                                     "system" to I18nDictionary.t(ctx, "themes.mode_system", "Sistema"),
@@ -1398,7 +1212,6 @@ fun NativeSystemTab(
                                 ).forEach { (id, lbl) ->
                                     FilterChip(
                                         selected = curPref == id,
-                                        enabled = !isModeLocked,
                                         onClick = { onThemeChanged(id) },
                                         label = { Text(lbl) }
                                     )
@@ -1407,61 +1220,6 @@ fun NativeSystemTab(
 
                             HorizontalDivider()
 
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(I18nDictionary.t(ctx, "more.language_label", "Idioma (Diccionario OTA)"), style = MaterialTheme.typography.titleSmall)
-                                TextButton(
-                                    enabled = !syncingDict,
-                                    onClick = {
-                                        scope.launch {
-                                            syncingDict = true
-                                            val tok = securePreferences.deviceToken.trim()
-                                            val authHeaders = if (tok.isNotEmpty()) mapOf("X-Device-Token" to tok) else emptyMap()
-                                            val updated = I18nDictionary.syncRemoteDictionary(ctx, activeUrl, authHeaders)
-                                            syncingDict = false
-                                            onToast(
-                                                if (updated) I18nDictionary.t(ctx, "more.language_synced", "Diccionario OTA actualizado", mapOf("count" to I18nDictionary.getSupportedLocales(ctx).size))
-                                                else I18nDictionary.t(ctx, "more.up_to_date", "Diccionario al día")
-                                            )
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        if (syncingDict) I18nDictionary.t(ctx, "more.language_syncing", "Sincronizando...")
-                                        else I18nDictionary.t(ctx, "more.language_sync_btn", "Sincronizar OTA")
-                                    )
-                                }
-                            }
-
-                            val locales = remember(dictRev) { I18nDictionary.getSupportedLocales(ctx) }
-                            val currentLoc = activeLocale.ifBlank { securePreferences.uiLocale }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = currentLoc.isBlank(),
-                                    onClick = {
-                                        securePreferences.uiLocale = ""
-                                        I18nDictionary.setActiveLocale("")
-                                        onToast("Idioma automático")
-                                    },
-                                    label = { Text("Auto") }
-                                )
-                                locales.forEach { (code, label) ->
-                                    FilterChip(
-                                        selected = currentLoc == code,
-                                        onClick = {
-                                            securePreferences.uiLocale = code
-                                            I18nDictionary.setActiveLocale(code)
-                                            onToast("$label ($code)")
-                                        },
-                                        label = { Text("$label ($code)", fontSize = 11.sp) }
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider()
-                            // Aviso contractual DeX (no disponible en cliente móvil/TV)
                             Text(
                                 "${I18nDictionary.t(ctx, "more.subtabs.dex", "Modo DeX / Pantalla USB")}: ${I18nDictionary.t(ctx, "native_android.dex_locked_notice", "Esperando dispositivo para conectarse en su versión nativa")}",
                                 style = MaterialTheme.typography.bodySmall,

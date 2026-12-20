@@ -1,17 +1,13 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Recursos - Dashboard de Telemetría y Servidor</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Recursos — Telemetry &amp; Infrastructure</title>
     <meta
       name="description"
-      content="Centro de control unificado en tiempo real para tu servidor doméstico, red local, dispositivos conectados, servicios y actualizaciones automáticas."
-    />
-    <meta property="og:title" content="Recursos - Dashboard de Telemetría y Servidor" />
-    <meta
-      property="og:description"
-      content="Centro de control unificado en tiempo real para tu servidor doméstico, red local, dispositivos conectados, servicios y actualizaciones automáticas."
+      content="Real-time server telemetry, network diagnostics, services and hardware monitoring."
     />
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
@@ -33,10 +29,16 @@
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('recursos_theme');
-          var theme = saved === 'dark' ? 'dark' : 'light';
-          document.documentElement.setAttribute('data-theme', theme);
-          if (theme === 'dark') document.documentElement.classList.add('dark');
+          localStorage.removeItem('recursos_lang');
+          localStorage.removeItem('recursos_theme_id');
+          localStorage.removeItem('recursos_interface_id');
+          localStorage.removeItem('recursos_themes_ota_cache_v2');
+          var pref = localStorage.getItem('recursos_color_scheme') || 'system';
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = pref === 'dark' ? 'dark' : pref === 'light' ? 'light' : (sysDark ? 'dark' : 'light');
+          document.documentElement.setAttribute('data-theme', resolved);
+          document.documentElement.style.colorScheme = pref === 'system' ? 'light dark' : resolved;
+          if (resolved === 'dark') document.documentElement.classList.add('dark');
           else document.documentElement.classList.remove('dark');
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'light');

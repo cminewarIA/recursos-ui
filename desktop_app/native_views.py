@@ -64,19 +64,13 @@ from native_core import (
     fmt_pct,
     fmt_speed,
     fmt_temp,
+    get_active_locale,
     get_android_client_version,
     get_app_version,
     get_server_bundled_version,
     get_supported_locales,
     i18n_t,
     sync_dictionary_ota,
-)
-from native_theme import (
-    CANONICAL_INTERFACES,
-    get_interface_display_desc,
-    get_interface_display_name,
-    hex_to_rgb01,
-    resolve_localized_text,
 )
 
 
@@ -4263,6 +4257,8 @@ class ProgramsView(Gtk.Box):
                 ("docker", i18n_t("apps.subtabs.containers", fallback="Contenedores")),
                 ("services", i18n_t("apps.subtabs.services", fallback="Servicios")),
                 ("media", i18n_t("apps.subtabs.media", fallback="Multimedia")),
+                ("videoface", i18n_t("apps.subtabs.videoface", fallback="Reconocimiento facial")),
+                ("dubbing", i18n_t("apps.subtabs.dubbing", fallback="Traductor IA")),
                 ("bots", i18n_t("apps.subtabs.bots", fallback="Bot Telegram")),
             ],
             self._on_subtab,
@@ -4341,7 +4337,10 @@ class ProgramsView(Gtk.Box):
         self.tor_grp = Adw.PreferencesGroup(title="Torrents Activos (qBittorrent)")
         self.tor_grp.add(self.torrents_list)
         media_box.append(self.tor_grp)
+        self.stack.add_named(media_box, "media")
 
+        # --- Reconocimiento Facial en Vídeos (ImmichVideoFace) ---
+        vf_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.videoface_grp = Adw.PreferencesGroup(title=i18n_t("apps.videoface.title", fallback="Immich VideoFace"))
         self.videoface_list = Gtk.ListBox()
         self.videoface_list.add_css_class("boxed-list")
@@ -4383,7 +4382,7 @@ class ProgramsView(Gtk.Box):
         self._vf_row_main.add_suffix(self._vf_btn_box)
         self.videoface_list.append(self._vf_row_main)
         self.videoface_grp.add(self.videoface_list)
-        media_box.append(self.videoface_grp)
+        vf_box.append(self.videoface_grp)
 
         # Tarjeta persistente Progreso de escaneo + Consumo de recursos en vivo
         self._vf_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -4529,7 +4528,7 @@ class ProgramsView(Gtk.Box):
         self._vf_prog_frame.add_css_class("card")
         self._vf_prog_frame.append(self._vf_prog_card)
         self._vf_prog_frame.set_visible(False)
-        media_box.append(self._vf_prog_frame)
+        vf_box.append(self._vf_prog_frame)
 
         self.videoface_groups_list = Gtk.ListBox()
         self.videoface_groups_list.add_css_class("boxed-list")
@@ -4558,7 +4557,7 @@ class ProgramsView(Gtk.Box):
         hdr_bulk_box.append(self._vf_btn_bulk_clear)
         self.videoface_groups_grp.set_header_suffix(hdr_bulk_box)
         self.videoface_groups_grp.add(self.videoface_groups_list)
-        media_box.append(self.videoface_groups_grp)
+        vf_box.append(self.videoface_groups_grp)
 
         self.videoface_tech_list = Gtk.ListBox()
         self.videoface_tech_list.add_css_class("boxed-list")
@@ -4567,9 +4566,11 @@ class ProgramsView(Gtk.Box):
             title=i18n_t("apps.videoface.technical_toggle", fallback="Ejecuciones recientes y registro del escáner")
         )
         self.videoface_tech_grp.add(self.videoface_tech_list)
-        media_box.append(self.videoface_tech_grp)
+        vf_box.append(self.videoface_tech_grp)
+        self.stack.add_named(vf_box, "videoface")
 
         # --- Traducción y Doblaje IA de Vídeos (ImmichDubbing) ---
+        dub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.dubbing_grp = Adw.PreferencesGroup(
             title=i18n_t("apps.dubbing.title", fallback="Doblaje IA de Vídeos (ImmichDubbing)")
         )
@@ -4602,7 +4603,7 @@ class ProgramsView(Gtk.Box):
             self._dub_btn_box.append(_b)
         self._dub_row_main.add_suffix(self._dub_btn_box)
         self.dubbing_grp.add(self._dub_row_main)
-        media_box.append(self.dubbing_grp)
+        dub_box.append(self.dubbing_grp)
 
         # Tarjeta progreso + cgroup v2 ImmichDubbing
         self._dub_prog_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -4670,7 +4671,7 @@ class ProgramsView(Gtk.Box):
         self._dub_prog_frame.add_css_class("card")
         self._dub_prog_frame.append(self._dub_prog_card)
         self._dub_prog_frame.set_visible(False)
-        media_box.append(self._dub_prog_frame)
+        dub_box.append(self._dub_prog_frame)
 
         # Lista y filtros de vídeos traducidos / cola
         self.dubbing_videos_grp = Adw.PreferencesGroup(
@@ -4705,7 +4706,7 @@ class ProgramsView(Gtk.Box):
         self.dubbing_videos_list.set_selection_mode(Gtk.SelectionMode.NONE)
         dub_ctl_box.append(self.dubbing_videos_list)
         self.dubbing_videos_grp.add(dub_ctl_box)
-        media_box.append(self.dubbing_videos_grp)
+        dub_box.append(self.dubbing_videos_grp)
 
         self.dubbing_tech_list = Gtk.ListBox()
         self.dubbing_tech_list.add_css_class("boxed-list")
@@ -4714,9 +4715,9 @@ class ProgramsView(Gtk.Box):
             title=i18n_t("apps.dubbing.technical_toggle", fallback="Registro en vivo y actividad de doblaje")
         )
         self.dubbing_tech_grp.add(self.dubbing_tech_list)
-        media_box.append(self.dubbing_tech_grp)
+        dub_box.append(self.dubbing_tech_grp)
 
-        self.stack.add_named(media_box, "media")
+        self.stack.add_named(dub_box, "dubbing")
 
         # --- Bot Telegram ---
         bot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -4810,8 +4811,9 @@ class ProgramsView(Gtk.Box):
         self.stack.set_visible_child_name(tid)
         if tid == "processes":
             self.refresh_process_history()
-        elif tid == "media":
+        elif tid == "videoface":
             self.refresh_videoface_status()
+        elif tid == "dubbing":
             self.refresh_dubbing_status()
         elif tid == "bots":
             self.refresh_telegram()
@@ -6170,10 +6172,10 @@ class ProgramsView(Gtk.Box):
                 self.torrents_list.append(r)
 
         self._render_videoface(data.get("videoface") or {})
-        if not self._vf_status and self.stack.get_visible_child_name() == "media" and not self._vf_loading:
+        if not self._vf_status and self.stack.get_visible_child_name() == "videoface" and not self._vf_loading:
             self.refresh_videoface_status()
         self._render_dubbing(data.get("dubbing") or {})
-        if not self._dub_status and self.stack.get_visible_child_name() == "media" and not self._dub_loading:
+        if not self._dub_status and self.stack.get_visible_child_name() == "dubbing" and not self._dub_loading:
             self.refresh_dubbing_status()
 
 
@@ -6462,43 +6464,18 @@ class SystemView(Gtk.Box):
         self._render_manual()
         self.stack.add_named(man_box, "manual")
 
-        # --- 5. Preferencias (Selector de Interfaces + Selector de Temas + Esquema + Idioma + Red) ---
+        # --- 5. Preferencias (Ubuntu Yaru nativo · idioma automático del sistema · servidor) ---
         pref_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-
-        self.iface_grp = Adw.PreferencesGroup(
-            title=i18n_t("more.interfaces.title", fallback="Selector de Interfaces"),
-            description=i18n_t(
-                "more.interfaces.subtitle",
-                fallback="Elige cómo se organiza la navegación y el espacio. Compatible con todos los temas visuales y sincronizado en todos los dispositivos.",
-            ),
-        )
         self.iface_list = Gtk.ListBox()
-        self.iface_list.add_css_class("boxed-list")
-        self.iface_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.iface_grp.add(self.iface_list)
-        pref_box.append(self.iface_grp)
-
-        self.themes_grp = Adw.PreferencesGroup(
-            title=i18n_t("more.themes.visual_section_title", fallback="Selector de Temas Visuales"),
-            description=i18n_t(
-                "more.themes.visual_section_subtitle",
-                fallback="Personaliza la paleta cromática, superficies y colores de gráficas. Compatible con cualquier interfaz.",
-            ),
-        )
-        btn_sync_themes = Gtk.Button(label=i18n_t("themes.sync_btn", fallback="Sincronizar OTA"))
-        btn_sync_themes.set_valign(Gtk.Align.CENTER)
-        btn_sync_themes.connect("clicked", lambda _b: self.on_sync_themes() if callable(self.on_sync_themes) else None)
-        self.themes_grp.set_header_suffix(btn_sync_themes)
         self.themes_list = Gtk.ListBox()
-        self.themes_list.add_css_class("boxed-list")
-        self.themes_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.themes_grp.add(self.themes_list)
-        pref_box.append(self.themes_grp)
 
-        app_grp = Adw.PreferencesGroup(title=i18n_t("more.subtabs.settings", fallback="Preferencias generales"))
+        app_grp = Adw.PreferencesGroup(
+            title=i18n_t("more.subtabs.settings", fallback="Preferencias generales"),
+            description=f"Ubuntu Yaru / GTK 4 · Idioma automático del sistema ({get_active_locale().upper()})",
+        )
         theme_row = Adw.ActionRow(
             title=i18n_t("more.themes.color_mode", fallback="Esquema de color"),
-            subtitle=i18n_t("more.themes.color_mode_desc", fallback="Sigue el sistema o fija modo claro u oscuro (en temas duales)"),
+            subtitle=i18n_t("more.themes.color_mode_desc", fallback="Sigue la preferencia del sistema o fija claro/oscuro"),
         )
         theme_bar, self._color_mode_btns = _make_subtab_bar(
             [
@@ -6511,26 +6488,6 @@ class SystemView(Gtk.Box):
         )
         theme_row.add_suffix(theme_bar)
         app_grp.add(theme_row)
-
-        lang_row = Adw.ActionRow(title="Idioma (Diccionario CSV OTA)", subtitle="Sincronizable en segundo plano desde GitHub")
-        locales = get_supported_locales()
-        lang_codes = list(locales.keys())
-        lang_names = [f"{locales[k]} ({k})" for k in lang_codes]
-        dd_lang = Gtk.DropDown.new_from_strings(lang_names)
-        if self.conn.ui_locale in lang_codes:
-            dd_lang.set_selected(lang_codes.index(self.conn.ui_locale))
-        dd_lang.set_valign(Gtk.Align.CENTER)
-        dd_lang.connect("notify::selected", lambda d, _p: (
-            self._on_locale_pick(lang_codes[d.get_selected()])
-            if 0 <= d.get_selected() < len(lang_codes)
-            else None
-        ))
-        btn_sync_i18n = Gtk.Button(label="Sincronizar OTA")
-        btn_sync_i18n.set_valign(Gtk.Align.CENTER)
-        btn_sync_i18n.connect("clicked", lambda _b: _run_bg(sync_dictionary_ota, lambda _r: (self.on_toast("Diccionario sincronizado"), self.on_locale_changed() if callable(self.on_locale_changed) else None)))
-        lang_row.add_suffix(dd_lang)
-        lang_row.add_suffix(btn_sync_i18n)
-        app_grp.add(lang_row)
         pref_box.append(app_grp)
 
         conn_grp = Adw.PreferencesGroup(title="Servidor Conectado y Nodos Descubiertos")
@@ -6554,124 +6511,18 @@ class SystemView(Gtk.Box):
         self.stack.add_named(pref_box, "prefs")
         self.refresh_appearance_selectors()
 
-    def _make_theme_swatch(self, bg_hex, surface_hex, accent_hex):
-        da = Gtk.DrawingArea()
-        da.set_content_width(48)
-        da.set_content_height(24)
-        da.set_valign(Gtk.Align.CENTER)
-        c_bg = hex_to_rgb01(bg_hex, (0.1, 0.1, 0.1))
-        c_surf = hex_to_rgb01(surface_hex, (0.2, 0.2, 0.2))
-        c_acc = hex_to_rgb01(accent_hex, (0.2, 0.6, 0.3))
-
-        def _draw(_area, cr, _w, _h):
-            for idx, col in enumerate((c_bg, c_surf, c_acc)):
-                cx = 9.0 + idx * 15.0
-                cy = 12.0
-                cr.set_source_rgb(*col)
-                cr.arc(cx, cy, 6.5, 0, 6.2831853)
-                cr.fill_preserve()
-                cr.set_source_rgba(0.5, 0.5, 0.5, 0.45)
-                cr.set_line_width(1.0)
-                cr.stroke()
-
-        da.set_draw_func(_draw)
-        return da
-
     def refresh_appearance_selectors(self):
-        active_if = getattr(self.theme_engine, "active_interface_id", None) or self.conn.ui_interface_id or "editorial-dock"
-        active_th = getattr(self.theme_engine, "active_theme_id", None) or self.conn.ui_theme_id or "alethia-matrix"
-
-        # 1. Interfaces (6 disposiciones)
-        _clear_list_box(self.iface_list)
-        for item in CANONICAL_INTERFACES:
-            iid = item["id"]
-            is_cur = iid == active_if
-            row = Adw.ActionRow(
-                title=get_interface_display_name(iid),
-                subtitle=get_interface_display_desc(iid),
-            )
-            icon_img = Gtk.Image.new_from_icon_name(item.get("icon") or "view-grid-symbolic")
-            row.add_prefix(icon_img)
-            btn = Gtk.Button(
-                label=i18n_t("more.interfaces.active_badge", fallback="Activa")
-                if is_cur
-                else i18n_t("more.interfaces.apply_btn", fallback="Usar")
-            )
-            btn.set_valign(Gtk.Align.CENTER)
-            if is_cur:
-                btn.add_css_class("suggested-action")
-            btn.connect("clicked", lambda _b, target_id=iid: self._on_interface_pick(target_id))
-            row.add_suffix(btn)
-            self.iface_list.append(row)
-
-        # 2. Temas visuales
-        _clear_list_box(self.themes_list)
-        themes = self.theme_engine.list_themes() if self.theme_engine is not None else []
-        sys_dark = bool(Adw.StyleManager.get_default().get_dark())
-        eff_dark = self.theme_engine.resolve_effective_dark(system_dark=sys_dark) if self.theme_engine is not None else sys_dark
-        mode_key = "dark" if eff_dark else "light"
-        active_theme_obj = self.theme_engine.get_active_theme() if self.theme_engine is not None else {}
-        active_policy = str((active_theme_obj or {}).get("colorModePolicy") or "dual").strip().lower()
-        mode_locked = active_policy in ("locked-dark", "locked-light")
-
         self._syncing_color_mode = True
         try:
-            cur_cm = (
-                "dark"
-                if active_policy == "locked-dark"
-                else ("light" if active_policy == "locked-light" else (getattr(self.theme_engine, "color_mode", None) or self.conn.ui_theme or "system"))
-            )
+            cur_cm = getattr(self.theme_engine, "preferred_color_mode", None) or self.conn.ui_theme or "system"
+            if cur_cm not in ("system", "light", "dark"):
+                cur_cm = "system"
             for mid, btn_m in (self._color_mode_btns or {}).items():
-                btn_m.set_sensitive(not mode_locked)
+                btn_m.set_sensitive(True)
                 if mid == cur_cm and not btn_m.get_active():
                     btn_m.set_active(True)
         finally:
             self._syncing_color_mode = False
-
-        for t in themes:
-            tid = str(t.get("id") or "")
-            is_cur = tid == active_th
-            policy = str(t.get("colorModePolicy") or "dual").strip().lower()
-            p_mode = "dark" if policy == "locked-dark" else ("light" if policy == "locked-light" else mode_key)
-            np = (t.get("native_palette") or {}).get(p_mode) or {}
-            prev = (t.get("preview") or {}).get(p_mode) or {}
-            bg_h = np.get("canvas") or prev.get("bg") or prev.get("canvas") or "#111111"
-            surf_h = np.get("surface") or prev.get("surface") or "#222222"
-            acc_h = np.get("accent") or prev.get("accent") or "#1E6B38"
-
-            t_name = resolve_localized_text(t.get("name"), fallback=tid)
-            desc = resolve_localized_text(t.get("description"), fallback="")
-            if policy == "locked-dark":
-                badge_txt = i18n_t("themes.badge_dark_only", fallback="Solo oscuro")
-                desc = f"{desc} · {badge_txt}" if desc else badge_txt
-            elif policy == "locked-light":
-                badge_txt = i18n_t("themes.badge_light_only", fallback="Solo claro")
-                desc = f"{desc} · {badge_txt}" if desc else badge_txt
-
-            row = Adw.ActionRow()
-            row.set_use_markup(False)
-            row.set_title(t_name)
-            row.set_subtitle(desc)
-            row.add_prefix(self._make_theme_swatch(bg_h, surf_h, acc_h))
-            btn = Gtk.Button(
-                label=i18n_t("themes.active_badge", fallback="Activo")
-                if is_cur
-                else i18n_t("themes.apply_btn", fallback="Aplicar")
-            )
-            btn.set_valign(Gtk.Align.CENTER)
-            if is_cur:
-                btn.add_css_class("suggested-action")
-            btn.connect("clicked", lambda _b, target_id=tid: self._on_visual_theme_pick(target_id))
-            row.add_suffix(btn)
-            self.themes_list.append(row)
-
-    def _on_interface_pick(self, interface_id):
-        if callable(self.on_appearance_change):
-            self.on_appearance_change(interface_id=interface_id)
-
-    def _on_visual_theme_pick(self, theme_id):
-        if callable(self.on_appearance_change):
-            self.on_appearance_change(theme_id=theme_id)
 
     def cleanup(self):
         if self._console_timer_id is not None:
@@ -6805,12 +6656,6 @@ class SystemView(Gtk.Box):
         if self._console_window == "live" and not self._console_paused:
             self.refresh_logs(reset=False)
         return True
-
-    def _on_locale_pick(self, code):
-        self.conn.set_locale_pref(code)
-        self.on_toast(f"Idioma guardado: {code}")
-        if callable(self.on_locale_changed):
-            self.on_locale_changed()
 
     def _toggle_auto_update(self):
         if self._updating_auto_sw:

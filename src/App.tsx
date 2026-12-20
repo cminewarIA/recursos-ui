@@ -1,17 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
-  Activity,
   Lock,
-  Maximize2,
-  Minimize2,
-  Minus,
-  Moon,
   RefreshCw,
-  Search,
-  Square,
-  Sun,
-  X,
 } from 'lucide-react';
 import { COCKPIT_EASE, COCKPIT_SPRING, ViewStage } from './components/MotionPrimitives';
 import { LoginModal } from './components/LoginModal';
@@ -21,16 +12,14 @@ import { NetworkSecurityView } from './components/NetworkSecurityView';
 import { AppsMediaView } from './components/AppsMediaView';
 import { MoreView } from './components/MoreView';
 import { ExpandedChartModal } from './components/ExpandedChartModal';
-import { NavigationSidebar } from './components/NavigationSidebar';
+import { AppTopBar } from './components/AppTopBar';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { MatrixTelemetryBackdrop } from './components/MatrixTelemetryBackdrop';
 import { recordProcessCpuSamples } from './components/ProcessCpuSparkline';
 import {
   MainTabId,
   MetricsPayload,
   TelemetryHistoryResponse,
   UbuntuNativeControlPayload,
-  UbuntuNativeWindowState,
   VersionInfo,
   WifiClient,
 } from './types/telemetry';
@@ -39,13 +28,13 @@ import {
   clearStoredToken,
   collectBrowserDeviceTelemetry,
   detectNativeEnvironment,
-  sendUbuntuWindowAction,
   setStoredToken,
 } from './utils/api';
 import { formatCanonicalRoute, normalizeSubTabForView, resolveAppRoute } from './utils/formatters';
 import { getCanonicalDisplayVersion, getCanonicalVersion, isRemoteVersionHigher } from './utils/version';
 import { useI18n } from './i18n';
-import { useThemeCatalog } from './themes';
+import { useColorScheme } from './utils/colorScheme';
+import { ConnectionState, TelemetrySnapshotV1, TelemetrySyncClient } from './sync/telemetrySync';
 import { installCockpitScrollContainment } from './utils/scrollContain';
 
 interface ToastState {
@@ -56,15 +45,11 @@ interface ToastState {
 
 export function App() {
   const { t } = useI18n();
-  const {
-    mode: theme,
-    setMode: applyTheme,
-    isModeLocked,
-    activeTheme,
-    activeBackdropUrl,
-    applyServerAppearance,
-    reloadThemesFromServer,
-  } = useThemeCatalog();
+  const { preference: colorPref, resolved: theme, setPreference: setColorPref } = useColorScheme();
+  const applyTheme = useCallback((next: 'light' | 'dark') => setColorPref(next), [setColorPref]);
+  const [telemetryV1, setTelemetryV1] = useState<TelemetrySnapshotV1 | null>(null);
+  const [v1ConnState, setV1ConnState] = useState<ConnectionState>('offline');
+  const syncClientRef = useRef<TelemetrySyncClient | null>(null);
 
   const [certState, setCertState] = useState<'checking' | 'certified' | 'locked'>('checking');
   const isAuthenticated = certState === 'certified';
@@ -89,43 +74,10 @@ export function App() {
   const [navTick, setNavTick] = useState(0);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const { isUbuntuNative } = detectNativeEnvironment();
-  const [ubuntuWindowState, setUbuntuWindowState] = useState<UbuntuNativeWindowState>(() =>
-    typeof window !== 'undefined' && window.__RECURSOS_WINDOW_STATE__
-      ? window.__RECURSOS_WINDOW_STATE__
-      : { is_fullscreen: true, is_maximized: false }
-  );
-  const [ubuntuConnMode, setUbuntuConnMode] = useState<string>(() =>
-    typeof window !== 'undefined' ? String(window.__RECURSOS_CONN_MODE__ || 'LOCAL') : 'LOCAL'
-  );
-  const [ubuntuNodeUrl, setUbuntuNodeUrl] = useState<string>(() =>
-    typeof window !== 'undefined' ? String(window.__RECURSOS_NODE_URL__ || '') : ''
-  );
-
-  // Sync window state & connection mode exclusively inside Ubuntu native GTK3+WebKit2 shell
+  // Sync window state & connection mode exclusively inside Ubuntu native shell
   useEffect(() => {
     if (!isUbuntuNative) return;
-    const onWinState = (ev: Event) => {
-      const detail = (ev as CustomEvent<UbuntuNativeWindowState>).detail;
-      if (detail) setUbuntuWindowState(detail);
-    };
-    const onConnState = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ mode?: string; url?: string }>).detail;
-      if (detail?.mode) setUbuntuConnMode(detail.mode);
-      if (detail?.url !== undefined) setUbuntuNodeUrl(detail.url);
-    };
-    window.addEventListener('recursos-ubuntu-window-state', onWinState);
-    window.addEventListener('recursos-ubuntu-state-changed', onConnState);
-    void apiFetchJson<UbuntuNativeControlPayload>('/api/native/ubuntu-control').then((res) => {
-      if (res.ok && res.data) {
-        if (res.data.window) setUbuntuWindowState(res.data.window);
-        if (res.data.connection_mode) setUbuntuConnMode(res.data.connection_mode);
-        if (res.data.active_url !== undefined) setUbuntuNodeUrl(res.data.active_url);
-      }
-    });
-    return () => {
-      window.removeEventListener('recursos-ubuntu-window-state', onWinState);
-      window.removeEventListener('recursos-ubuntu-state-changed', onConnState);
-    };
+    void apiFetchJson<UbuntuNativeControlPayload>('/api/native/ubuntu-control');
   }, [isUbuntuNative]);
 
   // Global Ctrl+K / Cmd+K quick search shortcut (only when certified)
@@ -213,9 +165,6 @@ export function App() {
         }
         recordProcessCpuSamples(res.data.system_processes);
         setMetrics(res.data);
-        if (res.data.ui_appearance) {
-          applyServerAppearance(res.data.ui_appearance as Parameters<typeof applyServerAppearance>[0]);
-        }
         setCertState('certified');
         setConnError(null);
         if (res.data.auth_status?.token) {
@@ -234,7 +183,7 @@ export function App() {
         metricsInFlightRef.current = false;
       }
     }
-  }, [applyServerAppearance, purgeSensitiveState, t]);
+  }, [purgeSensitiveState, t]);
 
   const handleRetryLanVerification = useCallback(async () => {
     setRetryingAuth(true);
@@ -423,7 +372,7 @@ export function App() {
     return installCockpitScrollContainment();
   }, []);
 
-  // Register enriched browser/native telemetry & reload themes ONLY once certified
+  // Register enriched browser/native telemetry & start canonical v1.0 sync ONLY once certified
   useEffect(() => {
     if (certState !== 'certified' || didRegisterCertifiedRef.current) return;
     didRegisterCertifiedRef.current = true;
@@ -431,7 +380,13 @@ export function App() {
     if (env.isAndroidTv) {
       document.documentElement.setAttribute('data-tv', 'true');
     }
-    void reloadThemesFromServer();
+    const client = new TelemetrySyncClient('default', 'full');
+    syncClientRef.current = client;
+    const unsub = client.subscribe((snap, state) => {
+      setTelemetryV1(snap);
+      setV1ConnState(state);
+    });
+    client.start();
     void collectBrowserDeviceTelemetry(getCanonicalVersion()).then((payload) => {
       void apiFetchJson<{ token?: string }>('/api/auth/register-device', {
         method: 'POST',
@@ -443,7 +398,12 @@ export function App() {
         }
       });
     });
-  }, [certState, reloadThemesFromServer]);
+    return () => {
+      unsub();
+      client.stop();
+      syncClientRef.current = null;
+    };
+  }, [certState]);
 
   const handleVersionChange = useCallback((nextVer: VersionInfo) => {
     setVersionInfo(nextVer);
@@ -620,20 +580,9 @@ export function App() {
 
   const activeVersionInfo = versionInfo ?? metrics?.version_info;
   const displayVersion = getCanonicalDisplayVersion(activeVersionInfo);
-  const remoteDisplayVersion = activeVersionInfo?.remote_version
-    ? getCanonicalDisplayVersion({
-        current_version: activeVersionInfo.remote_version,
-        display_version: activeVersionInfo.remote_display_version,
-      })
-    : displayVersion;
   const topbarErrors = Number(
     metrics?.system_errors_summary?.total_errors ?? metrics?.system_errors_summary?.total ?? 0
   );
-  const cpuNow = Number(metrics?.cpu?.usage_percent ?? 0);
-  const ramNow = Number(metrics?.ram?.percent ?? 0);
-  const isHealthy = !connError && topbarErrors === 0 && cpuNow < 88 && ramNow < 90;
-
-  const currentRoutePath = formatCanonicalRoute(activeTab, subTabHint);
 
   // Strict Zero-Trust Gate: render ZERO system data, navigation, hostname, or metrics until certified on LAN
   if (certState === 'checking') {
@@ -685,251 +634,30 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="cockpit-stage-wrap relative min-h-dvh text-[var(--text-primary)] pb-[clamp(5rem,12dvh,7.25rem)] transition-[padding] duration-200">
-        <MatrixTelemetryBackdrop
-          metrics={metrics}
-          effect={activeTheme.backgroundEffect}
-          backdropUrl={activeBackdropUrl}
-          backdropConfig={activeTheme.backdrop}
-          mode={theme}
+      <div className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <AppTopBar
+          activeTab={activeTab}
+          activeSubTab={subTabHint}
+          hostname={telemetryV1?.hostname || metrics?.system?.hostname || t('app.cockpit_fallback')}
+          connectionState={connError ? 'offline' : v1ConnState}
+          seq={telemetryV1?.seq}
+          alertsCount={topbarErrors}
+          displayVersion={displayVersion}
+          updateAvailable={updateAvailable}
+          colorPref={colorPref}
+          onChangeColorPref={setColorPref}
+          onNavigate={navigateTo}
+          onOpenSearch={() => setSearchModalOpen(true)}
+          onRefresh={() => {
+            void fetchMetrics(true);
+            void syncClientRef.current?.fetchSnapshot();
+          }}
+          isUbuntuNative={isUbuntuNative}
         />
-        <div id="cockpit-scroll-stage" data-cockpit-jelly-stage="true" className="relative z-10">
-          {/* Clean Editorial Top Header: Brand + Route · Quick Search (Ctrl+K) · Health & Theme */}
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.38, ease: COCKPIT_EASE }}
-            className="cockpit-shell pt-[clamp(0.5rem,1.4dvh,1.1rem)]"
-          >
-          <header className="cockpit-topbar flex flex-wrap items-center justify-between gap-[clamp(0.5rem,1.5vw,1rem)] px-[clamp(0.75rem,1.6vw,1.25rem)] py-[clamp(0.45rem,0.9dvh,0.7rem)]">
-            {/* Zone 1: Brand with CMineWar emblem & current independent route */}
-            <motion.button
-              type="button"
-              onClick={() => navigateTo('inicio')}
-              className="flex min-w-0 items-center gap-[clamp(0.55rem,1.2vw,0.9rem)] text-left cursor-pointer"
-            >
-              {!logoBroken ? (
-                <img
-                  src="/recursos-cockpit.png"
-                  alt={t('app.brand_alt')}
-                  onError={() => setLogoBroken(true)}
-                  className="h-[clamp(2.25rem,min(5vw,7.5dvh),3.25rem)] w-[clamp(2.25rem,min(5vw,7.5dvh),3.25rem)] shrink-0 object-contain drop-shadow-[0_4px_12px_rgba(30,107,56,0.22)] dark:drop-shadow-[0_4px_16px_rgba(198,241,157,0.28)]"
-                />
-              ) : (
-                <div className="flex h-[clamp(2.25rem,min(5vw,7.5dvh),3.25rem)] w-[clamp(2.25rem,min(5vw,7.5dvh),3.25rem)] shrink-0 items-center justify-center rounded-xl border border-[#9bd86b] bg-[#e5f8d3] text-[#144d23] dark:border-[#c6f19d]/25 dark:bg-[#0f1f10] dark:text-[#c6f19d]">
-                  <Activity className="h-5 w-5" />
-                </div>
-              )}
-              <div className="min-w-0 leading-tight">
-                <span className="block truncate font-display text-[clamp(1rem,1.15vw+0.55rem,1.35rem)] font-bold tracking-tight text-slate-900 dark:text-[#f5f4f2]">
-                  {t('app.brand')}
-                </span>
-                <span className="mt-0.5 block truncate font-mono text-[clamp(0.625rem,0.45vw+0.42rem,0.72rem)] tracking-[0.04em] text-slate-500 dark:text-slate-400">
-                  {metrics?.system?.hostname || t('app.cockpit_fallback')} · {currentRoutePath}
-                </span>
-              </div>
-            </motion.button>
-
-            {/* Zone 2: Global Quick Search Trigger (Ctrl+K) */}
-            <button
-              type="button"
-              onClick={() => setSearchModalOpen(true)}
-              aria-label={t('search.quick_search')}
-              className="cockpit-subtile hidden md:flex items-center justify-between gap-4 min-h-[38px] w-[clamp(210px,24vw,340px)] px-3.5 text-xs text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-slate-900 dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#f5f4f2] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2 truncate">
-                <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                <span className="truncate">{t('search.quick_search')}</span>
-              </span>
-              <kbd className="shrink-0 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                Ctrl K
-              </kbd>
-            </button>
-
-            {/* Zone 3: Mobile Search + Live Health + Quick Theme + Version */}
-            <div className="flex items-center gap-2 shrink-0">
-              <motion.button
-                type="button"
-                aria-label={t('search.quick_search')}
-                onClick={() => setSearchModalOpen(true)}
-                className="cockpit-subtile flex md:hidden min-h-[36px] min-w-[36px] items-center justify-center text-slate-700 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-200 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-              >
-                <Search className="h-4 w-4" />
-              </motion.button>
-              <motion.button
-                type="button"
-                onClick={() => navigateTo(topbarErrors > 0 ? 'mas' : 'inicio', topbarErrors > 0 ? 'logs' : undefined)}
-                className={`hidden sm:inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1 font-mono text-[11px] font-semibold tracking-[0.03em] transition-colors whitespace-nowrap cursor-pointer ${
-                  connError || topbarErrors > 0 ? 'cockpit-pill-amber' : 'cockpit-pill-emerald'
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    connError || topbarErrors > 0
-                      ? 'bg-amber-500 text-amber-500'
-                      : 'bg-[#1e6b38] dark:bg-[#c6f19d] text-[#1e6b38] dark:text-[#c6f19d] cockpit-live-dot cockpit-live-ring'
-                  }`}
-                />
-                <span>
-                  {connError
-                    ? t('status.reconnecting')
-                    : topbarErrors > 0
-                      ? `${topbarErrors} ${topbarErrors === 1 ? t('status.notice_single') : t('status.notice_plural')}`
-                      : isHealthy
-                        ? t('status.healthy')
-                        : t('status.high_load')}
-                </span>
-              </motion.button>
-
-              <motion.button
-                type="button"
-                disabled={isModeLocked}
-                title={
-                  isModeLocked
-                    ? t('themes.locked_atmosphere_hint')
-                    : theme === 'dark'
-                      ? t('app.toggle_to_light')
-                      : t('app.toggle_to_dark')
-                }
-                aria-label={
-                  isModeLocked
-                    ? t('themes.locked_atmosphere_hint')
-                    : theme === 'dark'
-                      ? t('app.toggle_to_light')
-                      : t('app.toggle_to_dark')
-                }
-                onClick={() => {
-                  if (!isModeLocked) applyTheme(theme === 'dark' ? 'light' : 'dark');
-                }}
-                className={`cockpit-subtile flex min-h-[36px] min-w-[36px] items-center justify-center text-slate-700 transition-colors dark:text-slate-200 ${
-                  isModeLocked
-                    ? 'opacity-45 cursor-not-allowed'
-                    : 'hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer'
-                }`}
-              >
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.span
-                    key={theme}
-                    initial={{ opacity: 0, rotate: -45, scale: 0.7 }}
-                    animate={{ opacity: 1, rotate: 0, scale: 1 }}
-                    exit={{ opacity: 0, rotate: 45, scale: 0.7 }}
-                    transition={{ duration: 0.2 }}
-                    className="inline-flex"
-                  >
-                    {theme === 'dark' ? (
-                      <Sun className="h-4 w-4 text-[var(--accent)]" />
-                    ) : (
-                      <Moon className="h-4 w-4 text-[var(--text-primary)]" />
-                    )}
-                  </motion.span>
-                </AnimatePresence>
-              </motion.button>
-
-              <motion.button
-                type="button"
-                onClick={() => navigateTo('mas', 'updates')}
-                title={
-                  updateAvailable
-                    ? t('more.new_version_available', { ver: remoteDisplayVersion })
-                    : `v${displayVersion}`
-                }
-                aria-label={
-                  updateAvailable
-                    ? t('more.new_version_available', { ver: remoteDisplayVersion })
-                    : `v${displayVersion}`
-                }
-                className={`${
-                  updateAvailable ? 'cockpit-pill-lime' : 'cockpit-subtile text-slate-800 dark:text-[#f5f4f2]'
-                } inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums transition-opacity hover:opacity-90 whitespace-nowrap cursor-pointer`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-[3px] ${
-                    updateAvailable
-                      ? 'bg-[#0f1f10] cockpit-live-dot'
-                      : 'bg-[#1e6b38] dark:bg-[#c6f19d] ring-1 ring-[#0f1f10]/15 dark:ring-[#0f1f10]/20'
-                  }`}
-                />
-                <span>v{displayVersion}</span>
-              </motion.button>
-
-              {/* Controles nativos de escritorio (exclusivos de la App Nativa Ubuntu) */}
-              {isUbuntuNative && (
-                <>
-                  <span aria-hidden="true" className="mx-0.5 hidden sm:inline-block h-5 w-px bg-slate-200/80 dark:bg-slate-700/70" />
-                  <motion.button
-                    type="button"
-                    data-testid="ubuntu-conn-pill"
-                    onClick={() => navigateTo('mas', 'ubuntu')}
-                    title={ubuntuNodeUrl && ubuntuNodeUrl !== 'local' ? `${ubuntuConnMode} · ${ubuntuNodeUrl}` : ubuntuConnMode}
-                    aria-label={t('more.subtabs.ubuntu')}
-                    className={`hidden md:inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-bold tracking-[0.04em] cursor-pointer ${
-                      ubuntuConnMode === 'REVOKED'
-                        ? 'cockpit-pill-amber'
-                        : ubuntuConnMode === 'WAN'
-                          ? 'cockpit-pill-cyan'
-                          : ubuntuConnMode === 'LAN'
-                            ? 'cockpit-pill-emerald'
-                            : 'cockpit-subtile text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <span>{ubuntuConnMode || 'LOCAL'}</span>
-                  </motion.button>
-                  <button
-                    type="button"
-                    data-testid="ubuntu-win-minimize"
-                    onClick={() => sendUbuntuWindowAction('minimize')}
-                    title={t('more.ubuntu_minimize')}
-                    aria-label={t('more.ubuntu_minimize')}
-                    className="cockpit-subtile flex min-h-[36px] min-w-[36px] items-center justify-center text-slate-600 transition-colors hover:border-[#1e6b38]/40 hover:text-slate-900 dark:text-slate-300 dark:hover:border-[#c6f19d]/40 dark:hover:text-white cursor-pointer"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  {!ubuntuWindowState.is_fullscreen && (
-                    <button
-                      type="button"
-                      data-testid="ubuntu-win-maximize"
-                      onClick={() => sendUbuntuWindowAction('toggle_maximize')}
-                      title={ubuntuWindowState.is_maximized ? t('more.ubuntu_restore') : t('more.ubuntu_maximize')}
-                      aria-label={ubuntuWindowState.is_maximized ? t('more.ubuntu_restore') : t('more.ubuntu_maximize')}
-                      className="cockpit-subtile flex min-h-[36px] min-w-[36px] items-center justify-center text-slate-600 transition-colors hover:border-[#1e6b38]/40 hover:text-slate-900 dark:text-slate-300 dark:hover:border-[#c6f19d]/40 dark:hover:text-white cursor-pointer"
-                    >
-                      <Square className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="ubuntu-win-fullscreen"
-                    onClick={() => sendUbuntuWindowAction('toggle_fullscreen')}
-                    title={t('native_ubuntu.fullscreen_tip')}
-                    aria-label={ubuntuWindowState.is_fullscreen ? t('more.ubuntu_exit_fullscreen') : t('native_ubuntu.fullscreen')}
-                    className="cockpit-subtile flex min-h-[36px] min-w-[36px] items-center justify-center text-slate-600 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-300 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-                  >
-                    {ubuntuWindowState.is_fullscreen ? (
-                      <Minimize2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Maximize2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="ubuntu-win-close"
-                    onClick={() => sendUbuntuWindowAction('close')}
-                    title={t('more.ubuntu_close_app')}
-                    aria-label={t('more.ubuntu_close_app')}
-                    className="cockpit-subtile flex min-h-[36px] min-w-[36px] items-center justify-center text-slate-600 transition-colors hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-600 dark:text-slate-300 dark:hover:border-rose-400/50 dark:hover:text-rose-400 cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </>
-              )}
-            </div>
-          </header>
-          {/* Top-bar / Top-tabs desktop navigation (GTA III, GTA IV, GTA V) */}
-          <NavigationSidebar activeTab={activeTab} onNavigate={navigateTo} placement="top-inline" />
-        </motion.div>
+        <div id="cockpit-scroll-stage" className="relative z-10">
 
         {/* Main Content Container */}
-        <main className="cockpit-shell py-[clamp(0.5rem,1.6dvh,1.25rem)]">
+        <main className="cockpit-shell py-4">
           <AnimatePresence>
             {connError && (
               <motion.div
@@ -957,6 +685,8 @@ export function App() {
               {activeTab === 'inicio' && (
                 <OverviewView
                   metrics={metrics}
+                  telemetryV1={telemetryV1}
+                  connectionState={connError ? 'offline' : v1ConnState}
                   theme={theme}
                   onNavigate={navigateTo}
                   onExpandChart={setExpandedChart}
@@ -1022,9 +752,6 @@ export function App() {
           )}
         </main>
         </div>
-
-        {/* Ergonomic Obsidian Floating Dock with Electric Lime Spring Morph Pill */}
-        <NavigationSidebar activeTab={activeTab} onNavigate={navigateTo} />
 
         {/* Global Quick Search Modal (Ctrl+K) with direct deep-link routes */}
         <GlobalSearchModal

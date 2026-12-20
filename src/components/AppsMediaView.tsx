@@ -7,9 +7,11 @@ import {
   ChevronUp,
   Download,
   Film,
+  Languages,
   ListChecks,
   Play,
   RotateCw,
+  ScanFace,
   Search,
   Send,
   ServerCog,
@@ -38,7 +40,7 @@ import { apiFetchJson } from '../utils/api';
 import { formatBytes, formatPct, formatSpeed } from '../utils/formatters';
 import { formatSystemdState, useI18n } from '../i18n';
 
-type AppsSubTab = 'processes' | 'containers' | 'services' | 'media' | 'bots';
+type AppsSubTab = 'processes' | 'containers' | 'services' | 'media' | 'videoface' | 'dubbing' | 'bots';
 
 function resolveAppsSubTab(hint?: string): AppsSubTab | undefined {
   if (!hint) return undefined;
@@ -46,7 +48,9 @@ function resolveAppsSubTab(hint?: string): AppsSubTab | undefined {
   if (['processes', 'procesos', 'process'].includes(h)) return 'processes';
   if (['containers', 'contenedores', 'docker'].includes(h)) return 'containers';
   if (['services', 'servicios', 'systemd', 'aplicaciones'].includes(h)) return 'services';
-  if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents', 'videoface', 'immich', 'caras', 'faces', 'dubbing', 'doblaje', 'traductor', 'subtitulos'].includes(h)) return 'media';
+  if (['media', 'multimedia', 'descargas', 'downloads', 'emby', 'torrents'].includes(h)) return 'media';
+  if (['videoface', 'reconocimiento', 'reconocimiento-facial', 'immich', 'caras', 'faces', 'facial'].includes(h)) return 'videoface';
+  if (['dubbing', 'traductor', 'traduccion', 'doblaje', 'subtitulos'].includes(h)) return 'dubbing';
   if (['bots', 'bot', 'telegram'].includes(h)) return 'bots';
   return undefined;
 }
@@ -208,6 +212,8 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
     { id: 'containers', label: t('apps.subtabs.containers'), icon: <Box className="h-4 w-4" /> },
     { id: 'services', label: t('apps.subtabs.services'), icon: <ServerCog className="h-4 w-4" /> },
     { id: 'media', label: t('apps.subtabs.media'), icon: <Film className="h-4 w-4" /> },
+    { id: 'videoface', label: t('apps.subtabs.videoface'), icon: <ScanFace className="h-4 w-4" /> },
+    { id: 'dubbing', label: t('apps.subtabs.dubbing'), icon: <Languages className="h-4 w-4" /> },
     { id: 'bots', label: t('apps.subtabs.bots'), icon: <Send className="h-4 w-4" /> },
   ];
 
@@ -240,7 +246,7 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
           </div>
         </LayoutGroup>
 
-        {subTab !== 'bots' && subTab !== 'media' && (
+        {['processes', 'containers', 'services'].includes(subTab) && (
           <div className="relative w-full sm:w-[clamp(200px,24vw,300px)] shrink-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -714,16 +720,24 @@ export const AppsMediaView: React.FC<AppsMediaViewProps> = ({
                 </div>
               )}
             </section>
+          </div>
+        )}
 
-            {/* Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
+        {/* Subview 5: Reconocimiento Facial en Vídeos (ImmichVideoFace) */}
+        {subTab === 'videoface' && (
+          <div className="space-y-4">
             <VideoFacePanel summary={metrics?.videoface} theme={theme} onNotify={onNotify} />
+          </div>
+        )}
 
-            {/* Traductor y Doblaje de Audio IA (ImmichDubbing) */}
+        {/* Subview 6: Traductor y Doblaje de Audio IA (ImmichDubbing) */}
+        {subTab === 'dubbing' && (
+          <div className="space-y-4">
             <VideoDubbingPanel summary={metrics?.dubbing} theme={theme} onNotify={onNotify} />
           </div>
         )}
 
-        {/* Subview 5: Bots y Automatización (Telegram) */}
+        {/* Subview 7: Bots y Automatización (Telegram) */}
         {subTab === 'bots' && (
           <div className="space-y-4">
             <section className="cockpit-bento p-5">

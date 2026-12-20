@@ -47,6 +47,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from dex_controller import DexController
 from native_core import ServerConnectionManager, get_app_version, i18n_t, install_native_log_capture, log_native_event
 from native_theme import NativeThemeEngine, normalize_interface_id
+from telemetry_sync import TelemetrySyncClient
 from native_views import (
     DexView,
     EquipmentView,
@@ -81,8 +82,14 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
         self.set_default_size(1280, 840)
         self.set_size_request(360, 560)
-        self.theme_engine = NativeThemeEngine()
-        self._active_interface_id = normalize_interface_id(self.conn.ui_interface_id)
+        self.theme_engine = NativeThemeEngine(
+            display=Gdk.Display.get_default(),
+            color_mode=self.conn.ui_theme,
+        )
+        self.telemetry_sync = TelemetrySyncClient(profile="full")
+        self._v1_conn_state = "offline"
+        self._v1_seq = 0
+        self._active_interface_id = normalize_interface_id()
         self._active_shell_kind = None
         self._split_view = None
         self._nav_list = None
@@ -91,13 +98,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._nav_labels = {}
         self._alerts_count = 0
         self._status_subtitle = "—"
-        self.theme_engine.apply_to_gtk(
-            window=self,
-            theme_id=self.conn.ui_theme_id,
-            interface_id=self._active_interface_id,
-            color_mode=self.conn.ui_theme,
-        )
-        self.theme_engine.connect_system_theme_watcher(self._on_system_theme_changed)
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", lambda *_a: self._on_system_theme_changed())
 
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
@@ -157,7 +159,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
     def _on_system_theme_changed(self):
         if self._closing:
             return
-        self.theme_engine.apply_to_gtk(window=self)
         if hasattr(self, "view_system"):
             self.view_system.refresh_appearance_selectors()
         self.queue_draw()
@@ -166,63 +167,19 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._on_appearance_change(color_mode=mode)
 
     def _on_appearance_change(self, theme_id=None, interface_id=None, color_mode=None, push_remote=True):
-        new_tid = str(theme_id).strip().lower() if theme_id else self.theme_engine.active_theme_id
-        new_iid = normalize_interface_id(interface_id) if interface_id else self._active_interface_id
-        new_mode = color_mode if color_mode in ("system", "light", "dark") else self.theme_engine.color_mode
-
-        layout_changed = new_iid != self._active_shell_kind
-        self._active_interface_id = new_iid
-        self.theme_engine.apply_to_gtk(
-            window=self,
-            theme_id=new_tid,
-            interface_id=new_iid,
-            color_mode=new_mode,
-        )
-        self.conn.set_appearance_pref(theme_id=new_tid, interface_id=new_iid, color_mode=new_mode)
-        if layout_changed and hasattr(self, "main_shell_host"):
-            self._rebuild_interface_shell(new_iid)
+        new_mode = color_mode if color_mode in ("system", "light", "dark") else self.theme_engine.preferred_color_mode
+        self.theme_engine.apply_color_mode(new_mode)
+        self.conn.set_appearance_pref(color_mode=new_mode)
         if hasattr(self, "view_system"):
             self.view_system.refresh_appearance_selectors()
         self.queue_draw()
-
         if push_remote and self._is_authenticated:
             self._appearance_lock_until = time.monotonic() + 3.5
 
             def _push():
-                self.conn.push_ui_appearance(theme_id=new_tid, interface_id=new_iid, color_mode=new_mode)
+                self.conn.push_ui_appearance(color_mode=new_mode)
 
             threading.Thread(target=_push, daemon=True).start()
-
-    def _sync_themes_catalog_async(self, force_ota=False):
-        def _worker():
-            if force_ota:
-                self.conn.sync_themes_catalog()
-            data, code = self.conn.fetch_themes_catalog()
-            app_data, app_code = self.conn.fetch_ui_appearance()
-            return data if code == 200 else None, app_data if app_code == 200 else None
-
-        def _done(res):
-            if self._closing:
-                return False
-            cat_data, app_data = res
-            if isinstance(cat_data, dict) and isinstance(cat_data.get("themes"), list):
-                self.theme_engine.load_catalog(cat_data["themes"])
-                self.theme_engine.apply_to_gtk(window=self)
-                if hasattr(self, "view_system"):
-                    self.view_system.refresh_appearance_selectors()
-                if force_ota:
-                    self.show_toast(
-                        i18n_t(
-                            "themes.synced_ok",
-                            {"count": len(cat_data["themes"])},
-                            fallback="Catálogo de temas sincronizado",
-                        )
-                    )
-            if isinstance(app_data, dict):
-                self._apply_remote_appearance_if_newer(app_data)
-            return False
-
-        threading.Thread(target=lambda: GLib.idle_add(_done, _worker()), daemon=True).start()
 
     def _apply_remote_appearance_if_newer(self, app_data):
         if not isinstance(app_data, dict) or time.monotonic() < self._appearance_lock_until:
@@ -233,13 +190,11 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             remote_ts = 0
         if remote_ts <= 0 or remote_ts <= int(self.conn.ui_appearance_updated_at or 0):
             return
-        tid = str(app_data.get("theme_id") or self.theme_engine.active_theme_id).strip().lower()
-        iid = normalize_interface_id(app_data.get("interface_id") or self._active_interface_id)
-        cm = str(app_data.get("color_mode") or self.theme_engine.color_mode).strip().lower()
+        cm = str(app_data.get("color_mode") or self.theme_engine.preferred_color_mode).strip().lower()
         if cm not in ("system", "light", "dark"):
-            cm = self.theme_engine.color_mode
-        self.conn.set_appearance_pref(theme_id=tid, interface_id=iid, color_mode=cm, updated_at=remote_ts)
-        self._on_appearance_change(theme_id=tid, interface_id=iid, color_mode=cm, push_remote=False)
+            cm = self.theme_engine.preferred_color_mode
+        self.conn.set_appearance_pref(color_mode=cm, updated_at=remote_ts)
+        self._on_appearance_change(color_mode=cm, push_remote=False)
 
     def show_toast(self, message):
         def _do():
@@ -370,7 +325,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             on_locale_changed=self.refresh_i18n,
             theme_engine=self.theme_engine,
             on_appearance_change=self._on_appearance_change,
-            on_sync_themes=lambda: self._sync_themes_catalog_async(force_ota=True),
+            on_sync_themes=None,
         )
         self.view_dex = DexView(self.dex, self.show_toast)
 
@@ -426,28 +381,9 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             hb.set_centering_policy(Adw.CenteringPolicy.LOOSE)
         return hb
 
-    def _make_nav_button_bar(self, orientation=Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-top-tabs"):
-        bar = Gtk.Box(orientation=orientation, spacing=4 if compact_labels else 6)
-        bar.add_css_class(css_class)
-        for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
-            btn = Gtk.Button()
-            btn.add_css_class("cockpit-nav-btn")
-            btn.set_tooltip_text(i18n_t(i18n_k, fallback=fallback))
-            inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            inner.set_halign(Gtk.Align.START if orientation == Gtk.Orientation.VERTICAL else Gtk.Align.CENTER)
-            inner.append(Gtk.Image.new_from_icon_name(icon_name))
-            lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
-            inner.append(lbl)
-            btn.set_child(inner)
-            btn.connect("clicked", lambda _b, nid=nav_id: self._select_nav_page(nid))
-            bar.append(btn)
-            self._nav_buttons[nav_id] = btn
-            self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
-        return bar
-
-    def _rebuild_interface_shell(self, interface_id):
-        iid = normalize_interface_id(interface_id)
-        self._active_shell_kind = iid
+    def _rebuild_interface_shell(self, _interface_id=None):
+        """Shell único nativo Ubuntu Yaru (Adw.NavigationSplitView)."""
+        self._active_shell_kind = "yaru-split"
         self._detach_content_stack()
         self._split_view = None
         self._nav_list = None
@@ -461,136 +397,60 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             self.main_shell_host.remove(child)
             child = nxt
 
-        # Reset margins on content_stack
         self.content_stack.set_margin_bottom(0)
         self.content_stack.set_margin_top(0)
         self.content_stack.set_margin_start(0)
         self.content_stack.set_margin_end(0)
 
-        if iid == "pro-sidebar":
-            split_view = Adw.NavigationSplitView()
-            split_view.set_vexpand(True)
-            split_view.set_hexpand(True)
-            sidebar_toolbar = Adw.ToolbarView()
-            sidebar_hb = Adw.HeaderBar()
-            sidebar_hb.set_show_end_title_buttons(False)
-            sidebar_hb.set_title_widget(
-                Adw.WindowTitle(title=i18n_t("app.brand", fallback="Recursos"), subtitle=f"Ubuntu v{get_app_version()}")
-            )
-            sidebar_toolbar.add_top_bar(sidebar_hb)
+        split_view = Adw.NavigationSplitView()
+        split_view.set_vexpand(True)
+        split_view.set_hexpand(True)
+        sidebar_toolbar = Adw.ToolbarView()
+        sidebar_hb = Adw.HeaderBar()
+        sidebar_hb.set_show_end_title_buttons(False)
+        sidebar_hb.set_title_widget(
+            Adw.WindowTitle(title=i18n_t("app.brand", fallback="Recursos"), subtitle=f"Ubuntu v{get_app_version()}")
+        )
+        sidebar_toolbar.add_top_bar(sidebar_hb)
 
-            nav_list = Gtk.ListBox()
-            nav_list.add_css_class("navigation-sidebar")
-            nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-            for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
-                row = Gtk.ListBoxRow()
-                row.nav_id = nav_id
-                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-                hbox.set_margin_top(8)
-                hbox.set_margin_bottom(8)
-                hbox.set_margin_start(8)
-                hbox.set_margin_end(8)
-                hbox.append(Gtk.Image.new_from_icon_name(icon_name))
-                lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
-                hbox.append(lbl)
-                row.set_child(hbox)
-                nav_list.append(row)
-                self._nav_rows[nav_id] = row
-                self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
-            nav_list.connect("row-selected", self._on_nav_row_selected)
-            sidebar_sc = Gtk.ScrolledWindow()
-            sidebar_sc.set_child(nav_list)
-            sidebar_toolbar.set_content(sidebar_sc)
-            split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, i18n_t("nav.desktop_aria", fallback="Navegación")))
+        nav_list = Gtk.ListBox()
+        nav_list.add_css_class("navigation-sidebar")
+        nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        for nav_id, i18n_k, fallback, icon_name in self._nav_specs:
+            row = Gtk.ListBoxRow()
+            row.nav_id = nav_id
+            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            hbox.set_margin_top(8)
+            hbox.set_margin_bottom(8)
+            hbox.set_margin_start(8)
+            hbox.set_margin_end(8)
+            hbox.append(Gtk.Image.new_from_icon_name(icon_name))
+            lbl = Gtk.Label(label=i18n_t(i18n_k, fallback=fallback), xalign=0.0)
+            hbox.append(lbl)
+            row.set_child(hbox)
+            nav_list.append(row)
+            self._nav_rows[nav_id] = row
+            self._nav_labels[nav_id] = (lbl, i18n_k, fallback)
+        nav_list.connect("row-selected", self._on_nav_row_selected)
+        sidebar_sc = Gtk.ScrolledWindow()
+        sidebar_sc.set_child(nav_list)
+        sidebar_toolbar.set_content(sidebar_sc)
+        split_view.set_sidebar(Adw.NavigationPage.new(sidebar_toolbar, i18n_t("nav.desktop_aria", fallback="Navegación")))
 
-            content_toolbar = Adw.ToolbarView()
-            content_toolbar.add_top_bar(self._make_header_bar())
-            content_toolbar.set_content(self.content_stack)
-            split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
+        content_toolbar = Adw.ToolbarView()
+        content_toolbar.add_top_bar(self._make_header_bar())
+        content_toolbar.set_content(self.content_stack)
+        split_view.set_content(Adw.NavigationPage.new(content_toolbar, "Panel"))
 
-            self._split_view = split_view
-            self._nav_list = nav_list
-            self.main_shell_host.append(split_view)
-            try:
-                bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
-                bp.add_setter(split_view, "collapsed", True)
-                self.add_breakpoint(bp)
-            except Exception:
-                pass
-
-        elif iid == "editorial-dock":
-            tb = Adw.ToolbarView()
-            tb.set_vexpand(True)
-            tb.add_top_bar(self._make_header_bar())
-            overlay = Gtk.Overlay()
-            overlay.set_vexpand(True)
-            overlay.set_hexpand(True)
-            self.content_stack.set_margin_bottom(64)
-            overlay.set_child(self.content_stack)
-
-            dock = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-editorial-dock")
-            dock.set_halign(Gtk.Align.CENTER)
-            dock.set_valign(Gtk.Align.END)
-            dock.set_margin_bottom(14)
-            overlay.add_overlay(dock)
-            tb.set_content(overlay)
-            self.main_shell_host.append(tb)
-
-        elif iid == "tactical-corner":
-            tb = Adw.ToolbarView()
-            tb.set_vexpand(True)
-            tb.add_top_bar(self._make_header_bar(compact=True))
-            overlay = Gtk.Overlay()
-            overlay.set_vexpand(True)
-            overlay.set_hexpand(True)
-            self.content_stack.set_margin_bottom(64)
-            overlay.set_child(self.content_stack)
-
-            dock = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=True, css_class="cockpit-corner-dock")
-            dock.set_halign(Gtk.Align.START)
-            dock.set_valign(Gtk.Align.END)
-            dock.set_margin_start(16)
-            dock.set_margin_bottom(14)
-            overlay.add_overlay(dock)
-            tb.set_content(overlay)
-            self.main_shell_host.append(tb)
-
-        elif iid == "top-command":
-            tb = Adw.ToolbarView()
-            tb.set_vexpand(True)
-            tb.add_top_bar(self._make_header_bar(compact=True))
-            top_strip = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=False, css_class="cockpit-top-tabs")
-            top_strip.set_halign(Gtk.Align.FILL)
-            tb.add_top_bar(top_strip)
-            tb.set_content(self.content_stack)
-            self.main_shell_host.append(tb)
-
-        elif iid == "right-modular":
-            tb = Adw.ToolbarView()
-            tb.set_vexpand(True)
-            tb.add_top_bar(self._make_header_bar())
-            split_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-            split_box.set_hexpand(True)
-            split_box.set_vexpand(True)
-            split_box.append(self.content_stack)
-
-            right_rail = self._make_nav_button_bar(Gtk.Orientation.VERTICAL, compact_labels=False, css_class="cockpit-right-rail")
-            right_rail.set_size_request(192, -1)
-            right_rail.set_vexpand(True)
-            split_box.append(right_rail)
-            tb.set_content(split_box)
-            self.main_shell_host.append(tb)
-
-        else:  # kiosk-dense
-            tb = Adw.ToolbarView()
-            tb.set_vexpand(True)
-            hb = self._make_header_bar(compact=True)
-            tb.add_top_bar(hb)
-            kiosk_strip = self._make_nav_button_bar(Gtk.Orientation.HORIZONTAL, compact_labels=True, css_class="cockpit-kiosk-bar")
-            kiosk_strip.set_halign(Gtk.Align.FILL)
-            tb.add_top_bar(kiosk_strip)
-            tb.set_content(self.content_stack)
-            self.main_shell_host.append(tb)
+        self._split_view = split_view
+        self._nav_list = nav_list
+        self.main_shell_host.append(split_view)
+        try:
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
+            bp.add_setter(split_view, "collapsed", True)
+            self.add_breakpoint(bp)
+        except Exception:
+            pass
 
         self._sync_nav_selection(self._active_page)
         self.content_stack.set_visible_child_name(self._active_page)
@@ -725,8 +585,8 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("Programas · Contenedores Docker", "Iniciar, reiniciar y detener contenedores", "programas", "docker", None),
             ("Programas · Servicios systemd", "Control de unidades del sistema", "programas", "services", None),
             ("Programas · Multimedia", "Emby, últimos añadidos y torrents", "programas", "media", None),
-            ("Programas · ImmichVideoFace", "Reconocimiento facial de vídeos IA, progreso y recursos", "programas", "media", None),
-            ("Programas · Doblaje IA (ImmichDubbing)", "Traducción de audio, subtítulos y clonación XTTS-v2", "programas", "media", None),
+            ("Programas · ImmichVideoFace", "Reconocimiento facial de vídeos IA, progreso y recursos", "programas", "videoface", None),
+            ("Programas · Doblaje IA (ImmichDubbing)", "Traducción de audio, subtítulos y clonación XTTS-v2", "programas", "dubbing", None),
             ("Programas · Bot de Telegram", "Mensajes, switches, lista blanca y actividad", "programas", "bots", None),
             ("Sistema · Actualizaciones", "Versiones Web, GitHub, Ubuntu y Android, Auto-Update", "sistema", "updates", None),
             ("Sistema · Certificados", "Dispositivos autorizados, detalles, renombrar y revocar", "sistema", "devices", None),
@@ -945,7 +805,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.content_title.set_subtitle(self._status_subtitle)
         if not preserve_view:
             self.navigate_to(self._active_page)
-        self._sync_themes_catalog_async(force_ota=False)
         self._poll_metrics_once(force=True)
         threading.Thread(target=lambda: self.conn.flush_native_logs_now(False), daemon=True).start()
         if self._poll_timer_id is None:
@@ -985,25 +844,37 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._is_fetching = True
 
         def _worker():
-            return self.conn.fetch_metrics()
+            snap, v1_state = self.telemetry_sync.fetch_snapshot(
+                self.conn.active_url,
+                headers=self.conn._headers(),
+                force=force,
+            )
+            data, code = self.conn.fetch_metrics()
+            return data, code, snap, v1_state
 
         def _done(res):
             self._is_fetching = False
             if self._closing:
                 return False
-            data, code = res
+            data, code, snap, v1_state = res
+            self._v1_conn_state = str(v1_state or "offline")
+            if isinstance(snap, dict):
+                self._v1_seq = int(snap.get("seq") or 0)
             if code == 403 or self.conn.is_revoked:
                 self._show_gate_state("REVOKED")
                 return False
             if not isinstance(data, dict):
                 self._consecutive_net_failures += 1
+                self._status_subtitle = f"{self.conn.connection_mode} · OFFLINE"
+                self.content_title.set_subtitle(self._status_subtitle)
                 if self._consecutive_net_failures >= 3:
                     self._auto_reconnect_async()
                 return False
 
             self._consecutive_net_failures = 0
             self._last_metrics = data
-            self._status_subtitle = f"{self.conn.connection_mode} · {self.conn.active_url}"
+            seq_tag = f" · #{self._v1_seq}" if self._v1_seq > 0 else ""
+            self._status_subtitle = f"{self.conn.connection_mode} · {self._v1_conn_state.upper()}{seq_tag} · {self.conn.active_url}"
             self.content_title.set_subtitle(self._status_subtitle)
             if isinstance(data.get("ui_appearance"), dict):
                 self._apply_remote_appearance_if_newer(data["ui_appearance"])

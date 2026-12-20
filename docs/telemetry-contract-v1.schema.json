@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://recursos.local/schemas/telemetry-contract-v1.schema.json",
+  "title": "Recursos Canonical Telemetry Contract v1.0",
+  "description": "Esquema canónico versionado compartido entre servidor, Web, Android, Ubuntu y Widget Android.",
+  "oneOf": [
+    { "$ref": "#/$defs/TelemetrySnapshot" },
+    { "$ref": "#/$defs/TelemetryDelta" }
+  ],
+  "$defs": {
+    "SeriesPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["t", "v"],
+      "properties": {
+        "t": { "type": "number", "description": "Timestamp Unix en segundos" },
+        "v": { "type": "number", "description": "Valor numérico de la serie" }
+      }
+    },
+    "MetricEntry": {
+      "type": "object",
+      "required": ["unit", "series"],
+      "properties": {
+        "value_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "value": { "type": ["number", "null"] },
+        "unit": { "type": "string" },
+        "temp_c": { "type": ["number", "null"] },
+        "used_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "used_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "total_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "cache_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "rx_bps": { "type": ["integer", "null"], "minimum": 0 },
+        "tx_bps": { "type": ["integer", "null"], "minimum": 0 },
+        "iface": { "type": ["string", "null"] },
+        "state": { "type": ["string", "null"] },
+        "series": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SeriesPoint" }
+        }
+      }
+    },
+    "TelemetrySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "host_id",
+        "hostname",
+        "timestamp_utc",
+        "seq",
+        "ttl_ms",
+        "connection_state",
+        "bucket_profile",
+        "hardware_summary",
+        "network_summary",
+        "metrics"
+      ],
+      "properties": {
+        "schema_version": { "const": "1.0" },
+        "host_id": { "type": "string", "minLength": 1 },
+        "hostname": { "type": "string", "minLength": 1 },
+        "timestamp_utc": { "type": "string", "format": "date-time" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "ttl_ms": { "type": "integer", "minimum": 1000 },
+        "connection_state": { "enum": ["live", "stale", "offline"] },
+        "bucket_profile": { "enum": ["full", "widget"] },
+        "hardware_summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["avg_usage_pct"],
+          "properties": {
+            "avg_usage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "temp_c": { "type": ["number", "null"] }
+          }
+        },
+        "network_summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rx_bps", "tx_bps", "link_up"],
+          "properties": {
+            "avg_usage_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+            "rx_bps": { "type": "integer", "minimum": 0 },
+            "tx_bps": { "type": "integer", "minimum": 0 },
+            "link_up": { "type": "boolean" },
+            "latency_ms": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "ram", "lan"],
+          "properties": {
+            "cpu": { "$ref": "#/$defs/MetricEntry" },
+            "gpu": { "$ref": "#/$defs/MetricEntry" },
+            "ram": { "$ref": "#/$defs/MetricEntry" },
+            "disk": { "$ref": "#/$defs/MetricEntry" },
+            "lan": { "$ref": "#/$defs/MetricEntry" }
+          }
+        }
+      }
+    },
+    "TelemetryDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "host_id",
+        "base_seq",
+        "seq",
+        "timestamp_utc",
+        "ttl_ms",
+        "delta"
+      ],
+      "properties": {
+        "schema_version": { "const": "1.0" },
+        "host_id": { "type": "string", "minLength": 1 },
+        "base_seq": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 1 },
+        "timestamp_utc": { "type": "string", "format": "date-time" },
+        "ttl_ms": { "type": "integer", "minimum": 1000 },
+        "delta": { "type": "object", "description": "RFC 7396 JSON Merge Patch aplicable sobre el snapshot con seq == base_seq" }
+      }
+    }
+  }
+}

@@ -12,6 +12,8 @@ import com.cminewar.recursoscockpit.data.ApiService
 import com.cminewar.recursoscockpit.data.ConnectionMode
 import com.cminewar.recursoscockpit.data.DiscoveryManager
 import com.cminewar.recursoscockpit.data.SecurePreferences
+import com.cminewar.recursoscockpit.data.TelemetrySnapshotV1
+import com.cminewar.recursoscockpit.data.TelemetrySyncRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +167,18 @@ object WidgetSyncCoordinator {
                 return false
             }
 
+            val prevV1 = TelemetrySyncRepository.readCached(appCtx, "default", "widget")
+            val freshV1 = TelemetrySyncRepository.fetchSnapshot(
+                context = appCtx,
+                baseUrl = endpoint.url,
+                deviceToken = prefs.deviceToken.trim(),
+                hostId = "default",
+                profile = "widget",
+                force = manual
+            )
+            if (freshV1 != null && !manual && !freshV1.exceedsWidgetDelta(prevV1)) {
+                return true
+            }
             val (json, isRevoked) = api.fetchWidgetMetrics(endpoint.url)
             if (isRevoked || json == null) {
                 WidgetSnapshotStore.recordFailure(appCtx)
@@ -181,7 +195,7 @@ object WidgetSyncCoordinator {
             }
             val prev = WidgetSnapshotStore.readLastValid(appCtx)
             val fresh = WidgetTelemetrySnapshot.fromMetricsJson(json, linkMode)
-            val changed = fresh.exceedsDeltaFrom(prev)
+            val changed = fresh.exceedsDeltaFrom(prev) || (freshV1 != null && freshV1.exceedsWidgetDelta(prevV1))
             WidgetSnapshotStore.saveValidSnapshot(appCtx, fresh)
             val state = WidgetSnapshotStore.resolveLinkState(appCtx, fresh, isAppInForeground)
             RecursosAdaptiveWidgetProvider.notifyAllWidgets(appCtx, fresh, state, force = manual || changed)

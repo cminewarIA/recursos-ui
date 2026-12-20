@@ -16,6 +16,7 @@ import ipaddress
 import base64
 import secrets
 import hashlib
+from collections import deque
 import hmac
 import psutil
 import sqlite3
@@ -82,44 +83,326 @@ except ImportError:
     def schedule_background_dictionary_sync(base_dir=None, interval_sec=1800.0):
         return None
 
-try:
-    from themes_catalog import (
-        DEFAULT_INTERFACE_ID,
-        get_interfaces_catalog,
-        get_single_theme_payload,
-        get_theme_pack_bytes,
-        get_themes_catalog_payload,
-        is_valid_interface_id,
-        is_valid_theme_id,
-        start_background_themes_ota_sync,
-        sync_themes_from_github,
-    )
-except ImportError:
-    DEFAULT_INTERFACE_ID = "editorial-dock"
+DEFAULT_INTERFACE_ID = "unified"
 
-    def get_interfaces_catalog():
+
+def get_interfaces_catalog():
+    return []
+
+
+def is_valid_interface_id(interface_id):
+    return interface_id in ("unified", "editorial-dock", "pro-sidebar", "tactical-corner", "top-command", "right-modular", "kiosk-dense")
+
+
+def is_valid_theme_id(theme_id):
+    return bool(isinstance(theme_id, str) and re.match(r"^[a-z0-9][a-z0-9_-]{0,63}$", theme_id.strip()))
+
+
+def get_themes_catalog_payload(base_dir=None):
+    return {
+        "ok": True,
+        "schema_version": 3,
+        "default_theme": "system",
+        "default_interface": DEFAULT_INTERFACE_ID,
+        "source": "local",
+        "interfaces": [],
+        "assets": {},
+        "themes": [],
+    }
+
+
+def get_single_theme_payload(theme_id, base_dir=None):
+    return None
+
+
+def get_theme_pack_bytes(base_dir=None):
+    return None
+
+
+def sync_themes_from_github(base_dir=None, force=False, timeout=5.0):
+    return {"ok": False, "source": "local"}
+
+
+def start_background_themes_ota_sync(base_dir=None):
+    return None
+
+
+# ==============================================================================
+# CONTRATO CANÓNICO DE TELEMETRÍA v1.0 (snapshot + ETag/304 + SSE deltas)
+# ==============================================================================
+_TELEMETRY_V1_LOCK = threading.Lock()
+_TELEMETRY_V1_STATE = {}  # key: (host_id, bucket_profile) -> { seq, sig, snapshot, history: deque[(seq, snapshot)] }
+_TELEMETRY_V1_HOST_ID = ""
+_TELEMETRY_V1_MAX_HISTORY = 32
+
+
+def _get_stable_host_id(hostname=""):
+    """Devuelve un identificador estable y portable del host (sin rutas ni valores fijos)."""
+    global _TELEMETRY_V1_HOST_ID
+    if _TELEMETRY_V1_HOST_ID:
+        return _TELEMETRY_V1_HOST_ID
+    raw = ""
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        if os.path.exists(p):
+            try:
+                raw = open(p, "r", encoding="utf-8").read().strip()
+                if raw:
+                    break
+            except Exception:
+                pass
+    if not raw:
+        raw = str(hostname or os.uname().nodename or "host").strip()
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    _TELEMETRY_V1_HOST_ID = f"host-{digest}"
+    return _TELEMETRY_V1_HOST_ID
+
+
+def _compute_merge_patch(prev, curr):
+    """Calcula un RFC 7396 JSON Merge Patch compacto entre dos snapshots."""
+    if not isinstance(prev, dict) or not isinstance(curr, dict):
+        return curr
+    patch = {}
+    for k, v in curr.items():
+        if k not in prev:
+            patch[k] = v
+        elif isinstance(v, dict) and isinstance(prev[k], dict):
+            sub = _compute_merge_patch(prev[k], v)
+            if sub:
+                patch[k] = sub
+        elif prev[k] != v:
+            patch[k] = v
+    for k in prev:
+        if k not in curr:
+            patch[k] = None
+    return patch
+
+
+def _series_points(values, timestamps, max_points):
+    if not isinstance(values, list) or not values:
         return []
+    vals = values[-max_points:]
+    now_s = time.time()
+    ts_list = timestamps[-len(vals):] if isinstance(timestamps, list) and len(timestamps) >= len(vals) else None
+    out = []
+    n = len(vals)
+    for i, raw_v in enumerate(vals):
+        try:
+            v = round(float(raw_v), 2)
+        except (TypeError, ValueError):
+            continue
+        if ts_list is not None:
+            try:
+                t_val = round(float(ts_list[i]), 3)
+            except (TypeError, ValueError):
+                t_val = round(now_s - (n - 1 - i) * 2.0, 3)
+        else:
+            t_val = round(now_s - (n - 1 - i) * 2.0, 3)
+        out.append({"t": t_val, "v": v})
+    return out
 
-    def is_valid_interface_id(interface_id):
-        return interface_id in ("editorial-dock", "pro-sidebar", "tactical-corner", "top-command", "right-modular", "kiosk-dense")
 
-    def is_valid_theme_id(theme_id):
-        return bool(isinstance(theme_id, str) and re.match(r"^[a-z0-9][a-z0-9_-]{0,63}$", theme_id.strip()))
+def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
+    """Construye el snapshot canónico schema_version='1.0' con seq monótono y ETag fuerte."""
+    profile = "widget" if str(bucket_profile or "").strip().lower() == "widget" else "full"
+    max_pts = 16 if profile == "widget" else 60
+    ttl_ms = 15000 if profile == "widget" else 5000
 
-    def get_themes_catalog_payload(base_dir=None):
-        return {"ok": True, "schema_version": 2, "default_theme": "alethia-matrix", "default_interface": DEFAULT_INTERFACE_ID, "source": "local", "interfaces": [], "assets": {}, "themes": []}
+    with METRICS_LOCK:
+        snap = METRICS_CACHE if isinstance(METRICS_CACHE, dict) else {}
+        sys_s = snap.get("system") if isinstance(snap.get("system"), dict) else {}
+        cpu_s = snap.get("cpu") if isinstance(snap.get("cpu"), dict) else {}
+        gpu_s = snap.get("gpu") if isinstance(snap.get("gpu"), dict) else {}
+        ram_s = snap.get("ram") if isinstance(snap.get("ram"), dict) else {}
+        net_s = snap.get("net") if isinstance(snap.get("net"), dict) else {}
+        disks_s = snap.get("disks") if isinstance(snap.get("disks"), list) else []
+        hist_s = snap.get("history") if isinstance(snap.get("history"), dict) else {}
+        hist_ts = hist_s.get("timestamps") if isinstance(hist_s.get("timestamps"), list) else []
 
-    def get_single_theme_payload(theme_id, base_dir=None):
-        return None
+        hostname = str(sys_s.get("hostname") or os.uname().nodename or "node").strip()
+        host_id = _get_stable_host_id(hostname)
+        if host_id_req and str(host_id_req).strip() not in ("", host_id, hostname):
+            return None, None, None
 
-    def get_theme_pack_bytes(base_dir=None):
-        return None
+        cpu_pct = round(max(0.0, min(100.0, float(cpu_s.get("usage_percent") or 0.0))), 1)
+        cpu_temp = cpu_s.get("temp_c")
+        try:
+            cpu_temp_f = round(float(cpu_temp), 1) if cpu_temp is not None else None
+        except (TypeError, ValueError):
+            cpu_temp_f = None
 
-    def sync_themes_from_github(base_dir=None, force=False, timeout=5.0):
-        return {"ok": False, "source": "local"}
+        gpu_avail = bool(gpu_s.get("available", False) or gpu_s.get("active", False))
+        gpu_pct = round(max(0.0, min(100.0, float(gpu_s.get("gpu_util_percent") or gpu_s.get("usage_percent") or 0.0))), 1) if gpu_avail else None
+        gpu_temp = gpu_s.get("temp_c")
+        try:
+            gpu_temp_f = round(float(gpu_temp), 1) if (gpu_avail and gpu_temp is not None) else None
+        except (TypeError, ValueError):
+            gpu_temp_f = None
 
-    def start_background_themes_ota_sync(base_dir=None):
-        return None
+        ram_pct = round(max(0.0, min(100.0, float(ram_s.get("percent") or 0.0))), 1)
+        ram_used = int(ram_s.get("used_bytes") or 0)
+        ram_total = int(ram_s.get("total_bytes") or 0)
+        ram_cache = int(ram_s.get("cached_bytes") or ram_s.get("buffers_bytes") or 0) if (ram_s.get("cached_bytes") is not None or ram_s.get("buffers_bytes") is not None) else None
+
+        disk_used_b = 0
+        disk_total_b = 0
+        disk_seen = set()
+        for d in disks_s:
+            if not isinstance(d, dict):
+                continue
+            pk = str(d.get("pool_id") or d.get("device") or d.get("mountpoint") or "")
+            if pk in disk_seen or d.get("is_network"):
+                continue
+            disk_seen.add(pk)
+            disk_used_b += int(d.get("used") or d.get("used_bytes") or 0)
+            disk_total_b += int(d.get("total") or d.get("total_bytes") or 0)
+        disk_pct = round(max(0.0, min(100.0, (disk_used_b * 100.0 / disk_total_b))), 1) if disk_total_b > 0 else None
+
+        lan_rx_bps = max(0, int(float(net_s.get("lan_rx_bytes_sec") or net_s.get("rx_bytes_sec") or 0.0) * 8))
+        lan_tx_bps = max(0, int(float(net_s.get("lan_tx_bytes_sec") or net_s.get("tx_bytes_sec") or 0.0) * 8))
+        wan_rx_bps = max(0, int(float(net_s.get("wan_rx_bytes_sec") or 0.0) * 8))
+        wan_tx_bps = max(0, int(float(net_s.get("wan_tx_bytes_sec") or 0.0) * 8))
+        eff_rx_bps = wan_rx_bps if wan_rx_bps > 0 else lan_rx_bps
+        eff_tx_bps = wan_tx_bps if wan_tx_bps > 0 else lan_tx_bps
+
+        latency_ms = None
+        ping_obj = net_s.get("ping_latency") if isinstance(net_s.get("ping_latency"), dict) else {}
+        for tgt in (ping_obj.get("targets") if isinstance(ping_obj.get("targets"), list) else []):
+            if not isinstance(tgt, dict):
+                continue
+            if str(tgt.get("kind") or "").lower() in ("gateway", "dns", "external"):
+                val = tgt.get("avg_ms") if tgt.get("avg_ms") is not None else tgt.get("last_ms")
+                if val is not None:
+                    try:
+                        latency_ms = round(float(val), 2)
+                        break
+                    except (TypeError, ValueError):
+                        pass
+
+        # Interfaz primaria detectada dinámicamente
+        primary_iface = "auto"
+        iface_up = bool(eff_rx_bps > 0 or eff_tx_bps > 0 or net_s.get("link_up", True))
+        ifaces = net_s.get("interfaces") if isinstance(net_s.get("interfaces"), list) else []
+        for itf in ifaces:
+            if isinstance(itf, dict) and itf.get("is_up") and not str(itf.get("name") or "").startswith("lo"):
+                primary_iface = str(itf.get("name") or "eth0")
+                iface_up = True
+                break
+
+        hw_vals = [cpu_pct, ram_pct] + ([gpu_pct] if gpu_pct is not None else [])
+        hw_avg = round(sum(hw_vals) / len(hw_vals), 1)
+        temp_vals = [t for t in (cpu_temp_f, gpu_temp_f) if t is not None]
+        hw_temp = round(max(temp_vals), 1) if temp_vals else None
+
+        net_rx_hist = hist_s.get("net_wan_rx") if hist_s.get("net_wan_rx") else hist_s.get("net_lan_rx")
+        metrics_map = {
+            "cpu": {
+                "value_pct": cpu_pct,
+                "unit": "%",
+                "temp_c": cpu_temp_f,
+                "series": _series_points(hist_s.get("cpu"), hist_ts, max_pts),
+            },
+            "ram": {
+                "value_pct": ram_pct,
+                "used_pct": ram_pct,
+                "used_bytes": ram_used,
+                "total_bytes": ram_total,
+                "cache_bytes": ram_cache,
+                "unit": "%",
+                "series": _series_points(hist_s.get("ram"), hist_ts, max_pts),
+            },
+            "lan": {
+                "value_pct": None,
+                "rx_bps": lan_rx_bps,
+                "tx_bps": lan_tx_bps,
+                "iface": primary_iface,
+                "state": "up" if iface_up else "down",
+                "unit": "bps",
+                "series": _series_points(net_rx_hist, hist_ts, max_pts),
+            },
+        }
+        if gpu_avail and gpu_pct is not None:
+            metrics_map["gpu"] = {
+                "value_pct": gpu_pct,
+                "unit": "%",
+                "temp_c": gpu_temp_f,
+                "series": _series_points(hist_s.get("gpu"), hist_ts, max_pts),
+            }
+        if disk_pct is not None:
+            metrics_map["disk"] = {
+                "value_pct": disk_pct,
+                "used_pct": disk_pct,
+                "used_bytes": disk_used_b,
+                "total_bytes": disk_total_b,
+                "unit": "%",
+                "series": [],
+            }
+
+        core_sig = (
+            cpu_pct, cpu_temp_f, gpu_pct, gpu_temp_f,
+            ram_pct, ram_used, disk_pct,
+            eff_rx_bps, eff_tx_bps, lan_rx_bps, lan_tx_bps,
+            latency_ms, primary_iface, iface_up,
+            int(sys_s.get("timestamp") or 0),
+        )
+
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int((time.time() % 1) * 1000):03d}Z"
+    key = (host_id, profile)
+    with _TELEMETRY_V1_LOCK:
+        entry = _TELEMETRY_V1_STATE.get(key)
+        if entry is None:
+            seq = 1
+            dto = {
+                "schema_version": "1.0",
+                "host_id": host_id,
+                "hostname": hostname,
+                "timestamp_utc": now_iso,
+                "seq": seq,
+                "ttl_ms": ttl_ms,
+                "connection_state": "live",
+                "bucket_profile": profile,
+                "hardware_summary": {"avg_usage_pct": hw_avg, "temp_c": hw_temp},
+                "network_summary": {
+                    "avg_usage_pct": None,
+                    "rx_bps": eff_rx_bps,
+                    "tx_bps": eff_tx_bps,
+                    "link_up": iface_up,
+                    "latency_ms": latency_ms,
+                },
+                "metrics": metrics_map,
+            }
+            entry = {"seq": seq, "sig": core_sig, "snapshot": dto, "history": deque([(seq, dto)], maxlen=_TELEMETRY_V1_MAX_HISTORY)}
+            _TELEMETRY_V1_STATE[key] = entry
+        elif entry["sig"] != core_sig:
+            seq = entry["seq"] + 1
+            dto = {
+                "schema_version": "1.0",
+                "host_id": host_id,
+                "hostname": hostname,
+                "timestamp_utc": now_iso,
+                "seq": seq,
+                "ttl_ms": ttl_ms,
+                "connection_state": "live",
+                "bucket_profile": profile,
+                "hardware_summary": {"avg_usage_pct": hw_avg, "temp_c": hw_temp},
+                "network_summary": {
+                    "avg_usage_pct": None,
+                    "rx_bps": eff_rx_bps,
+                    "tx_bps": eff_tx_bps,
+                    "link_up": iface_up,
+                    "latency_ms": latency_ms,
+                },
+                "metrics": metrics_map,
+            }
+            entry["seq"] = seq
+            entry["sig"] = core_sig
+            entry["snapshot"] = dto
+            entry["history"].append((seq, dto))
+        else:
+            dto = entry["snapshot"]
+            seq = entry["seq"]
+
+    etag = f'"v1-{host_id}-{profile}-{seq}"'
+    return dto, etag, seq
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -16444,10 +16727,12 @@ def _discover_dubbing_config():
 
     w_model = (unit_env.get("DUBBING_WHISPER_MODEL") or os.environ.get("DUBBING_WHISPER_MODEL", "") or "large-v3").strip()
     w_beam = (unit_env.get("DUBBING_BEAM_SIZE") or os.environ.get("DUBBING_BEAM_SIZE", "") or "5").strip()
+    w_batch = (unit_env.get("DUBBING_WHISPER_BATCH_SIZE") or os.environ.get("DUBBING_WHISPER_BATCH_SIZE", "")).strip()
     w_dev = (unit_env.get("DUBBING_DEVICE") or os.environ.get("DUBBING_DEVICE", "") or "auto").strip()
     o_model = (unit_env.get("DUBBING_OLLAMA_MODEL") or os.environ.get("DUBBING_OLLAMA_MODEL", "") or "qwen2.5:3b").strip()
     o_url = (unit_env.get("DUBBING_OLLAMA_URL") or os.environ.get("RECURSOS_OLLAMA_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
-    w_profile = f"{w_model} (beam {w_beam} · VAD · {w_dev})"
+    w_batch_part = f" · batch {w_batch}" if w_batch else ""
+    w_profile = f"{w_model} (beam {w_beam}{w_batch_part} · VAD · {w_dev})"
 
     installed = bool(script_path and os.path.isfile(script_path))
     return {
@@ -16461,11 +16746,22 @@ def _discover_dubbing_config():
         "python_bin": python_bin,
         "log_file": log_file,
         "unit_name": unit_name if unit_exists else "",
+        "unit_env": unit_env,
         "ollama_url": o_url,
         "ollama_model": o_model,
         "whisper_model": w_profile,
         "whisper_model_name": w_model,
     }
+
+
+def _build_dubbing_subprocess_env(cfg):
+    """Propaga LD_LIBRARY_PATH y DUBBING_* de la unidad systemd a los subprocesos lanzados desde la Web."""
+    env = os.environ.copy()
+    unit_env = cfg.get("unit_env") or {}
+    for k, v in unit_env.items():
+        if k and v is not None:
+            env[str(k)] = str(v)
+    return env
 
 
 _OLLAMA_ONLINE_CACHE = {"ts": 0.0, "url": "", "ok": False}
@@ -17721,7 +18017,7 @@ def execute_dubbing_action(action, params):
         try:
             res = subprocess.run(
                 [py_bin, script_path, "--scan-only"],
-                cwd=svc_dir, capture_output=True, text=True, timeout=90,
+                cwd=svc_dir, env=_build_dubbing_subprocess_env(cfg), capture_output=True, text=True, timeout=90,
             )
             ok = (res.returncode == 0)
             msg = ((res.stdout or "") + " " + (res.stderr or "")).strip()[-350:] or ("Biblioteca escaneada" if ok else "Error escaneando NAS")
@@ -17756,7 +18052,7 @@ def execute_dubbing_action(action, params):
             try:
                 proc = subprocess.Popen(
                     [py_bin, "-u", script_path, "--limit", str(limit)],
-                    cwd=svc_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    cwd=svc_dir, env=_build_dubbing_subprocess_env(cfg), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 DUBBING_BATCH_STATE["pid"] = proc.pid
                 out_s, err_s = proc.communicate(timeout=3600)
@@ -17841,7 +18137,7 @@ def execute_dubbing_action(action, params):
             try:
                 proc = subprocess.Popen(
                     [py_bin, "-u", script_path, "--redub-video", row["path"], "--segments-json", json_tmp],
-                    cwd=svc_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    cwd=svc_dir, env=_build_dubbing_subprocess_env(cfg), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 DUBBING_BATCH_STATE["pid"] = proc.pid
                 out_s, err_s = proc.communicate(timeout=1800)
@@ -21705,7 +22001,13 @@ VALID_WEB_PREFIXES = (
     "/systemd",
     "/multimedia",
     "/media",
+    "/reconocimiento",
+    "/reconocimiento-facial",
+    "/facial",
     "/videoface",
+    "/traductor",
+    "/traduccion",
+    "/subtitulos",
     "/doblaje",
     "/dubbing",
     "/descargas",
@@ -22323,6 +22625,147 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     "service": "Panel Recursos Web UI (HTTPS)"
                 }
             enqueue_remote_ips_for_geoip([c_ip])
+
+        # 0. CONTRATO CANÓNICO DE TELEMETRÍA v1.0 (Snapshot con ETag/304 + SSE deltas)
+        if clean_path == "/api/v1/telemetry/snapshot":
+            if not auth["is_trusted"]:
+                err_resp = json.dumps({"error": "unauthorized", "status": "locked"}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_security_headers()
+                self.send_header("Content-Length", str(len(err_resp)))
+                self.end_headers()
+                self.wfile.write(err_resp)
+                return
+            req_qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            req_profile = (req_qs.get("bucket_profile", ["full"])[0] or "full").strip().lower()
+            req_host_id = (req_qs.get("host_id", [""])[0] or "").strip() or None
+            dto, etag, cur_seq = _build_canonical_telemetry_v1(req_profile, req_host_id)
+            if dto is None:
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_security_headers()
+                self.end_headers()
+                self.wfile.write(b'{"error":"host_not_found"}')
+                return
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if inm and (inm == etag or etag in [x.strip() for x in inm.split(",")]):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Schema-Version", "1.0")
+                self.send_header("X-Telemetry-Seq", str(cur_seq))
+                self.send_security_headers()
+                self.end_headers()
+                return
+            out_bytes = json.dumps(dto, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Schema-Version", "1.0")
+            self.send_header("X-Telemetry-Seq", str(cur_seq))
+            self.send_security_headers()
+            if auth.get("new_token"):
+                self.send_header("Set-Cookie", get_cookie_header_value(self, auth["new_token"]))
+            self.send_header("Content-Length", str(len(out_bytes)))
+            self.end_headers()
+            self.wfile.write(out_bytes)
+            return
+
+        if clean_path == "/api/v1/telemetry/stream":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            req_qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            req_profile = "widget" if (req_qs.get("bucket_profile", ["full"])[0] or "full").strip().lower() == "widget" else "full"
+            req_host_id = (req_qs.get("host_id", [""])[0] or "").strip() or None
+            raw_base_seq = (req_qs.get("base_seq", [""])[0] or "").strip()
+            try:
+                client_seq = int(raw_base_seq) if raw_base_seq != "" else None
+            except ValueError:
+                client_seq = None
+
+            dto, _etag, cur_seq = _build_canonical_telemetry_v1(req_profile, req_host_id)
+            if dto is None:
+                self.send_response(404)
+                self.send_security_headers()
+                self.end_headers()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Schema-Version", "1.0")
+            self.send_security_headers()
+            self.end_headers()
+
+            try:
+                host_key = (dto["host_id"], req_profile)
+                with _TELEMETRY_V1_LOCK:
+                    hist_list = list((_TELEMETRY_V1_STATE.get(host_key) or {}).get("history") or [])
+                min_seq = hist_list[0][0] if hist_list else cur_seq
+                last_sent_snap = dto
+                last_sent_seq = cur_seq
+
+                # Si no hay base_seq o hay hueco -> emitir snapshot completo
+                if client_seq is None or client_seq < min_seq or client_seq > cur_seq:
+                    msg = f"id: {cur_seq}\nevent: snapshot\ndata: {json.dumps(dto, separators=(',', ':'))}\n\n"
+                    self.wfile.write(msg.encode("utf-8"))
+                    self.wfile.flush()
+                elif client_seq < cur_seq:
+                    prev_snap = next((s for sq, s in hist_list if sq == client_seq), None)
+                    if prev_snap is not None:
+                        delta_obj = {
+                            "schema_version": "1.0",
+                            "host_id": dto["host_id"],
+                            "base_seq": client_seq,
+                            "seq": cur_seq,
+                            "timestamp_utc": dto["timestamp_utc"],
+                            "ttl_ms": dto["ttl_ms"],
+                            "delta": _compute_merge_patch(prev_snap, dto),
+                        }
+                        msg = f"id: {cur_seq}\nevent: delta\ndata: {json.dumps(delta_obj, separators=(',', ':'))}\n\n"
+                        self.wfile.write(msg.encode("utf-8"))
+                        self.wfile.flush()
+                    else:
+                        msg = f"id: {cur_seq}\nevent: snapshot\ndata: {json.dumps(dto, separators=(',', ':'))}\n\n"
+                        self.wfile.write(msg.encode("utf-8"))
+                        self.wfile.flush()
+
+                # Mantener stream acotado (60s) para liberar hilos; EventSource reconecta con base_seq
+                deadline = time.monotonic() + 60.0
+                while time.monotonic() < deadline:
+                    time.sleep(2.0)
+                    next_dto, _e2, next_seq = _build_canonical_telemetry_v1(req_profile, dto["host_id"])
+                    if next_dto is None:
+                        break
+                    if next_seq > last_sent_seq:
+                        delta_obj = {
+                            "schema_version": "1.0",
+                            "host_id": next_dto["host_id"],
+                            "base_seq": last_sent_seq,
+                            "seq": next_seq,
+                            "timestamp_utc": next_dto["timestamp_utc"],
+                            "ttl_ms": next_dto["ttl_ms"],
+                            "delta": _compute_merge_patch(last_sent_snap, next_dto),
+                        }
+                        msg = f"id: {next_seq}\nevent: delta\ndata: {json.dumps(delta_obj, separators=(',', ':'))}\n\n"
+                        self.wfile.write(msg.encode("utf-8"))
+                        self.wfile.flush()
+                        last_sent_snap = next_dto
+                        last_sent_seq = next_seq
+                    else:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
 
         # 1. API METRICS (Bloqueo 403 total si es externo no emparejado)
         if clean_path == "/api/metrics":

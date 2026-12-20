@@ -215,9 +215,7 @@ class MainActivity : ComponentActivity() {
         )
 
         securePreferences = SecurePreferences(this)
-        if (securePreferences.uiLocale.isNotBlank()) {
-            I18nDictionary.setActiveLocale(securePreferences.uiLocale)
-        }
+        TelemetrySyncRepository.purgeObsoleteSchemas(applicationContext)
         apiService = ApiService(applicationContext, securePreferences)
         discoveryManager = DiscoveryManager(apiService, securePreferences)
         NativeLogUploader.installCrashHandler(applicationContext)
@@ -733,6 +731,17 @@ class MainActivity : ComponentActivity() {
                                     rawMetrics = dataObj
                                     applyRemoteAppearance(parseUiAppearanceJson(dataObj.optJSONObject("ui_appearance")))
                                     WidgetSyncCoordinator.onForegroundMetricsReceived(applicationContext, dataObj, connectionMode)
+                                    val syncTok = securePreferences.deviceToken.trim()
+                                    val syncUrl = activeUrl
+                                    launch {
+                                        TelemetrySyncRepository.fetchSnapshot(
+                                            context = applicationContext,
+                                            baseUrl = syncUrl,
+                                            deviceToken = syncTok,
+                                            hostId = "default",
+                                            profile = "full"
+                                        )
+                                    }
                                     val vObj = dataObj.optJSONObject("version_info")
                                     updateDetectedServerVersion(
                                         vObj?.optString("current_version", "")?.ifBlank {
