@@ -51,7 +51,7 @@ export function LoginModal({
   return (
     <div
       id="login-modal"
-      className="fixed inset-0 z-50 flex min-h-dvh w-full items-center justify-center overflow-y-auto px-4 py-8 text-[#f5f4f2]"
+      className="fixed inset-0 z-50 flex min-h-dvh w-full items-center justify-center overflow-y-auto bg-black/55 px-4 py-8 text-[var(--text-primary)] backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="login-modal-title"
@@ -60,17 +60,17 @@ export function LoginModal({
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={COCKPIT_SPRING}
-        className="login-modal-card cockpit-bento relative flex w-full max-w-md flex-col items-center gap-4 p-7 text-center"
+        className="login-modal-card cockpit-bento relative flex w-full max-w-md flex-col items-center gap-4 p-7 text-center shadow-xl"
       >
         {!logoBroken ? (
           <img
             src="/recursos-cockpit.png"
             alt={t('app.brand_alt')}
             onError={() => setLogoBroken(true)}
-            className="h-16 w-16 object-contain drop-shadow-[0_6px_18px_rgba(198,241,157,0.28)]"
+            className="h-16 w-16 object-contain"
           />
         ) : (
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
+          <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-500/35 bg-amber-500/12 text-amber-600 dark:text-amber-300">
             <ShieldAlert className="h-7 w-7" />
           </div>
         )}
@@ -83,18 +83,18 @@ export function LoginModal({
         <div className="space-y-1.5">
           <h1
             id="login-modal-title"
-            className="font-display text-lg font-bold tracking-tight text-[#f5f4f2]"
+            className="font-display text-lg font-bold tracking-tight text-[var(--text-primary)]"
           >
             {t('lock.title')}
           </h1>
-          <p className="text-xs leading-relaxed text-[#d2dbd3]">
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             {t('lock.desc')}
           </p>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="w-full space-y-2.5 text-left" noValidate>
           <div className="relative flex items-center">
-            <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#a8b8aa]" />
+            <KeyRound className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-muted)]" />
             <input
               type={masterPwdVisible ? 'text' : 'password'}
               value={masterPwdInput}
@@ -113,7 +113,7 @@ export function LoginModal({
             <button
               type="button"
               onClick={() => setMasterPwdVisible((v) => !v)}
-              className="absolute right-2.5 rounded-lg p-1 text-[#a8b8aa] transition-colors hover:text-[#f5f4f2] cursor-pointer"
+              className="absolute right-2.5 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
               aria-label={t('lock.master_pwd_label')}
             >
               {masterPwdVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -124,9 +124,9 @@ export function LoginModal({
             <div
               role="alert"
               aria-live="polite"
-              className="flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-950/65 px-3 py-2 text-[11px] font-medium text-rose-200"
+              className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-200"
             >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-300" />
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{errorMessage}</span>
             </div>
           )}
@@ -184,7 +184,7 @@ export function LoginModal({
             type="button"
             onClick={() => setShowForgotHint((prev) => !prev)}
             aria-expanded={showForgotHint}
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b9c7bb] transition-colors hover:text-[#c6f19d] cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--accent)] cursor-pointer"
           >
             <HelpCircle className="h-3.5 w-3.5" />
             <span>{t('lock.forgot_pwd_btn')}</span>
@@ -192,7 +192,7 @@ export function LoginModal({
           </button>
 
           {showForgotHint && (
-            <div className="cockpit-subtile mt-2.5 w-full rounded-xl p-3.5 text-left text-[11px] leading-relaxed text-[#dce3dd]">
+            <div className="cockpit-subtile mt-2.5 w-full rounded-xl p-3.5 text-left text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {t('lock.forgot_pwd_hint')}
             </div>
           )}

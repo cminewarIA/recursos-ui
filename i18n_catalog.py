@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 GITHUB_DICTIONARY_RAW_URL = os.environ.get(
@@ -476,7 +477,7 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 final_url = str(resp.geturl() or "")
-                parsed_fin = urllib.parse.urlparse(final_url) if hasattr(urllib, "parse") else None
+                parsed_fin = urllib.parse.urlparse(final_url)
                 if parsed_fin and (parsed_fin.scheme != "https" or (parsed_fin.hostname or "").lower() not in ("raw.githubusercontent.com", "github.com", "objects.githubusercontent.com")):
                     raise ValueError("Host OTA remoto no permitido")
                 max_csv_bytes = 4 * 1024 * 1024
@@ -541,7 +542,7 @@ def sync_dictionary_from_github(base_dir=None, force=False, timeout=5.0, min_int
                     if not meta_obj.get("synced_at"):
                         meta_obj["synced_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
                     try:
-                        tmp_meta = f"{meta_path}.tmp"
+                        tmp_meta = f"{meta_path}.{os.getpid()}.tmp"
                         with open(tmp_meta, "w", encoding="utf-8") as fm:
                             json.dump(meta_obj, fm, ensure_ascii=False, indent=2)
                         os.replace(tmp_meta, meta_path)

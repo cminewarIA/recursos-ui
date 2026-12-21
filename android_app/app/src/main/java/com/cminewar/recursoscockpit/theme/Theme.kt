@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -58,65 +59,109 @@ fun parseThemeHexColor(raw: String?, fallback: Color): Color {
 private val OneUiLightScheme = lightColorScheme(
     primary = OneUiAccent,
     onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E8FF),
+    onPrimaryContainer = Color(0xFF002B5C),
     secondary = StatusOkLight,
     onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD8F0DD),
+    onSecondaryContainer = Color(0xFF0E3A18),
+    tertiary = StatusWarnLight,
+    onTertiary = Color.White,
     background = OneUiBgLight,
     onBackground = TextPrimaryLight,
     surface = OneUiSurfaceLight,
     onSurface = TextPrimaryLight,
     surfaceVariant = OneUiSurfaceAltLight,
     onSurfaceVariant = TextSecondaryLight,
+    surfaceContainerLow = Color(0xFFF6F7F9),
+    surfaceContainer = OneUiSurfaceAltLight,
     outline = OneUiBorderLight,
+    outlineVariant = OneUiBorderLight,
     error = StatusDangerLight,
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = Color(0xFFFCE3E3),
+    onErrorContainer = Color(0xFF7A1215)
 )
 
 private val OneUiDarkScheme = darkColorScheme(
     primary = OneUiAccentDark,
     onPrimary = Color(0xFF001B3D),
+    primaryContainer = Color(0xFF0B3566),
+    onPrimaryContainer = Color(0xFFCDE4FF),
     secondary = StatusOkDark,
     onSecondary = Color.Black,
+    secondaryContainer = Color(0xFF14351C),
+    onSecondaryContainer = Color(0xFFB7F0C4),
+    tertiary = StatusWarnDark,
+    onTertiary = Color.Black,
     background = OneUiBgDark,
     onBackground = TextPrimaryDark,
     surface = OneUiSurfaceDark,
     onSurface = TextPrimaryDark,
     surfaceVariant = OneUiSurfaceAltDark,
     onSurfaceVariant = TextSecondaryDark,
+    surfaceContainerLow = Color(0xFF141416),
+    surfaceContainer = OneUiSurfaceAltDark,
     outline = OneUiBorderDark,
+    outlineVariant = Color(0xFF2C2C30),
     error = StatusDangerDark,
-    onError = Color.Black
+    onError = Color.Black,
+    errorContainer = Color(0xFF4A181A),
+    onErrorContainer = Color(0xFFFFDAD9)
 )
 
 private val M3LightScheme = lightColorScheme(
     primary = M3AccentLight,
     onPrimary = Color.White,
+    primaryContainer = Color(0xFFD8E8FF),
+    onPrimaryContainer = Color(0xFF09316B),
     secondary = StatusOkLight,
     onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD8F0DD),
+    onSecondaryContainer = Color(0xFF0E3A18),
+    tertiary = StatusWarnLight,
+    onTertiary = Color.White,
     background = M3BgLight,
     onBackground = TextPrimaryLight,
     surface = M3SurfaceLight,
     onSurface = TextPrimaryLight,
     surfaceVariant = M3SurfaceAltLight,
     onSurfaceVariant = TextSecondaryLight,
+    surfaceContainerLow = Color(0xFFF3F4F6),
+    surfaceContainer = M3SurfaceAltLight,
     outline = M3BorderLight,
+    outlineVariant = M3BorderLight,
     error = StatusDangerLight,
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = Color(0xFFFCE3E3),
+    onErrorContainer = Color(0xFF7A1215)
 )
 
 private val M3DarkScheme = darkColorScheme(
     primary = M3AccentDark,
     onPrimary = Color(0xFF0C0D10),
+    primaryContainer = Color(0xFF163253),
+    onPrimaryContainer = Color(0xFFCDE4FF),
     secondary = StatusOkDark,
     onSecondary = Color(0xFF0C0D10),
+    secondaryContainer = Color(0xFF14351C),
+    onSecondaryContainer = Color(0xFFB7F0C4),
+    tertiary = StatusWarnDark,
+    onTertiary = Color.Black,
     background = M3BgDark,
     onBackground = TextPrimaryDark,
     surface = M3SurfaceDark,
     onSurface = TextPrimaryDark,
     surfaceVariant = M3SurfaceAltDark,
     onSurfaceVariant = TextSecondaryDark,
+    surfaceContainerLow = Color(0xFF16181E),
+    surfaceContainer = M3SurfaceAltDark,
     outline = M3BorderDark,
+    outlineVariant = Color(0xFF282B33),
     error = StatusDangerDark,
-    onError = Color(0xFF0C0D10)
+    onError = Color(0xFF0C0D10),
+    errorContainer = Color(0xFF4A181A),
+    onErrorContainer = Color(0xFFFFDAD9)
 )
 
 @Composable
@@ -128,8 +173,9 @@ fun RecursosCockpitTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val designLanguage = remember(context) { DesignSystemDetector.detect(context) }
-    val isDex = remember(context) { DesignSystemDetector.isSamsungDex(context) }
+    val configuration = LocalConfiguration.current
+    val designLanguage = remember(context, configuration) { DesignSystemDetector.detect(context) }
+    val isDex = remember(context, configuration) { DesignSystemDetector.isSamsungDex(context) }
 
     val colorScheme = when {
         designLanguage == AndroidDesignLanguage.ONE_UI -> {

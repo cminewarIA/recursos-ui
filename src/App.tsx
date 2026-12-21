@@ -402,6 +402,7 @@ export function App() {
       unsub();
       client.stop();
       syncClientRef.current = null;
+      didRegisterCertifiedRef.current = false;
     };
   }, [certState]);
 

@@ -1242,7 +1242,7 @@ class ApiService(
         }
 
         // 2. Consultar GitHub Releases filtrando estrictamente etiquetas nativas de Android (android-v* / native-*)
-        val relApiUrl = "https://api.github.com/repos/$repo/releases?per_page=15"
+        val relApiUrl = "https://api.github.com/repos/$repo/releases?per_page=30"
         if (isAllowedGithubUrl(relApiUrl)) {
             try {
                 val req = Request.Builder()

@@ -189,7 +189,7 @@ jobs:
           mkdir -p dist
           cd dist
           TARGETS=()
-          for f in *.deb *.apk; do
+          for f in recursos-cockpit_*.deb recursos-cockpit_*.apk; do
             [ -f "$f" ] && TARGETS+=("$f")
           done
           if [ "${#TARGETS[@]}" -gt 0 ]; then

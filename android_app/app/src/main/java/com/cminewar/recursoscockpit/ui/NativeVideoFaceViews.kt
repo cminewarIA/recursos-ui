@@ -1005,8 +1005,8 @@ internal fun VideoFaceGroupInspectorDialog(
                                 val cConf = sc.optString("confidence", "low")
                                 if (cName.isEmpty()) continue
                                 val chipColor = when (cConf) {
-                                    "high" -> Color(0xFF1E6B38)
-                                    "medium" -> Color(0xFFB45309)
+                                    "high" -> com.cminewar.recursoscockpit.theme.LocalCockpitPalette.current.ok
+                                    "medium" -> com.cminewar.recursoscockpit.theme.LocalCockpitPalette.current.warn
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                                 AssistChip(
@@ -2007,8 +2007,8 @@ internal fun NativeVideoFaceSection(
                                                 "$cName · $cPct%"
                                             }
                                             val chipTint = when (cConf) {
-                                                "high" -> Color(0xFF1E6B38)
-                                                "medium" -> Color(0xFFB45309)
+                                                "high" -> com.cminewar.recursoscockpit.theme.LocalCockpitPalette.current.ok
+                                                "medium" -> com.cminewar.recursoscockpit.theme.LocalCockpitPalette.current.warn
                                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                                             }
                                             AssistChip(

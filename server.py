@@ -6,6 +6,7 @@ import pwd
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -194,9 +195,9 @@ def _series_points(values, timestamps, max_points):
             try:
                 t_val = round(float(ts_list[i]), 3)
             except (TypeError, ValueError):
-                t_val = round(now_s - (n - 1 - i) * 2.0, 3)
+                t_val = round(now_s - (n - 1 - i) * float(HISTORY_BUCKET_SECONDS), 3)
         else:
-            t_val = round(now_s - (n - 1 - i) * 2.0, 3)
+            t_val = round(now_s - (n - 1 - i) * float(HISTORY_BUCKET_SECONDS), 3)
         out.append({"t": t_val, "v": v})
     return out
 
@@ -216,14 +217,15 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
         net_s = snap.get("net") if isinstance(snap.get("net"), dict) else {}
         disks_s = snap.get("disks") if isinstance(snap.get("disks"), list) else []
         hist_s = snap.get("history") if isinstance(snap.get("history"), dict) else {}
-        hist_ts = hist_s.get("timestamps") if isinstance(hist_s.get("timestamps"), list) else []
+        hist_ts = hist_s.get("epoch_ts") if isinstance(hist_s.get("epoch_ts"), list) else []
 
         hostname = str(sys_s.get("hostname") or os.uname().nodename or "node").strip()
         host_id = _get_stable_host_id(hostname)
         if host_id_req and str(host_id_req).strip() not in ("", host_id, hostname):
             return None, None, None
 
-        cpu_pct = round(max(0.0, min(100.0, float(cpu_s.get("usage_percent") or 0.0))), 1)
+        _raw_cpu = cpu_s.get("usage_percent")
+        cpu_pct = round(max(0.0, min(100.0, float(_raw_cpu if _raw_cpu is not None else 0.0))), 1)
         cpu_temp = cpu_s.get("temp_c")
         try:
             cpu_temp_f = round(float(cpu_temp), 1) if cpu_temp is not None else None
@@ -231,17 +233,20 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
             cpu_temp_f = None
 
         gpu_avail = bool(gpu_s.get("available", False) or gpu_s.get("active", False))
-        gpu_pct = round(max(0.0, min(100.0, float(gpu_s.get("gpu_util_percent") or gpu_s.get("usage_percent") or 0.0))), 1) if gpu_avail else None
+        _raw_gpu = gpu_s.get("gpu_util_percent") if gpu_s.get("gpu_util_percent") is not None else gpu_s.get("usage_percent")
+        gpu_pct = round(max(0.0, min(100.0, float(_raw_gpu if _raw_gpu is not None else 0.0))), 1) if gpu_avail else None
         gpu_temp = gpu_s.get("temp_c")
         try:
             gpu_temp_f = round(float(gpu_temp), 1) if (gpu_avail and gpu_temp is not None) else None
         except (TypeError, ValueError):
             gpu_temp_f = None
 
-        ram_pct = round(max(0.0, min(100.0, float(ram_s.get("percent") or 0.0))), 1)
-        ram_used = int(ram_s.get("used_bytes") or 0)
-        ram_total = int(ram_s.get("total_bytes") or 0)
-        ram_cache = int(ram_s.get("cached_bytes") or ram_s.get("buffers_bytes") or 0) if (ram_s.get("cached_bytes") is not None or ram_s.get("buffers_bytes") is not None) else None
+        _raw_ram = ram_s.get("percent")
+        ram_pct = round(max(0.0, min(100.0, float(_raw_ram if _raw_ram is not None else 0.0))), 1)
+        ram_used = int(ram_s.get("used_bytes") if ram_s.get("used_bytes") is not None else 0)
+        ram_total = int(ram_s.get("total_bytes") if ram_s.get("total_bytes") is not None else 0)
+        _raw_cache = ram_s.get("cached_bytes") if ram_s.get("cached_bytes") is not None else ram_s.get("buffers_bytes")
+        ram_cache = int(_raw_cache) if _raw_cache is not None else None
 
         disk_used_b = 0
         disk_total_b = 0
@@ -253,14 +258,16 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
             if pk in disk_seen or d.get("is_network"):
                 continue
             disk_seen.add(pk)
-            disk_used_b += int(d.get("used") or d.get("used_bytes") or 0)
-            disk_total_b += int(d.get("total") or d.get("total_bytes") or 0)
+            disk_used_b += int(d.get("used") if d.get("used") is not None else (d.get("used_bytes") or 0))
+            disk_total_b += int(d.get("total") if d.get("total") is not None else (d.get("total_bytes") or 0))
         disk_pct = round(max(0.0, min(100.0, (disk_used_b * 100.0 / disk_total_b))), 1) if disk_total_b > 0 else None
 
-        lan_rx_bps = max(0, int(float(net_s.get("lan_rx_bytes_sec") or net_s.get("rx_bytes_sec") or 0.0) * 8))
-        lan_tx_bps = max(0, int(float(net_s.get("lan_tx_bytes_sec") or net_s.get("tx_bytes_sec") or 0.0) * 8))
-        wan_rx_bps = max(0, int(float(net_s.get("wan_rx_bytes_sec") or 0.0) * 8))
-        wan_tx_bps = max(0, int(float(net_s.get("wan_tx_bytes_sec") or 0.0) * 8))
+        _lan_rx_raw = net_s.get("lan_rx_bytes_sec") if net_s.get("lan_rx_bytes_sec") is not None else net_s.get("rx_bytes_sec")
+        _lan_tx_raw = net_s.get("lan_tx_bytes_sec") if net_s.get("lan_tx_bytes_sec") is not None else net_s.get("tx_bytes_sec")
+        lan_rx_bps = max(0, int(float(_lan_rx_raw if _lan_rx_raw is not None else 0.0) * 8))
+        lan_tx_bps = max(0, int(float(_lan_tx_raw if _lan_tx_raw is not None else 0.0) * 8))
+        wan_rx_bps = max(0, int(float(net_s.get("wan_rx_bytes_sec") if net_s.get("wan_rx_bytes_sec") is not None else 0.0) * 8))
+        wan_tx_bps = max(0, int(float(net_s.get("wan_tx_bytes_sec") if net_s.get("wan_tx_bytes_sec") is not None else 0.0) * 8))
         eff_rx_bps = wan_rx_bps if wan_rx_bps > 0 else lan_rx_bps
         eff_tx_bps = wan_tx_bps if wan_tx_bps > 0 else lan_tx_bps
 
@@ -278,13 +285,24 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
                     except (TypeError, ValueError):
                         pass
 
-        # Interfaz primaria detectada dinámicamente
+        # Interfaz primaria detectada dinámicamente (soporta interfaces_list y dict interfaces)
         primary_iface = "auto"
         iface_up = bool(eff_rx_bps > 0 or eff_tx_bps > 0 or net_s.get("link_up", True))
-        ifaces = net_s.get("interfaces") if isinstance(net_s.get("interfaces"), list) else []
+        raw_ifaces_list = net_s.get("interfaces_list")
+        if isinstance(raw_ifaces_list, list):
+            ifaces = raw_ifaces_list
+        elif isinstance(net_s.get("interfaces"), list):
+            ifaces = net_s.get("interfaces")
+        elif isinstance(net_s.get("interfaces"), dict):
+            ifaces = list(net_s.get("interfaces").values())
+        else:
+            ifaces = []
         for itf in ifaces:
-            if isinstance(itf, dict) and itf.get("is_up") and not str(itf.get("name") or "").startswith("lo"):
-                primary_iface = str(itf.get("name") or "eth0")
+            if not isinstance(itf, dict):
+                continue
+            iname = str(itf.get("name") or itf.get("iface") or "").strip()
+            if iname and not iname.startswith("lo") and itf.get("is_up", True):
+                primary_iface = iname
                 iface_up = True
                 break
 
@@ -293,7 +311,13 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
         temp_vals = [t for t in (cpu_temp_f, gpu_temp_f) if t is not None]
         hw_temp = round(max(temp_vals), 1) if temp_vals else None
 
-        net_rx_hist = hist_s.get("net_wan_rx") if hist_s.get("net_wan_rx") else hist_s.get("net_lan_rx")
+        # Convertir historial MiB/s -> bps para coincidir con unit='bps'
+        net_rx_hist_mib = hist_s.get("net_lan_rx") if hist_s.get("net_lan_rx") else hist_s.get("net_wan_rx")
+        net_rx_hist_bps = [
+            round(float(v) * 1024.0 * 1024.0 * 8.0, 0)
+            for v in (net_rx_hist_mib or [])
+            if isinstance(v, (int, float))
+        ]
         metrics_map = {
             "cpu": {
                 "value_pct": cpu_pct,
@@ -317,7 +341,7 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
                 "iface": primary_iface,
                 "state": "up" if iface_up else "down",
                 "unit": "bps",
-                "series": _series_points(net_rx_hist, hist_ts, max_pts),
+                "series": _series_points(net_rx_hist_bps, hist_ts, max_pts),
             },
         }
         if gpu_avail and gpu_pct is not None:
@@ -345,7 +369,8 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
             int(sys_s.get("timestamp") or 0),
         )
 
-    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int((time.time() % 1) * 1000):03d}Z"
+    _now_ep = time.time()
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(_now_ep)) + f".{int((_now_ep % 1) * 1000):03d}Z"
     key = (host_id, profile)
     with _TELEMETRY_V1_LOCK:
         entry = _TELEMETRY_V1_STATE.get(key)
@@ -6468,33 +6493,11 @@ def _run_speedtest_cli_python(default_client_ip="", default_isp=""):
     if not cmd:
         return None
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    t_started = time.perf_counter()
     try:
-        while proc.poll() is None:
-            el = time.perf_counter() - t_started
-            with SPEEDTEST_LOCK:
-                if el < 4.0:
-                    SPEEDTEST_STATE["phase"] = "ping"
-                    SPEEDTEST_STATE["progress_pct"] = min(20, 8 + int(el * 3))
-                elif el < 14.0:
-                    SPEEDTEST_STATE["phase"] = "download"
-                    SPEEDTEST_STATE["progress_pct"] = min(60, 22 + int((el - 4.0) * 3.8))
-                else:
-                    SPEEDTEST_STATE["phase"] = "upload"
-                    SPEEDTEST_STATE["progress_pct"] = min(94, 62 + int((el - 14.0) * 2.5))
-            if el > 50.0:
-                proc.kill()
-                try:
-                    proc.wait(timeout=2)
-                except Exception:
-                    pass
-                return None
-            time.sleep(0.35)
-        out, _ = proc.communicate(timeout=2.0)
-        if proc.returncode != 0 or not out:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=50.0)
+        if res.returncode != 0 or not res.stdout:
             return None
-        data = json.loads(out)
+        data = json.loads(res.stdout)
         srv = data.get("server") or {}
         cli = data.get("client") or {}
         sponsor = str(srv.get("sponsor") or srv.get("name") or "Speedtest.net")
@@ -11659,25 +11662,40 @@ def consolidate_devices_by_hardware(devices):
     return consolidated
 
 
+_TRUSTED_DEVICES_LAST_GOOD = {}
+_TRUSTED_LAST_SAVE_BY_ID = {}
+
+
 def load_trusted_devices():
     """Carga el registro de dispositivos de confianza unificados por dispositivo físico."""
+    global _TRUSTED_DEVICES_LAST_GOOD
     if not os.path.exists(TRUSTED_FILE):
         return {}
     try:
         with open(TRUSTED_FILE, 'r', encoding='utf-8') as f:
             data = json.load(f)
-            normalized = {}
-            for k, v in data.items():
-                if isinstance(v, dict):
-                    dev_id = v.get("id") or k
-                    normalized[dev_id] = v
-            consolidated = consolidate_devices_by_hardware(normalized)
-            if len(consolidated) != len(normalized):
-                save_trusted_devices(consolidated)
-            else:
-                _refresh_device_identity_cache(consolidated)
-            return consolidated
+        if not isinstance(data, dict):
+            return dict(_TRUSTED_DEVICES_LAST_GOOD)
+        normalized = {}
+        for k, v in data.items():
+            if isinstance(v, dict):
+                dev_id = v.get("id") or k
+                normalized[dev_id] = v
+        consolidated = consolidate_devices_by_hardware(normalized)
+        _TRUSTED_DEVICES_LAST_GOOD = dict(consolidated)
+        if len(consolidated) != len(normalized):
+            save_trusted_devices(consolidated)
+        else:
+            _refresh_device_identity_cache(consolidated)
+        return consolidated
     except Exception:
+        # Si existe contenido no vacío en disco pero falló lectura/parseo transitorio,
+        # devolver respaldo en memoria para no borrar los dispositivos emparejados.
+        try:
+            if os.path.getsize(TRUSTED_FILE) > 0 and _TRUSTED_DEVICES_LAST_GOOD:
+                return dict(_TRUSTED_DEVICES_LAST_GOOD)
+        except OSError:
+            pass
         return {}
 
 def save_trusted_devices(devices):
@@ -11782,11 +11800,13 @@ def _is_trusted_proxy_ip(ip_str):
     norm_server_ip = _normalize_ip_str(SERVER_LOCAL_IP)
     if norm_ip in ('127.0.0.1', '::1', 'localhost') or (norm_server_ip and norm_ip == norm_server_ip):
         return True
-    try:
-        ip_obj = ipaddress.ip_address(norm_ip)
-        if ip_obj.is_loopback:
+    explicit_raw = os.environ.get("RECURSOS_TRUSTED_PROXY_IPS", "").strip()
+    if explicit_raw:
+        explicit_set = {_normalize_ip_str(x) for x in explicit_raw.split(",") if x.strip()}
+        if norm_ip in explicit_set:
             return True
-        return any(ip_obj in net for net in _get_local_docker_bridge_nets())
+    try:
+        return ipaddress.ip_address(norm_ip).is_loopback
     except Exception:
         return False
 
@@ -12463,8 +12483,8 @@ def issue_mtls_client_cert_p12(device_id, custom_password=""):
             (k for k, v in devices.items() if v.get("id") == canonical_id or canonical_id in (v.get("alias_ids") or [])),
             None,
         )
-        if not t_key:
-            return {"ok": False, "error": "Dispositivo eliminado durante la emisión."}
+        if not t_key or not _is_device_certified(devices.get(t_key)):
+            return {"ok": False, "error": "Dispositivo eliminado o revocado durante la emisión."}
         devices[t_key]["mtls_fingerprint"] = fp_hex
         devices[t_key]["mtls_serial"] = serial_hex
         devices[t_key]["mtls_issued_at"] = now_iso
@@ -12668,7 +12688,21 @@ def check_trust_status(handler):
                     "token": None
                 }
 
+            if device_entry and device_entry.get("trusted") is False:
+                return {
+                    "is_local": True,
+                    "is_trusted": False,
+                    "verified_in_lan": False,
+                    "is_revoked": True,
+                    "client_ip": norm_client_ip,
+                    "device_info": device_entry,
+                    "device_id": verified_device_id,
+                    "certificate_serial": device_entry.get("certificate_serial", ""),
+                    "new_token": None,
+                    "token": None,
+                }
             if device_entry and device_entry.get("trusted", True):
+                prev_ip = str(device_entry.get("local_ip") or "")
                 device_entry["last_seen"] = now_iso
                 device_entry["verified_in_lan"] = True
                 device_entry["trusted"] = True
@@ -12676,7 +12710,10 @@ def check_trust_status(handler):
                     device_entry["verified_by_mtls"] = True
                     device_entry["mtls_last_used_at"] = now_iso
                 enrich_device_entry(device_entry, ua, hdr_telemetry, norm_client_ip, is_local=True)
-                save_trusted_devices(devices)
+                now_m_save = time.monotonic()
+                if prev_ip != norm_client_ip or (now_m_save - _TRUSTED_LAST_SAVE_BY_ID.get(str(verified_device_id), 0.0)) >= 60.0:
+                    _TRUSTED_LAST_SAVE_BY_ID[str(verified_device_id)] = now_m_save
+                    save_trusted_devices(devices)
                 return {
                     "is_local": True,
                     "is_trusted": True,
@@ -12724,13 +12761,17 @@ def check_trust_status(handler):
         else:
             # Petición desde el EXTERIOR (WAN): acceso permitido SOLO con certificado vigente (LAN, clave maestra o mTLS X.509)
             if _is_device_certified(device_entry):
+                prev_ext_ip = str(device_entry.get("last_external_ip") or "")
                 device_entry["last_seen"] = now_iso
                 device_entry["last_external_ip"] = client_ip
                 if verified_by_mtls:
                     device_entry["verified_by_mtls"] = True
                     device_entry["mtls_last_used_at"] = now_iso
                 enrich_device_entry(device_entry, ua, hdr_telemetry, client_ip, is_local=False)
-                save_trusted_devices(devices)
+                now_m_save = time.monotonic()
+                if prev_ext_ip != client_ip or (now_m_save - _TRUSTED_LAST_SAVE_BY_ID.get(str(verified_device_id), 0.0)) >= 60.0:
+                    _TRUSTED_LAST_SAVE_BY_ID[str(verified_device_id)] = now_m_save
+                    save_trusted_devices(devices)
                 return {
                     "is_local": False,
                     "is_trusted": True,
@@ -14578,12 +14619,15 @@ _VIDEOFACE_RES_CACHE = {
 _VIDEOFACE_ASSET_META_CACHE = {}
 _VIDEOFACE_ASSET_META_LOCK = threading.Lock()
 _VIDEOFACE_SUGGESTIONS_LOCK = threading.Lock()
+_VIDEOFACE_SUGGESTIONS_COMPUTE_LOCK = threading.Lock()
 _VIDEOFACE_SUGGESTIONS_CACHE = {
     "ts": 0.0,
-    "db_mtime": 0.0,
-    "by_group": {},
+    "state_sig": None,
+    "in_flight": False,
+    "by_group": None,
     "meta": {},
 }
+_SSE_SEMAPHORE = threading.BoundedSemaphore(24)
 
 
 def _discover_videoface_config():
@@ -15616,34 +15660,10 @@ def _get_immich_people_cached(cfg):
 def _invalidate_videoface_suggestions_cache():
     with _VIDEOFACE_SUGGESTIONS_LOCK:
         _VIDEOFACE_SUGGESTIONS_CACHE["ts"] = 0.0
-        _VIDEOFACE_SUGGESTIONS_CACHE["db_mtime"] = 0.0
+        _VIDEOFACE_SUGGESTIONS_CACHE["state_sig"] = None
 
 
-def _get_videoface_suggestions_by_group(cfg, db_path, people_list=None):
-    """Compara embeddings 512-D de grupos pendientes contra la galería combinada de Immich.
-
-    Combina:
-      1) Embeddings `face_search` de personas nombradas en Immich Postgres (solo lectura).
-      2) Embeddings de caras ya promovidas en `ivf-state.sqlite3` cuyos IDs sigan nombrados en Immich.
-    Usa matching multi-probe (centroide ponderado + top 3 clips más observados) y media top-5 vecinos.
-    """
-    if not db_path or not os.path.isfile(db_path):
-        return {}, {}
-    try:
-        db_mtime = float(os.path.getmtime(db_path))
-    except OSError:
-        db_mtime = 0.0
-
-    now_mono = time.monotonic()
-    with _VIDEOFACE_SUGGESTIONS_LOCK:
-        if (
-            _VIDEOFACE_SUGGESTIONS_CACHE["ts"] > 0.0
-            and (now_mono - _VIDEOFACE_SUGGESTIONS_CACHE["ts"]) < 180.0
-            and _VIDEOFACE_SUGGESTIONS_CACHE["db_mtime"] == db_mtime
-            and _VIDEOFACE_SUGGESTIONS_CACHE["by_group"] is not None
-        ):
-            return dict(_VIDEOFACE_SUGGESTIONS_CACHE["by_group"]), dict(_VIDEOFACE_SUGGESTIONS_CACHE["meta"])
-
+def _compute_videoface_suggestions_sync(cfg, db_path, people_list, state_sig):
     try:
         import numpy as np
     except Exception:
@@ -15716,7 +15736,6 @@ def _get_videoface_suggestions_by_group(cfg, db_path, people_list=None):
                 owners.append(pid)
                 vecs.append(vec)
     except Exception:
-        # Fallback: usar únicamente people_list cacheada si Postgres no está accesible
         for p in (people_list or []):
             pid = str(p.get("id") or "").strip()
             pname = str(p.get("name") or "").strip()
@@ -15782,7 +15801,7 @@ def _get_videoface_suggestions_by_group(cfg, db_path, people_list=None):
         with _VIDEOFACE_SUGGESTIONS_LOCK:
             _VIDEOFACE_SUGGESTIONS_CACHE.update({
                 "ts": time.monotonic(),
-                "db_mtime": db_mtime,
+                "state_sig": state_sig,
                 "by_group": {},
                 "meta": meta,
             })
@@ -15868,11 +15887,68 @@ def _get_videoface_suggestions_by_group(cfg, db_path, people_list=None):
     with _VIDEOFACE_SUGGESTIONS_LOCK:
         _VIDEOFACE_SUGGESTIONS_CACHE.update({
             "ts": time.monotonic(),
-            "db_mtime": db_mtime,
+            "state_sig": state_sig,
             "by_group": by_group,
             "meta": meta,
         })
     return dict(by_group), dict(meta)
+
+
+def _get_videoface_suggestions_by_group(cfg, db_path, people_list=None):
+    """Single-flight + stale-while-revalidate sobre firma ligera (grupos pendientes, promovidos)."""
+    if not db_path or not os.path.isfile(db_path):
+        return {}, {}
+
+    state_sig = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+        try:
+            row_p = conn.execute(
+                "SELECT COUNT(DISTINCT group_no) FROM unmatched_clusters WHERE promoted_to IS NULL AND group_no IS NOT NULL"
+            ).fetchone()
+            row_m = conn.execute(
+                "SELECT COUNT(*) FROM unmatched_clusters WHERE promoted_to IS NOT NULL"
+            ).fetchone()
+            state_sig = (int(row_p[0] or 0), int(row_m[0] or 0))
+        finally:
+            conn.close()
+    except Exception:
+        state_sig = None
+
+    now_mono = time.monotonic()
+    with _VIDEOFACE_SUGGESTIONS_LOCK:
+        has_cached = _VIDEOFACE_SUGGESTIONS_CACHE["by_group"] is not None
+        fresh = (
+            has_cached
+            and _VIDEOFACE_SUGGESTIONS_CACHE["ts"] > 0.0
+            and (now_mono - _VIDEOFACE_SUGGESTIONS_CACHE["ts"]) < 180.0
+            and (state_sig is None or _VIDEOFACE_SUGGESTIONS_CACHE["state_sig"] == state_sig)
+        )
+        if fresh:
+            return dict(_VIDEOFACE_SUGGESTIONS_CACHE["by_group"]), dict(_VIDEOFACE_SUGGESTIONS_CACHE["meta"])
+        if has_cached:
+            stale_by = dict(_VIDEOFACE_SUGGESTIONS_CACHE["by_group"])
+            stale_meta = dict(_VIDEOFACE_SUGGESTIONS_CACHE["meta"])
+            if not _VIDEOFACE_SUGGESTIONS_CACHE["in_flight"]:
+                _VIDEOFACE_SUGGESTIONS_CACHE["in_flight"] = True
+
+                def _bg_refresh():
+                    try:
+                        with _VIDEOFACE_SUGGESTIONS_COMPUTE_LOCK:
+                            _compute_videoface_suggestions_sync(dict(cfg or {}), db_path, list(people_list or []), state_sig)
+                    finally:
+                        with _VIDEOFACE_SUGGESTIONS_LOCK:
+                            _VIDEOFACE_SUGGESTIONS_CACHE["in_flight"] = False
+
+                threading.Thread(target=_bg_refresh, daemon=True, name="VfSuggestionsRefresh").start()
+            return stale_by, stale_meta
+
+    # Primer arranque sin caché: double-checked locking para evitar estampida
+    with _VIDEOFACE_SUGGESTIONS_COMPUTE_LOCK:
+        with _VIDEOFACE_SUGGESTIONS_LOCK:
+            if _VIDEOFACE_SUGGESTIONS_CACHE["by_group"] is not None:
+                return dict(_VIDEOFACE_SUGGESTIONS_CACHE["by_group"]), dict(_VIDEOFACE_SUGGESTIONS_CACHE["meta"])
+        return _compute_videoface_suggestions_sync(cfg, db_path, people_list, state_sig)
 
 
 def get_videoface_full_status():
@@ -18289,7 +18365,7 @@ def execute_dubbing_action(action, params):
 
     if action == "start_ollama":
         try:
-            res = subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=20)
+            res = subprocess.run(["sudo", "-n", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=20)
             ok = (res.returncode == 0)
             msg = "Servicio Ollama iniciado." if ok else (res.stderr.strip() or "Error iniciando Ollama")
         except Exception as exc:
@@ -18303,11 +18379,11 @@ def execute_dubbing_action(action, params):
             return False, "No se detectó la unidad systemd immich-dubbing.service."
         if action in ("start", "restart") and not _check_ollama_online(cfg.get("ollama_url", "")):
             try:
-                subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
+                subprocess.run(["sudo", "-n", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
             except Exception:
                 pass
         try:
-            res = subprocess.run(["sudo", "systemctl", action, unit], capture_output=True, text=True, timeout=25)
+            res = subprocess.run(["sudo", "-n", "systemctl", action, unit], capture_output=True, text=True, timeout=25)
             ok = (res.returncode == 0)
             msg = f"Servicio {unit}: {action}" if ok else (res.stderr.strip() or res.stdout.strip() or "Error systemctl")
         except Exception as exc:
@@ -18337,7 +18413,7 @@ def execute_dubbing_action(action, params):
             return False, "Ya hay un lote o re-doblaje en ejecución."
         if not _check_ollama_online(cfg.get("ollama_url", "")):
             try:
-                subprocess.run(["sudo", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
+                subprocess.run(["sudo", "-n", "systemctl", "start", "ollama.service"], capture_output=True, text=True, timeout=15)
             except Exception:
                 pass
 
@@ -18351,15 +18427,22 @@ def execute_dubbing_action(action, params):
             })
             ok_b = False
             msg_b = ""
+            proc = None
             try:
                 proc = subprocess.Popen(
                     [py_bin, "-u", script_path, "--limit", str(limit)],
                     cwd=svc_dir, env=_build_dubbing_subprocess_env(cfg), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 DUBBING_BATCH_STATE["pid"] = proc.pid
-                out_s, err_s = proc.communicate(timeout=3600)
-                ok_b = (proc.returncode == 0)
-                msg_b = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or ("Lote completado" if ok_b else "Error en lote")
+                try:
+                    out_s, err_s = proc.communicate(timeout=3600)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out_s, err_s = proc.communicate(timeout=10)
+                    msg_b = "Tiempo máximo excedido (3600 s); proceso terminado."
+                else:
+                    ok_b = (proc.returncode == 0)
+                    msg_b = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or ("Lote completado" if ok_b else "Error en lote")
             except Exception as exc:
                 msg_b = str(exc)[:300]
             finally:
@@ -18375,7 +18458,11 @@ def execute_dubbing_action(action, params):
                 record_dubbing_event("process_batch", f"limit={limit}", ok_b, msg_b)
                 DUBBING_BATCH_LOCK.release()
 
-        threading.Thread(target=_run_dub_batch, daemon=True).start()
+        try:
+            threading.Thread(target=_run_dub_batch, daemon=True).start()
+        except Exception as exc:
+            DUBBING_BATCH_LOCK.release()
+            return False, f"No se pudo iniciar el hilo de lote: {str(exc)[:180]}"
         return True, f"Procesamiento en lote ({limit} vídeo(s)) iniciado en segundo plano."
 
     if action == "save_translation":
@@ -18419,12 +18506,22 @@ def execute_dubbing_action(action, params):
         if not DUBBING_BATCH_LOCK.acquire(blocking=False):
             return False, "Ya hay otro proceso de doblaje o re-doblaje en curso."
 
-        data_dir = cfg.get("data_dir") or svc_dir
-        tmp_dir = os.path.join(data_dir, "temp")
-        os.makedirs(tmp_dir, exist_ok=True)
-        fd_j, json_tmp = tempfile.mkstemp(prefix="dub_segs_", suffix=".json", dir=tmp_dir)
-        with os.fdopen(fd_j, "w", encoding="utf-8") as jf:
-            json.dump(clean_segs, jf, ensure_ascii=False)
+        json_tmp = ""
+        try:
+            data_dir = cfg.get("data_dir") or svc_dir
+            tmp_dir = os.path.join(data_dir, "temp")
+            os.makedirs(tmp_dir, exist_ok=True)
+            fd_j, json_tmp = tempfile.mkstemp(prefix="dub_segs_", suffix=".json", dir=tmp_dir)
+            with os.fdopen(fd_j, "w", encoding="utf-8") as jf:
+                json.dump(clean_segs, jf, ensure_ascii=False)
+        except Exception as exc:
+            if json_tmp and os.path.exists(json_tmp):
+                try:
+                    os.remove(json_tmp)
+                except OSError:
+                    pass
+            DUBBING_BATCH_LOCK.release()
+            return False, f"Error preparando segmentos: {str(exc)[:180]}"
 
         def _run_redub():
             DUBBING_BATCH_STATE.update({
@@ -18442,13 +18539,19 @@ def execute_dubbing_action(action, params):
                     cwd=svc_dir, env=_build_dubbing_subprocess_env(cfg), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 DUBBING_BATCH_STATE["pid"] = proc.pid
-                out_s, err_s = proc.communicate(timeout=1800)
-                ok_r = (proc.returncode == 0)
-                msg_r = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or (f"Audio IA actualizado: {row['filename']}" if ok_r else "Error en re-doblaje")
+                try:
+                    out_s, err_s = proc.communicate(timeout=1800)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out_s, err_s = proc.communicate(timeout=10)
+                    msg_r = "Tiempo máximo excedido (1800 s); proceso terminado."
+                else:
+                    ok_r = (proc.returncode == 0)
+                    msg_r = ((out_s or "") + " " + (err_s or "")).strip()[-350:] or (f"Audio IA actualizado: {row['filename']}" if ok_r else "Error en re-doblaje")
             except Exception as exc:
                 msg_r = str(exc)[:300]
             finally:
-                if os.path.exists(json_tmp):
+                if json_tmp and os.path.exists(json_tmp):
                     try:
                         os.remove(json_tmp)
                     except OSError:
@@ -18465,7 +18568,16 @@ def execute_dubbing_action(action, params):
                 record_dubbing_event("redub_video", row["filename"], ok_r, msg_r)
                 DUBBING_BATCH_LOCK.release()
 
-        threading.Thread(target=_run_redub, daemon=True).start()
+        try:
+            threading.Thread(target=_run_redub, daemon=True).start()
+        except Exception as exc:
+            if json_tmp and os.path.exists(json_tmp):
+                try:
+                    os.remove(json_tmp)
+                except OSError:
+                    pass
+            DUBBING_BATCH_LOCK.release()
+            return False, f"No se pudo iniciar re-doblaje: {str(exc)[:180]}"
         return True, f"Re-doblaje neuronal iniciado para {row['filename']}."
 
     if action == "requeue_video":
@@ -18578,6 +18690,8 @@ def _stream_local_video_file(handler, file_path, content_type):
                 except (BrokenPipeError, ConnectionResetError):
                     break
                 remaining -= len(buf)
+    except (BrokenPipeError, ConnectionResetError):
+        return
     except Exception:
         try:
             handler.send_response(500)
@@ -19578,7 +19692,7 @@ def search_logos_catalog(query):
 
     return results[:24]
 
-MAC_RATE_CACHE = {}
+MAC_RATE_CACHE_REMOVED = None
 _FCACHE_FLOW_PREV = {}          # { flow_key: bytes_est }
 _FCACHE_LAST_TS = 0.0
 _FCACHE_BASELINE_READY = False
@@ -19891,7 +20005,7 @@ def build_unified_devices_database(force_refresh=False):
     return payload
 
 def fetch_wifi_worker():
-    global WIFI_CACHE, MAC_RATE_CACHE, _FCACHE_FLOW_PREV, _FCACHE_LAST_TS, _FCACHE_BASELINE_READY, _WL_BYTES_PREV, _ROUTER_WAN_IFACE_PREV, SERVER_LOCAL_IP, ROUTER_SSH_BACKOFF_UNTIL, ROUTER_SSH_CONSECUTIVE_FAILS, ROUTER_SSH_LAST_ERROR
+    global WIFI_CACHE, _FCACHE_FLOW_PREV, _FCACHE_LAST_TS, _FCACHE_BASELINE_READY, _WL_BYTES_PREV, _ROUTER_WAN_IFACE_PREV, SERVER_LOCAL_IP, ROUTER_SSH_BACKOFF_UNTIL, ROUTER_SSH_CONSECUTIVE_FAILS, ROUTER_SSH_LAST_ERROR
     while True:
         try:
             if not SERVER_LOCAL_IP or SERVER_LOCAL_IP.startswith("127."):
@@ -22903,12 +23017,17 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Exception as e:
             print(f"[-] Error loading document {html_path}: {e}")
-            self.send_response(500)
-            self.send_security_headers()
-            self.end_headers()
-            self.wfile.write(b"Error interno cargando el documento")
+            try:
+                self.send_response(500)
+                self.send_security_headers()
+                self.end_headers()
+                self.wfile.write(b"Error interno cargando el documento")
+            except Exception:
+                pass
 
     def do_GET(self):
         auth = check_trust_status(self)
@@ -22986,28 +23105,37 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             req_profile = "widget" if (req_qs.get("bucket_profile", ["full"])[0] or "full").strip().lower() == "widget" else "full"
             req_host_id = (req_qs.get("host_id", [""])[0] or "").strip() or None
             raw_base_seq = (req_qs.get("base_seq", [""])[0] or "").strip()
+            if not raw_base_seq:
+                raw_base_seq = (self.headers.get("Last-Event-ID") or "").strip()
             try:
                 client_seq = int(raw_base_seq) if raw_base_seq != "" else None
             except ValueError:
                 client_seq = None
 
-            dto, _etag, cur_seq = _build_canonical_telemetry_v1(req_profile, req_host_id)
-            if dto is None:
-                self.send_response(404)
+            if not _SSE_SEMAPHORE.acquire(blocking=False):
+                self.send_response(503)
+                self.send_header("Retry-After", "5")
                 self.send_security_headers()
                 self.end_headers()
                 return
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache, no-transform")
-            self.send_header("Connection", "close")
-            self.send_header("X-Accel-Buffering", "no")
-            self.send_header("X-Schema-Version", "1.0")
-            self.send_security_headers()
-            self.end_headers()
-
             try:
+                dto, _etag, cur_seq = _build_canonical_telemetry_v1(req_profile, req_host_id)
+                if dto is None:
+                    self.send_response(404)
+                    self.send_security_headers()
+                    self.end_headers()
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Schema-Version", "1.0")
+                self.send_security_headers()
+                self.end_headers()
+
                 host_key = (dto["host_id"], req_profile)
                 with _TELEMETRY_V1_LOCK:
                     hist_list = list((_TELEMETRY_V1_STATE.get(host_key) or {}).get("history") or [])
@@ -23040,7 +23168,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         self.wfile.write(msg.encode("utf-8"))
                         self.wfile.flush()
 
-                # Mantener stream acotado (60s) para liberar hilos; EventSource reconecta con base_seq
+                # Mantener stream acotado (60s) para liberar hilos; EventSource reconecta con Last-Event-ID / base_seq
                 deadline = time.monotonic() + 60.0
                 while time.monotonic() < deadline:
                     time.sleep(2.0)
@@ -23067,6 +23195,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+            finally:
+                _SSE_SEMAPHORE.release()
             return
 
         # 1. API METRICS (Bloqueo 403 total si es externo no emparejado)
@@ -23230,6 +23360,8 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
             out_bytes = None
             is_gzipped = False
+            raw_to_compress = None
+            compress_seq = None
             with METRICS_LOCK:
                 cur_seq = METRICS_CACHE_SEQ
                 cached_domain = (METRICS_CACHE.get("system") or {}).get("public_domain", "") if isinstance(METRICS_CACHE, dict) else ""
@@ -23241,11 +23373,12 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                     if variant is not None:
                         raw_v, gz_v = variant
                         if wants_gzip:
-                            if gz_v is None:
-                                gz_v = gzip.compress(raw_v, compresslevel=4)
-                                _METRICS_SERIALIZED_CACHE["variants"][auth_cache_key] = (raw_v, gz_v)
-                            out_bytes = gz_v
-                            is_gzipped = True
+                            if gz_v is not None:
+                                out_bytes = gz_v
+                                is_gzipped = True
+                            else:
+                                raw_to_compress = raw_v
+                                compress_seq = cur_seq
                         else:
                             out_bytes = raw_v
                     else:
@@ -23259,15 +23392,17 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                                 + json.dumps(ui_appearance_obj).encode('utf-8')
                                 + b'}'
                             )
-                            gz_v = gzip.compress(raw_v, compresslevel=4) if wants_gzip else None
                             variants_dict = _METRICS_SERIALIZED_CACHE.setdefault("variants", {})
                             if len(variants_dict) >= 64:
                                 variants_dict.clear()
-                            variants_dict[auth_cache_key] = (raw_v, gz_v)
-                            out_bytes = gz_v if wants_gzip else raw_v
-                            is_gzipped = wants_gzip
+                            variants_dict[auth_cache_key] = (raw_v, None)
+                            if wants_gzip:
+                                raw_to_compress = raw_v
+                                compress_seq = cur_seq
+                            else:
+                                out_bytes = raw_v
 
-                if out_bytes is None:
+                if out_bytes is None and raw_to_compress is None:
                     base_payload = dict(METRICS_CACHE) if isinstance(METRICS_CACHE, dict) else {}
                     if "system" in base_payload and isinstance(base_payload["system"], dict):
                         base_payload["system"] = dict(base_payload["system"])
@@ -23293,16 +23428,29 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         if base_bytes.endswith(b"}")
                         else json.dumps({**base_payload, "auth_status": auth_status_obj, "ui_appearance": ui_appearance_obj}).encode('utf-8')
                     )
-                    gz_v = gzip.compress(raw_v, compresslevel=4) if wants_gzip else None
                     _METRICS_SERIALIZED_CACHE.clear()
                     _METRICS_SERIALIZED_CACHE.update({
                         "seq": cur_seq,
                         "domain": req_domain,
                         "base_bytes": base_bytes,
-                        "variants": {auth_cache_key: (raw_v, gz_v)},
+                        "variants": {auth_cache_key: (raw_v, None)},
                     })
-                    out_bytes = gz_v if wants_gzip else raw_v
-                    is_gzipped = wants_gzip
+                    if wants_gzip:
+                        raw_to_compress = raw_v
+                        compress_seq = cur_seq
+                    else:
+                        out_bytes = raw_v
+
+            # Comprimir fuera de METRICS_LOCK para no bloquear background_collector
+            if raw_to_compress is not None:
+                gz_v = gzip.compress(raw_to_compress, compresslevel=4)
+                with METRICS_LOCK:
+                    if _METRICS_SERIALIZED_CACHE.get("seq") == compress_seq and _METRICS_SERIALIZED_CACHE.get("domain") == req_domain:
+                        variants_dict = _METRICS_SERIALIZED_CACHE.setdefault("variants", {})
+                        if auth_cache_key in variants_dict:
+                            variants_dict[auth_cache_key] = (raw_to_compress, gz_v)
+                out_bytes = gz_v
+                is_gzipped = True
 
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -23717,13 +23865,13 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(pack_bytes)
             return
 
-        elif clean_path.startswith("/api/themes/") or clean_path.startswith("/themes/"):
+        elif clean_path.startswith("/api/themes/"):
             if not auth["is_trusted"]:
                 self.send_response(403)
                 self.send_security_headers()
                 self.end_headers()
                 return
-            rel_name = clean_path.split("/", 2)[-1] if clean_path.startswith("/themes/") else clean_path[len("/api/themes/"):]
+            rel_name = clean_path[len("/api/themes/"):]
             if rel_name == "themes.json":
                 payload = get_themes_catalog_payload(BASE_DIR)
             else:
@@ -24797,7 +24945,6 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 ".woff2": "font/woff2",
                 ".woff": "font/woff",
                 ".ttf": "font/ttf",
-                ".json": "application/json; charset=utf-8",
             }
             ext = os.path.splitext(rel_asset)[1].lower()
             if ext not in mime_map:
@@ -24837,8 +24984,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
                     return
+                except (BrokenPipeError, ConnectionResetError):
+                    return
                 except Exception as e:
                     print(f"[ASSET SERVE ERROR] {rel_asset}: {e}")
+                    return
 
             self.send_response(404)
             self.send_security_headers()
@@ -24897,8 +25047,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
                     return
+                except (BrokenPipeError, ConnectionResetError):
+                    return
                 except Exception as e:
                     print(f"[DOWNLOAD DEB ERROR] {e}")
+                    return
 
             # Redirigir a la release oficial de GitHub si el .deb de la versión activa no está localmente
             rel_deb = (get_github_native_releases_info().get("deb") or {})
@@ -24950,8 +25103,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         while chunk := f.read(65536):
                             self.wfile.write(chunk)
                     return
+                except (BrokenPipeError, ConnectionResetError):
+                    return
                 except Exception as e:
                     print(f"[DOWNLOAD APK ERROR] {e}")
+                    return
 
             # Redirigir a la release oficial de GitHub para obtener siempre el APK firmado de la versión activa
             rel_apk = (get_github_native_releases_info().get("apk") or {})
@@ -27095,7 +27251,13 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         try:
             msg = (format % args) if args else str(format)
-            if "/api/system/console-logs" in msg or "/api/native-logs" in msg or "/api/system/native-logs" in msg or "/api/metrics" in msg:
+            if (
+                "/api/system/console-logs" in msg
+                or "/api/native-logs" in msg
+                or "/api/system/native-logs" in msg
+                or "/api/metrics" in msg
+                or "/api/v1/telemetry/" in msg
+            ):
                 return
             client_origin = resolve_log_client_identity(self)
             lvl = "ERROR" if (" 500 " in msg or " 502 " in msg) else ("WARN" if (" 403 " in msg or " 404 " in msg) else "HTTP")
@@ -27237,7 +27399,6 @@ def run_server(port=None):
     threading.Thread(target=telegram_bot_polling_worker, daemon=True, name="TelegramBotPolling").start()
     threading.Thread(target=telegram_bot_monitor_worker, daemon=True, name="TelegramBotMonitor").start()
     schedule_background_dictionary_sync(BASE_DIR, interval_sec=1800.0)
-    start_background_themes_ota_sync(BASE_DIR)
     start_mdns_service_advertiser(port)
     
     bind_host = os.environ.get("HOST", "0.0.0.0")

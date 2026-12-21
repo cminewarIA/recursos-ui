@@ -1102,7 +1102,7 @@
           <div class="panel-box"><strong>2. Equipo (<code class="mono">/equipo</code>)</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;">Núcleos lógicos, RAM+ZRAM, multi-gráfica reactiva de GPU según sensores físicos, particiones, procesos consumidores (% y uso real) bajo cada recurso e inspección táctil.</p></div>
           <div class="panel-box"><strong>3. Red y seguridad (<code class="mono">/red</code>)</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;">Mapa GeoIP OpenStreetMap + Leaflet, test Speedtest.net con SQLite, sockets activos, clientes Pi-hole, topología Mesh y Fail2ban IPS.</p></div>
           <div class="panel-box"><strong>4. Programas (<code class="mono">/programas</code>)</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;">Contenedores Docker en vivo, unidades Systemd, qBittorrent, Emby, ImmichVideoFace (progreso en tiempo real, consumo CPU/RAM/GPU/VRAM e inspector modal con borrado selectivo y reproductor) y Bot de Telegram.</p></div>
-          <div class="panel-box"><strong>5. Sistema y Temas (<code class="mono">/sistema</code>)</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;">Actualizador GitHub OTA, Motor Dinámico de Temas e Interfaces (OTA JSON), Consola en vivo 24h, Dispositivos conectados, DeX USB (Ubuntu) y <strong>Manual interactivo</strong>.</p></div>
+          <div class="panel-box"><strong>5. Sistema (<code class="mono">/sistema</code>)</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;">Actualizador GitHub OTA, esquema claro/oscuro/sistema (idioma automático del navegador), Consola en vivo 24h, Dispositivos conectados, DeX USB (Ubuntu) y <strong>Manual interactivo</strong>.</p></div>
           <div class="panel-box"><strong>Criterio SemVer Desacoplado</strong><p style="font-size:12px; color:var(--text-muted); margin:6px 0 0;"><strong>X.0.0</strong> rediseño global · <strong>0.X.0</strong> función nueva o rediseño concreto · <strong>0.0.X</strong> optimizaciones y bugfixes. Traducciones (<code class="mono">dictionary.csv</code>) y temas JSON se actualizan vía OTA sin incrementar versiones de aplicación.</p></div>
         </div>
 
@@ -1124,22 +1124,32 @@
       const isEmbedded = window.self !== window.top;
       if (isEmbedded) document.body.classList.add('is-embedded');
 
-      // 1. Tema Claro / Oscuro e idioma sincronizados con localStorage y ventana padre
+      // Detección dinámica de versión y servidor activo (Zero-Hardcoding)
+      const isFileProto = window.location.protocol === 'file:' || window.location.hostname.endsWith('github.io');
+
+      // 1. Esquema Claro / Oscuro / Sistema e idioma automático del navegador
+      function resolveSystemTheme() {
+        try { return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; } catch (e) { return 'light'; }
+      }
       function applyTheme(next) {
-        const t = next === 'dark' ? 'dark' : 'light';
-        root.setAttribute('data-theme', t);
-        try { localStorage.setItem('recursos_theme', t); } catch (e) {}
+        const pref = (next === 'dark' || next === 'light' || next === 'system') ? next : 'system';
+        const effective = pref === 'system' ? resolveSystemTheme() : pref;
+        root.setAttribute('data-theme', effective);
+        try { localStorage.setItem('recursos_color_scheme', pref); } catch (e) {}
         const btn = document.getElementById('themeToggleBtn');
-        if (btn) btn.textContent = t === 'dark' ? manualTr('more.theme_light', 'Claro') : manualTr('more.theme_dark', 'Oscuro');
+        if (btn) btn.textContent = effective === 'dark' ? manualTr('more.theme_light', 'Claro') : manualTr('more.theme_dark', 'Oscuro');
       }
 
       const params = new URLSearchParams(window.location.search);
-      let activeManualLocale = (params.get('locale') || params.get('lang') || '').trim().toLowerCase() || 'es';
-      try {
-        if (!params.get('locale') && !params.get('lang')) {
-          activeManualLocale = (localStorage.getItem('recursos_locale') || activeManualLocale || 'es').trim().toLowerCase();
+      function detectBrowserLocale() {
+        const langs = (Array.isArray(navigator.languages) && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
+        for (let i = 0; i < langs.length; i++) {
+          const base = String(langs[i] || '').trim().toLowerCase().split(/[-_]/)[0];
+          if (base) return base;
         }
-      } catch (e) {}
+        return 'en';
+      }
+      let activeManualLocale = (params.get('locale') || params.get('lang') || '').trim().toLowerCase().split(/[-_]/)[0] || detectBrowserLocale();
       const manualDict = {};
 
       function manualTr(key, fallback) {
@@ -1150,7 +1160,7 @@
 
       function applyManualLocale(nextLocale) {
         if (!nextLocale) return;
-        activeManualLocale = String(nextLocale).trim().toLowerCase().split('-')[0] || 'es';
+        activeManualLocale = String(nextLocale).trim().toLowerCase().split(/[-_]/)[0] || 'en';
         root.setAttribute('lang', activeManualLocale);
         const btn = document.getElementById('themeToggleBtn');
         if (btn) {
@@ -1216,8 +1226,8 @@
       }
 
       const urlTheme = params.get('theme');
-      let storedTheme = 'light';
-      try { storedTheme = localStorage.getItem('recursos_theme') || 'light'; } catch (e) {}
+      let storedTheme = 'system';
+      try { storedTheme = localStorage.getItem('recursos_color_scheme') || 'system'; } catch (e) {}
       applyTheme(urlTheme || storedTheme);
       void loadManualI18nCatalog();
 
@@ -1225,9 +1235,19 @@
         applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
       });
 
+      try {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+          let cur = 'system';
+          try { cur = localStorage.getItem('recursos_color_scheme') || 'system'; } catch (e) {}
+          if (cur === 'system') applyTheme('system');
+        });
+      } catch (e) {}
+
+      window.addEventListener('languagechange', function () {
+        applyManualLocale(detectBrowserLocale());
+      });
       window.addEventListener('storage', function (ev) {
-        if (ev.key === 'recursos_theme' && ev.newValue) applyTheme(ev.newValue);
-        if (ev.key === 'recursos_locale' && ev.newValue) applyManualLocale(ev.newValue);
+        if (ev.key === 'recursos_color_scheme' && ev.newValue) applyTheme(ev.newValue);
       });
       window.addEventListener('message', function (ev) {
         if (window.location.protocol !== 'file:' && ev.origin !== window.location.origin) return;
@@ -1242,8 +1262,6 @@
         document.getElementById('manualSidebar').classList.toggle('open');
       });
 
-      // Detección dinámica de versión y servidor activo (Zero-Hardcoding)
-      const isFileProto = window.location.protocol === 'file:' || window.location.hostname.endsWith('github.io');
       const liveBtn = document.getElementById('openLiveAppBtn');
       if (isFileProto) {
         liveBtn.href = 'https://github.com/cminewarIA/recursos-ui';
@@ -2084,10 +2102,10 @@
       // 9. Resumen dinámico de capas desacopladas (cero versiones literales)
       let activeVerFilter = 'all';
       const LAYER_SUMMARY = [
-        { ver: resolvedCanonicalVer ? ('v' + resolvedCanonicalVer) : './VERSION', type: 'MINOR', scope: 'Web / Backend (./VERSION)', desc: 'Servidor Python asíncrono (8 workers, SQLite WAL recursos_history.db, Caché Byte-Splicing <20 ms), SPA React 19 con deep-linking completo, Motor Dinámico de Temas/Interfaces OTA, Speedtest.net e ImmichVideoFace con progreso en tiempo real y consumo CPU/RAM/GPU/VRAM.' },
+        { ver: resolvedCanonicalVer ? ('v' + resolvedCanonicalVer) : './VERSION', type: 'MAJOR', scope: 'Web / Backend (./VERSION)', desc: 'Servidor Python asíncrono (SQLite WAL recursos_history.db, Caché Byte-Splicing <20 ms), interfaz web única con menús desplegables, contrato canónico de telemetría v1.0 (ETag/304 + SSE deltas), i18n automático, Speedtest.net e ImmichVideoFace con sugerencias automáticas.' },
         { ver: './UBUNTU_VERSION', type: 'MINOR', scope: 'Ubuntu Nativa (.deb)', desc: 'Cliente 100% nativo GTK 4 + Libadwaita + Cairo + VTE 4 (sin WebKit2), actualización triple (Local/Servidor/GitHub), diccionario OTA i18n/dictionary.csv y desbloqueo exclusivo DeX USB (/dev/uhid + scrcpy).' },
         { ver: './ANDROID_VERSION', type: 'MINOR', scope: 'Android & TV (.apk)', desc: 'Cliente 100% nativo Kotlin + Jetpack Compose + Material 3 / Material You, gráficas Canvas GPU, soporte Android TV Leanback D-Pad, EncryptedSharedPreferences AES256-GCM y paridad funcional completa.' },
-        { ver: './themes/*.json', type: 'PATCH', scope: 'Motor de Temas OTA', desc: 'Pack de temas e interfaces actualizable vía OTA desde GitHub sin incrementar las versiones binarias; valida campos internos version por tema y modo claro/oscuro/sistema.' },
+        { ver: './docs/telemetry-contract-v1.schema.json', type: 'CONTRACT', scope: 'Sincronización v1.0', desc: 'Contrato DTO/JSON compartido entre Servidor, Web, Ubuntu (GTK 4) y Android (Compose + Widget) con ETag/304, deltas RFC 7396 e idempotencia por seq.' },
         { ver: './i18n/dictionary.csv', type: 'PATCH', scope: 'Diccionario 31 Idiomas', desc: 'Fuente única tabular UTF-8 compartida por Web, Backend, Manual, Ubuntu y Android con autodetección de columnas y sincronización OTA desde GitHub.' }
       ];
 

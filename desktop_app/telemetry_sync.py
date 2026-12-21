@@ -9,6 +9,7 @@ Cliente canónico de sincronización y caché v1.0 para Ubuntu (GTK 4 / Libadwai
 - Backoff exponencial con jitter ante errores de red / 429 / 5xx
 """
 
+import gzip
 import json
 import os
 import random
@@ -143,7 +144,11 @@ class TelemetrySyncClient:
                             self._next_retry_at = 0.0
                             cur = dict(self._current) if self._current else None
                         return cur, "live" if cur else "offline"
-                    raw = json.loads(resp.read().decode("utf-8"))
+                    raw_bytes = resp.read()
+                    enc = str(resp.headers.get("Content-Encoding") or "").lower()
+                    if "gzip" in enc or raw_bytes[:2] == b"\x1f\x8b":
+                        raw_bytes = gzip.decompress(raw_bytes)
+                    raw = json.loads(raw_bytes.decode("utf-8"))
                     new_etag = resp.headers.get("ETag")
             except urllib.error.HTTPError as he:
                 if he.code == 304:

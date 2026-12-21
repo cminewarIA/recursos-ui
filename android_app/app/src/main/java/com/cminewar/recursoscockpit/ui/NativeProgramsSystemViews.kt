@@ -558,22 +558,21 @@ fun NativeSystemTab(
     apkUpdateProgress: Int?,
     apkUpdateStatus: String,
     onTriggerApkUpdate: (GithubAndroidReleaseInfo) -> Unit,
-    activeThemeId: String = "alethia-matrix",
-    activeInterfaceId: String = "editorial-dock",
-    themesCatalog: List<RemoteThemeItem> = DEFAULT_ANDROID_THEMES,
-    isDarkTheme: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") activeThemeId: String = "native",
+    @Suppress("UNUSED_PARAMETER") activeInterfaceId: String = "native",
+    @Suppress("UNUSED_PARAMETER") themesCatalog: List<RemoteThemeItem> = DEFAULT_ANDROID_THEMES,
+    @Suppress("UNUSED_PARAMETER") isDarkTheme: Boolean = false,
     uiThemePref: String = "",
-    onSelectTheme: (String) -> Unit = {},
-    onSelectInterface: (String) -> Unit = {},
-    onSyncThemesOta: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSelectTheme: (String) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSelectInterface: (String) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSyncThemesOta: () -> Unit = {},
     onThemeChanged: (String) -> Unit,
     onRescanServers: () -> Unit,
     onToast: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dictRev = I18nDictionary.catalogRevision
-    val activeLocale = I18nDictionary.activeLocaleOverride
+    val activeLocale = remember(ctx) { I18nDictionary.resolveSystemLanguage(ctx) }
 
     var updatesStatus by remember { mutableStateOf<JSONObject?>(null) }
     var nativeReleases by remember { mutableStateOf<JSONObject?>(null) }
@@ -591,7 +590,6 @@ fun NativeSystemTab(
     var uploadingNativeLogs by remember { mutableStateOf(false) }
     var manualSearch by remember { mutableStateOf("") }
     var expandedManualIdx by remember { mutableStateOf<Int?>(0) }
-    var syncingDict by remember { mutableStateOf(false) }
     var confirmReq by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
     suspend fun reloadDevices() {
@@ -626,6 +624,7 @@ fun NativeSystemTab(
             "certs" -> reloadDevices()
             "console" -> reloadLogs()
             "native-logs" -> {
+                if (nlogQuery.isNotBlank()) delay(350L)
                 reloadNativeLogs()
                 lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     while (true) {

@@ -836,10 +836,10 @@ private fun VideoDubbingEditorDialog(
         }
     }
 
-    // Actualiza posición cada 250 ms para progreso y subtítulo vivo
+    // Actualiza posición cada 250 ms solo mientras está reproduciendo
     LaunchedEffect(isPrepared, isPlaying) {
-        if (!isPrepared) return@LaunchedEffect
-        while (true) {
+        if (!isPrepared || !isPlaying) return@LaunchedEffect
+        while (isPlaying) {
             val mp = mediaPlayerRef[0]
             if (mp != null) {
                 try {

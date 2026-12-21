@@ -194,9 +194,9 @@ export class TelemetrySyncClient {
     return () => this.listeners.delete(cb);
   }
 
-  getCachedSnapshot(): TelemetrySnapshotV1 | null {
-    return this.current;
-  }
+  private pollFallbackTimer: number | null = null;
+  private sseFailures = 0;
+  private visibilityListener: (() => void) | null = null;
 
   /** Fetch deduplicado por host con soporte ETag / 304 Not Modified y backoff exponencial con jitter. */
   async fetchSnapshot(): Promise<TelemetrySnapshotV1 | null> {
@@ -236,6 +236,8 @@ export class TelemetrySyncClient {
           // Idempotencia: nunca retroceder secuencia
           return this.current;
         }
+        this.sseFailures = 0;
+        this.stopPollFallback();
         this.current = dto;
         this.etag = res.headers.get('ETag') || `"v1-${dto.host_id}-${this.profile}-${dto.seq}"`;
         this.backoffMs = 1500;
@@ -252,14 +254,33 @@ export class TelemetrySyncClient {
     return this.inFlight;
   }
 
+  private startPollFallback(): void {
+    if (this.stopped || this.pollFallbackTimer !== null) return;
+    this.pollFallbackTimer = window.setInterval(() => {
+      if (!this.stopped && !document.hidden) {
+        void this.fetchSnapshot();
+      }
+    }, 3000);
+  }
+
+  private stopPollFallback(): void {
+    if (this.pollFallbackTimer !== null) {
+      window.clearInterval(this.pollFallbackTimer);
+      this.pollFallbackTimer = null;
+    }
+  }
+
   private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer !== null) return;
+    if (this.stopped || this.reconnectTimer !== null || (typeof document !== 'undefined' && document.hidden)) return;
     const jitter = Math.random() * 450;
     const wait = Math.min(30_000, this.backoffMs) + jitter;
     this.backoffMs = Math.min(30_000, Math.round(this.backoffMs * 1.8));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.stopped) this.openStream();
+      if (!this.stopped && !document.hidden) {
+        if (this.sseFailures >= 2) this.startPollFallback();
+        else this.openStream();
+      }
     }, wait);
   }
 
@@ -279,6 +300,8 @@ export class TelemetrySyncClient {
       try {
         const dto = JSON.parse((ev as MessageEvent).data) as TelemetrySnapshotV1;
         if (dto.schema_version !== TELEMETRY_SCHEMA_VERSION) return;
+        this.sseFailures = 0;
+        this.stopPollFallback();
         this.current = dto;
         this.etag = `"v1-${dto.host_id}-${this.profile}-${dto.seq}"`;
         this.backoffMs = 1500;
@@ -309,6 +332,8 @@ export class TelemetrySyncClient {
         merged.timestamp_utc = pkt.timestamp_utc;
         merged.ttl_ms = pkt.ttl_ms;
         merged.connection_state = 'live';
+        this.sseFailures = 0;
+        this.stopPollFallback();
         this.current = merged;
         this.etag = `"v1-${merged.host_id}-${this.profile}-${merged.seq}"`;
         this.backoffMs = 1500;
@@ -322,20 +347,55 @@ export class TelemetrySyncClient {
     es.onerror = () => {
       es.close();
       if (this.eventSource === es) this.eventSource = null;
-      if (this.current) this.emit(this.current, computeConnectionState(this.current, true));
+      if (this.stopped || (typeof document !== 'undefined' && document.hidden)) return;
+      this.sseFailures += 1;
+      if (this.current) {
+        const nextSt = this.sseFailures >= 2
+          ? computeConnectionState(this.current, true)
+          : computeConnectionState(this.current, false);
+        this.emit(this.current, nextSt);
+      }
       this.scheduleReconnect();
     };
   }
 
   start(): void {
     this.stopped = false;
+    this.sseFailures = 0;
+    if (typeof document !== 'undefined' && !this.visibilityListener) {
+      this.visibilityListener = () => {
+        if (this.stopped) return;
+        if (document.hidden) {
+          if (this.eventSource) {
+            this.eventSource.close();
+            this.eventSource = null;
+          }
+          if (this.reconnectTimer !== null) {
+            window.clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          this.stopPollFallback();
+        } else {
+          this.sseFailures = 0;
+          void this.fetchSnapshot().then(() => {
+            if (!this.stopped && !document.hidden) this.openStream();
+          });
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
     void this.fetchSnapshot().then(() => {
-      if (!this.stopped) this.openStream();
+      if (!this.stopped && (typeof document === 'undefined' || !document.hidden)) this.openStream();
     });
   }
 
   stop(): void {
     this.stopped = true;
+    this.stopPollFallback();
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

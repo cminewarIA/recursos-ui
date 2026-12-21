@@ -68,15 +68,17 @@ data class TelemetrySnapshotV1(
 ) {
     fun resolveState(nowMs: Long = System.currentTimeMillis(), failed: Boolean = false): TelemetryLinkState {
         if (failed) return TelemetryLinkState.OFFLINE
-        val tsMs = try {
+        val parsedTsMs = try {
             Instant.parse(timestampUtc).toEpochMilli()
         } catch (_: Exception) {
             savedAtEpochMs
         }
-        return if ((nowMs - tsMs) > ttlMs) TelemetryLinkState.STALE else TelemetryLinkState.LIVE
+        // Si fue revalidado por 304 Not Modified, usar savedAtEpochMs para no marcarlo STALE al instante
+        val effectiveTsMs = maxOf(parsedTsMs, savedAtEpochMs)
+        return if ((nowMs - effectiveTsMs) > ttlMs) TelemetryLinkState.STALE else TelemetryLinkState.LIVE
     }
 
-    /** Umbral mínimo >= 1.5% o cambio de estado para evitar redibujados innecesarios del widget. */
+    /** Umbral mínimo >= 1.5% o cambio de red/temperatura/latencia/estado antes de redibujar el widget. */
     fun exceedsWidgetDelta(previous: TelemetrySnapshotV1?): Boolean {
         if (previous == null) return true
         if (previous.connectionState != connectionState) return true
@@ -91,6 +93,14 @@ data class TelemetrySnapshotV1(
         val gpuPrev = previous.metrics["gpu"]?.valuePct ?: 0.0
         if (abs(gpuNow - gpuPrev) >= 1.5) return true
         if (previous.networkLinkUp != networkLinkUp) return true
+        if (abs(networkRxBps - previous.networkRxBps) >= 64_000L) return true
+        if (abs(networkTxBps - previous.networkTxBps) >= 64_000L) return true
+        val tNow = hardwareTempC ?: 0.0
+        val tPrev = previous.hardwareTempC ?: 0.0
+        if (abs(tNow - tPrev) >= 2.0) return true
+        val lNow = networkLatencyMs ?: 0.0
+        val lPrev = previous.networkLatencyMs ?: 0.0
+        if (abs(lNow - lPrev) >= 10.0) return true
         return false
     }
 
@@ -294,7 +304,7 @@ object TelemetrySyncRepository {
                 val url = buildString {
                     append(cleanBase).append("/api/v1/telemetry/snapshot?bucket_profile=").append(safeProfile)
                     if (hostId != "default" && hostId.isNotBlank()) {
-                        append("&host_id=").append(hostId)
+                        append("&host_id=").append(java.net.URLEncoder.encode(hostId, "UTF-8"))
                     }
                 }
                 val reqBuilder = Request.Builder().url(url).get()

@@ -11,6 +11,8 @@ Paridad funcional completa con la interfaz web:
 import concurrent.futures
 import math
 import os
+import shutil
+import subprocess
 import threading
 import unicodedata
 import urllib.parse
@@ -68,9 +70,7 @@ from native_core import (
     get_android_client_version,
     get_app_version,
     get_server_bundled_version,
-    get_supported_locales,
     i18n_t,
-    sync_dictionary_ota,
 )
 
 
@@ -882,19 +882,17 @@ class ImmichPersonAutocompleteBox(Gtk.Box):
         return _vf_resolve_immich_name(self.entry.get_text(), self.people)
 
     def set_value(self, text):
+        val = str(text or "")
+        self._last_typed = val
         self._internal_update = True
         try:
-            self.entry.set_text(str(text or ""))
+            self.entry.set_text(val)
             self.entry.set_position(-1)
         finally:
             self._internal_update = False
-        if hasattr(self, "popover") and self.popover is not None:
-            try:
-                self.popover.popdown()
-            except Exception:
-                pass
+        self._refresh_ui(show_dropdown=False)
         if callable(self.on_change):
-            self.on_change(str(text or ""))
+            self.on_change(val)
 
     def _set_text_with_selection(self, full_text, sel_start, sel_end):
         self._internal_update = True
@@ -1745,6 +1743,7 @@ class VideoDubbingDialog(Adw.Dialog):
 
         self._segments = []
         self._detail = {}
+        self._closed = False
         self._track = "dubbed"
         self._busy = False
         self._media_file = None
@@ -1782,6 +1781,7 @@ class VideoDubbingDialog(Adw.Dialog):
         self._load_detail()
 
     def _on_closed(self, _dlg):
+        self._closed = True
         if self._sub_timer_id:
             try:
                 GLib.source_remove(self._sub_timer_id)
@@ -1819,7 +1819,14 @@ class VideoDubbingDialog(Adw.Dialog):
             )
 
         def _done(res):
-            tmp_path, code, _err = res if isinstance(res, tuple) and len(res) == 3 else (None, 0, "Error")
+            tmp_path, code = res if (isinstance(res, tuple) and len(res) >= 2) else (None, 0)
+            if self._closed:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                return
             if tmp_path:
                 self._tmp_files.append(tmp_path)
             if int(code or 0) < 200 or int(code or 0) >= 300 or not tmp_path:
@@ -1848,7 +1855,7 @@ class VideoDubbingDialog(Adw.Dialog):
                         GLib.timeout_add(350, lambda: (self._seek_media(sec_to), False)[1])
                     if was_playing:
                         self._media_file.play()
-                if not self._sub_timer_id:
+                if not self._sub_timer_id and not self._closed:
                     self._sub_timer_id = GLib.timeout_add(250, self._tick_subtitle)
             except Exception as exc:
                 self.on_toast(str(exc))
@@ -5229,7 +5236,17 @@ class ProgramsView(Gtk.Box):
             self._vf_create_new[gno] = False
         self._vf_bulk_mode = True
         if hasattr(self, "_vf_btn_bulk_mode"):
+            prev_active = bool(self._vf_btn_bulk_mode.get_active())
             self._vf_btn_bulk_mode.set_active(True)
+            if not prev_active:
+                self.on_toast(
+                    i18n_t(
+                        "apps.videoface.suggested_filled_toast",
+                        params={"count": len(fillable)},
+                        fallback=f"Se rellenaron {len(fillable)} caras con sugerencias de Immich. Revísalas antes de aplicar.",
+                    )
+                )
+                return
         self.on_toast(
             i18n_t(
                 "apps.videoface.suggested_filled_toast",
@@ -7034,14 +7051,22 @@ class SystemView(Gtk.Box):
                     except Exception:
                         pass
                 elif resp_id == "import_nss":
-                    try:
-                        r_nss = subprocess.run(
-                            ["pk12util", "-i", out_path, "-d", f"sql:{os.path.expanduser('~/.pki/nssdb')}", "-W", pwd],
-                            capture_output=True, text=True, timeout=15,
-                        )
-                        self.on_toast("Certificado importado en Chrome/Chromium" if r_nss.returncode == 0 else (r_nss.stderr.strip() or "Error importando en NSS"))
-                    except Exception as e_nss:
-                        self.on_toast(str(e_nss))
+                    def _do_nss():
+                        try:
+                            return subprocess.run(
+                                ["pk12util", "-i", out_path, "-d", f"sql:{os.path.expanduser('~/.pki/nssdb')}", "-W", pwd],
+                                capture_output=True, text=True, timeout=15,
+                            )
+                        except Exception as e_nss:
+                            return e_nss
+
+                    def _nss_done(r_nss):
+                        if isinstance(r_nss, Exception):
+                            self.on_toast(str(r_nss))
+                        else:
+                            self.on_toast("Certificado importado en Chrome/Chromium" if r_nss.returncode == 0 else (r_nss.stderr.strip() or "Error importando en NSS"))
+
+                    _run_bg(_do_nss, _nss_done)
 
             dlg.connect("response", _on_resp)
             dlg.present(self)

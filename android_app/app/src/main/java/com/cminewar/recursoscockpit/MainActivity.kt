@@ -232,14 +232,10 @@ class MainActivity : ComponentActivity() {
                     ?: themesCatalog.firstOrNull { it.id == "alethia-matrix" }
                     ?: themesCatalog.firstOrNull()
             }
-            val isDarkTheme = when (activeThemeObj?.colorModePolicy?.lowercase()) {
-                "locked-dark" -> true
-                "locked-light" -> false
-                else -> when (uiThemePref) {
-                    "dark" -> true
-                    "light" -> false
-                    else -> systemDark
-                }
+            val isDarkTheme = when (uiThemePref) {
+                "dark" -> true
+                "light" -> false
+                else -> systemDark
             }
 
             RecursosCockpitTheme(

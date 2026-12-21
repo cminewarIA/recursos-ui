@@ -119,8 +119,9 @@ fun CockpitDashboard(
     var globalSearchQuery by remember { mutableStateOf("") }
     var forwardedSearchQuery by remember { mutableStateOf("") }
 
-    BackHandler(enabled = showGlobalSearch || selectedTab != 0) {
+    BackHandler(enabled = showQuickActionsSheet || showGlobalSearch || selectedTab != 0) {
         when {
+            showQuickActionsSheet -> showQuickActionsSheet = false
             showGlobalSearch -> showGlobalSearch = false
             selectedTab != 0 -> selectedTab = 0
         }
@@ -586,6 +587,59 @@ fun CockpitDashboard(
                 }
             }
 
+            if (showQuickActionsSheet) {
+                @OptIn(ExperimentalMaterial3Api::class)
+                ModalBottomSheet(onDismissRequest = { showQuickActionsSheet = false }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = I18nDictionary.t(context, "native_android.quick_actions", "Acciones rápidas"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        ListItem(
+                            headlineContent = { Text(I18nDictionary.t(context, "native_android.search_title", "Búsqueda global")) },
+                            leadingContent = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showQuickActionsSheet = false
+                                showGlobalSearch = true
+                            }
+                        )
+                        ListItem(
+                            headlineContent = { Text(I18nDictionary.t(context, "network.refresh", "Actualizar")) },
+                            leadingContent = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showQuickActionsSheet = false
+                                onRefresh()
+                            }
+                        )
+                        ListItem(
+                            headlineContent = { Text(I18nDictionary.t(context, "native_android.discoverer_title", "Servidores Recursos")) },
+                            leadingContent = { Icon(Icons.Filled.Dns, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showQuickActionsSheet = false
+                                onRescanLocalServers()
+                            }
+                        )
+                        ListItem(
+                            headlineContent = { Text(I18nDictionary.t(context, "nav.mas", "Sistema")) },
+                            leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                            modifier = Modifier.clickable {
+                                showQuickActionsSheet = false
+                                selectedTab = 4
+                                systemSubTab = "prefs"
+                            }
+                        )
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+            }
+
             if (showGlobalSearch) {
                 AlertDialog(
                     onDismissRequest = { showGlobalSearch = false },
@@ -713,7 +767,7 @@ fun CockpitDashboard(
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Text(
-                                text = "Material You · v${BuildConfig.VERSION_NAME}",
+                                text = "${designLang.displayName} · v${BuildConfig.VERSION_NAME}",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -275,11 +275,11 @@ const OverviewDiskCard = React.memo<OverviewDiskCardProps>(
         const diskTempPoints =
           ioHist.length >= 2
             ? ioHist.map((b) => {
-                if (typeof b.temp === 'number' && Number.isFinite(b.temp) && b.temp > 0) {
-                  lastTemp = b.temp;
-                }
-                return lastTemp;
-              })
+              if (typeof b.temp === 'number' && Number.isFinite(b.temp) && b.temp > 0) {
+                lastTemp = b.temp;
+              }
+              return lastTemp;
+            })
             : [currentDiskTemp ?? 0, currentDiskTemp ?? 0];
         series.push({
           id: 'disk_temp',
@@ -308,10 +308,10 @@ const OverviewDiskCard = React.memo<OverviewDiskCardProps>(
         title: t('hardware.storage.activity_capacity', { name: widgetTitle }),
         subtitle: isMounted
           ? t('hardware.storage.free_of_total_mount', {
-              free: formatBytes(d.free_bytes),
-              total: formatBytes(d.total_bytes),
-              mount: d.mountpoint,
-            })
+            free: formatBytes(d.free_bytes),
+            total: formatBytes(d.total_bytes),
+            mount: d.mountpoint,
+          })
           : t('hardware.storage.detected_device', { dev: d.device || d.mountpoint }),
         series: diskSeries,
         timestamps: diskTimestamps,
@@ -472,12 +472,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       typeof u === 'string'
         ? { unit: u || 'systemd', category: 'service', level: 'CRIT', message: `systemd unit failed: ${u} (failed)` }
         : {
-            unit: u.unit || 'systemd',
-            category: 'service',
-            level: 'CRIT',
-            message: `systemd unit failed: ${u.description || u.unit || 'systemd'} (${u.sub || 'failed'})`,
-            signature: u.signature,
-          }
+          unit: u.unit || 'systemd',
+          category: 'service',
+          level: 'CRIT',
+          message: `systemd unit failed: ${u.description || u.unit || 'systemd'} (${u.sub || 'failed'})`,
+          signature: u.signature,
+        }
     );
     const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
       method: 'POST',
@@ -1200,8 +1200,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate('mas', 'logs')}
-                  className="font-mono text-[11px] font-semibold text-[#1e6b38] hover:underline dark:text-[#c6f19d] cursor-pointer"
+                  onClick={() => onNavigate('mas', 'console')}
+                  className="font-mono text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
                 >
                   {t('overview.open_full_log')}
                 </button>
@@ -1266,271 +1266,377 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         <section aria-label={t('overview.perf_grid_aria')} className="cockpit-auto-grid">
-        {/* 1. Procesador (CPU) */}
-        <motion.article
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...COCKPIT_SPRING, delay: 0.03 }}
-          className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
-        >
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <span className="cockpit-pill-cyan inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                    <Cpu className="h-3 w-3" />
-                  </span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.cpu.title')}</span>
-                  <span className={`shrink-0 text-[10.5px] font-medium ${cpuTone.textClass}`}>{cpuTone.label}</span>
+          {/* 1. Procesador (CPU) */}
+          <motion.article
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...COCKPIT_SPRING, delay: 0.03 }}
+            className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="cockpit-pill-cyan inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                      <Cpu className="h-3 w-3" />
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.cpu.title')}</span>
+                    <span className={`shrink-0 text-[10.5px] font-medium ${cpuTone.textClass}`}>{cpuTone.label}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                    <AnimatedMetricValue
+                      value={cpuPct}
+                      decimals={1}
+                      suffix=" %"
+                      className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
+                    />
+                    <span className="cockpit-pill-cyan rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
+                      {formatTemp(cpuTemp)}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('hardware.cpu.cores_summary', {
+                      model: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
+                      cores: metrics?.cpu?.logical_cores || 0,
+                    })}
+                  </p>
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <AnimatedMetricValue
-                    value={cpuPct}
-                    decimals={1}
-                    suffix=" %"
-                    className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
-                  />
-                  <span className="cockpit-pill-cyan rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
-                    {formatTemp(cpuTemp)}
-                  </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <RadialKpiGauge value={cpuPct} size={44} strokeWidth={4.5} theme={theme} />
+                  <motion.button
+                    type="button"
+                    aria-label={t('hardware.cpu.expand_aria')}
+                    onClick={() =>
+                      onExpandChart({
+                        title: t('hardware.cpu.chart_live_title'),
+                        subtitle: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
+                        series: cpuSeries,
+                        timestamps,
+                        epochTs,
+                        leftUnit: '%',
+                        maxLeft: 100,
+                        maxRight: hasCpuTemp ? 100 : undefined,
+                        chartKind: 'cpu',
+                      })
+                    }
+                    className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </motion.button>
                 </div>
-                <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                  {t('hardware.cpu.cores_summary', {
-                    model: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
-                    cores: metrics?.cpu?.logical_cores || 0,
-                  })}
-                </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <RadialKpiGauge value={cpuPct} size={44} strokeWidth={4.5} theme={theme} />
-                <motion.button
-                  type="button"
-                  aria-label={t('hardware.cpu.expand_aria')}
-                  onClick={() =>
-                    onExpandChart({
-                      title: t('hardware.cpu.chart_live_title'),
-                      subtitle: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
-                      series: cpuSeries,
-                      timestamps,
-                      epochTs,
-                      leftUnit: '%',
-                      maxLeft: 100,
-                      maxRight: hasCpuTemp ? 100 : undefined,
-                      chartKind: 'cpu',
-                    })
-                  }
-                  className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
-                </motion.button>
+
+              {/* Sleek spring horizontal progress bar */}
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${Math.max(2, Math.min(100, cpuPct))}%` }}
+                  transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
+                  className="cockpit-progress-fill h-full rounded-full bg-[#1e6b38] dark:bg-[#c6f19d]"
+                />
               </div>
             </div>
 
-            {/* Sleek spring horizontal progress bar */}
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${Math.max(2, Math.min(100, cpuPct))}%` }}
-                transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
-                className="cockpit-progress-fill h-full rounded-full bg-[#1e6b38] dark:bg-[#c6f19d]"
+            <div className="mt-2.5">
+              <TelemetryChart
+                series={cpuSeries}
+                timestamps={timestamps}
+                epochTs={epochTs}
+                heightClassName="cockpit-chart-compact"
+                maxLeft={100}
+                maxRight={hasCpuTemp ? 100 : undefined}
+                leftUnit="%"
+                theme={theme}
+                onExpandClick={() =>
+                  onExpandChart({
+                    title: t('hardware.cpu.chart_live_title'),
+                    subtitle: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
+                    series: cpuSeries,
+                    timestamps,
+                    epochTs,
+                    leftUnit: '%',
+                    maxLeft: 100,
+                    maxRight: hasCpuTemp ? 100 : undefined,
+                    chartKind: 'cpu',
+                  })
+                }
               />
+              <ChartNarrativeFooter data={cpuHist} unit="%" decimals={1} />
             </div>
-          </div>
+          </motion.article>
 
-          <div className="mt-2.5">
-            <TelemetryChart
-              series={cpuSeries}
-              timestamps={timestamps}
-              epochTs={epochTs}
-              heightClassName="cockpit-chart-compact"
-              maxLeft={100}
-              maxRight={hasCpuTemp ? 100 : undefined}
-              leftUnit="%"
-              theme={theme}
-              onExpandClick={() =>
-                onExpandChart({
-                  title: t('hardware.cpu.chart_live_title'),
-                  subtitle: metrics?.cpu?.model || t('hardware.cpu.main_fallback'),
-                  series: cpuSeries,
-                  timestamps,
-                  epochTs,
-                  leftUnit: '%',
-                  maxLeft: 100,
-                  maxRight: hasCpuTemp ? 100 : undefined,
-                  chartKind: 'cpu',
-                })
-              }
-            />
-            <ChartNarrativeFooter data={cpuHist} unit="%" decimals={1} />
-          </div>
-        </motion.article>
-
-        {/* 2. Memoria RAM */}
-        <motion.article
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...COCKPIT_SPRING, delay: 0.06 }}
-          className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
-        >
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <span className="cockpit-pill-emerald inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                    <MemoryStick className="h-3 w-3" />
-                  </span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.ram.title')}</span>
-                  <span className={`shrink-0 text-[10.5px] font-medium ${ramTone.textClass}`}>{ramTone.label}</span>
+          {/* 2. Memoria RAM */}
+          <motion.article
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...COCKPIT_SPRING, delay: 0.06 }}
+            className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="cockpit-pill-emerald inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                      <MemoryStick className="h-3 w-3" />
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.ram.title')}</span>
+                    <span className={`shrink-0 text-[10.5px] font-medium ${ramTone.textClass}`}>{ramTone.label}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                    <AnimatedMetricValue
+                      value={ramPct}
+                      decimals={1}
+                      suffix=" %"
+                      className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
+                    />
+                    <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
+                      {formatBytes(ramUsed)} / {formatBytes(ramTotal)}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('overview.ram_free_ready', { avail: formatBytes(metrics?.ram?.available_bytes) })}
+                  </p>
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <AnimatedMetricValue
+                <div className="flex items-center gap-2 shrink-0">
+                  <RadialKpiGauge
                     value={ramPct}
-                    decimals={1}
-                    suffix=" %"
-                    className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
+                    size={44}
+                    strokeWidth={4.5}
+                    theme={theme}
+                    color={ramPct >= 70 ? undefined : ramChartColor}
                   />
-                  <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
-                    {formatBytes(ramUsed)} / {formatBytes(ramTotal)}
-                  </span>
+                  <motion.button
+                    type="button"
+                    aria-label={t('hardware.ram.expand_aria')}
+                    onClick={() =>
+                      onExpandChart({
+                        title: t('hardware.ram.chart_live_title'),
+                        subtitle: t('hardware.ram.used_of_total', {
+                          used: formatBytes(ramUsed),
+                          total: formatBytes(ramTotal),
+                        }),
+                        series: ramSeries,
+                        timestamps,
+                        epochTs,
+                        leftUnit: '%',
+                        maxLeft: 100,
+                        chartKind: 'ram',
+                      })
+                    }
+                    className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </motion.button>
                 </div>
-                <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                  {t('overview.ram_free_ready', { avail: formatBytes(metrics?.ram?.available_bytes) })}
-                </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <RadialKpiGauge
-                  value={ramPct}
-                  size={44}
-                  strokeWidth={4.5}
-                  theme={theme}
-                  color={ramPct >= 70 ? undefined : ramChartColor}
+
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${Math.max(2, Math.min(100, ramPct))}%` }}
+                  transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
+                  className="cockpit-progress-fill h-full rounded-full bg-[#0e7490] dark:bg-[#5eead4]"
                 />
-                <motion.button
-                  type="button"
-                  aria-label={t('hardware.ram.expand_aria')}
-                  onClick={() =>
-                    onExpandChart({
-                      title: t('hardware.ram.chart_live_title'),
-                      subtitle: t('hardware.ram.used_of_total', {
-                        used: formatBytes(ramUsed),
-                        total: formatBytes(ramTotal),
-                      }),
-                      series: ramSeries,
-                      timestamps,
-                      epochTs,
-                      leftUnit: '%',
-                      maxLeft: 100,
-                      chartKind: 'ram',
-                    })
-                  }
-                  className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
-                </motion.button>
               </div>
             </div>
 
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${Math.max(2, Math.min(100, ramPct))}%` }}
-                transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
-                className="cockpit-progress-fill h-full rounded-full bg-[#0e7490] dark:bg-[#5eead4]"
+            <div className="mt-2.5">
+              <TelemetryChart
+                series={ramSeries}
+                timestamps={timestamps}
+                epochTs={epochTs}
+                heightClassName="cockpit-chart-compact"
+                maxLeft={100}
+                leftUnit="%"
+                theme={theme}
+                onExpandClick={() =>
+                  onExpandChart({
+                    title: t('hardware.ram.chart_live_title'),
+                    subtitle: t('hardware.ram.used_of_total', {
+                      used: formatBytes(ramUsed),
+                      total: formatBytes(ramTotal),
+                    }),
+                    series: ramSeries,
+                    timestamps,
+                    epochTs,
+                    leftUnit: '%',
+                    maxLeft: 100,
+                    chartKind: 'ram',
+                  })
+                }
               />
+              <ChartNarrativeFooter data={ramHist} unit="%" decimals={1} />
             </div>
-          </div>
+          </motion.article>
 
-          <div className="mt-2.5">
-            <TelemetryChart
-              series={ramSeries}
-              timestamps={timestamps}
-              epochTs={epochTs}
-              heightClassName="cockpit-chart-compact"
-              maxLeft={100}
-              leftUnit="%"
-              theme={theme}
-              onExpandClick={() =>
-                onExpandChart({
-                  title: t('hardware.ram.chart_live_title'),
-                  subtitle: t('hardware.ram.used_of_total', {
-                    used: formatBytes(ramUsed),
-                    total: formatBytes(ramTotal),
-                  }),
-                  series: ramSeries,
-                  timestamps,
-                  epochTs,
-                  leftUnit: '%',
-                  maxLeft: 100,
-                  chartKind: 'ram',
-                })
-              }
-            />
-            <ChartNarrativeFooter data={ramHist} unit="%" decimals={1} />
-          </div>
-        </motion.article>
-
-        {/* 3. Tarjeta gráfica (GPU) */}
-        <motion.article
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...COCKPIT_SPRING, delay: 0.09 }}
-          className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
-        >
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <span className="cockpit-pill-violet inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                    <Monitor className="h-3 w-3" />
-                  </span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.gpu.title')}</span>
-                  <span className={`shrink-0 text-[10.5px] font-medium ${gpuAvail ? gpuTone.textClass : 'text-slate-500 dark:text-slate-400'}`}>
-                    {gpuAvail ? gpuTone.label : t('hardware.gpu.idle')}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <AnimatedMetricValue
-                    value={gpuAvail ? gpuPct : 0}
-                    decimals={gpuAvail ? 1 : 0}
-                    suffix=" %"
-                    className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
-                  />
-                  <span className="cockpit-pill-violet rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
-                    {gpuAvail ? formatTemp(gpuTemp) : t('hardware.gpu.integrated_label')}
-                  </span>
-                </div>
-                <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                  {gpuAvail
-                    ? `${metrics?.gpu?.name || t('hardware.gpu.short_title')}${
-                        gpuVramTotal > 0
-                          ? t('hardware.gpu.vram_suffix', { used: gpuVramUsed, total: gpuVramTotal })
-                          : ''
+          {/* 3. Tarjeta gráfica (GPU) */}
+          <motion.article
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...COCKPIT_SPRING, delay: 0.09 }}
+            className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="cockpit-pill-violet inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                      <Monitor className="h-3 w-3" />
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">{t('hardware.gpu.title')}</span>
+                    <span className={`shrink-0 text-[10.5px] font-medium ${gpuAvail ? gpuTone.textClass : 'text-slate-500 dark:text-slate-400'}`}>
+                      {gpuAvail ? gpuTone.label : t('hardware.gpu.idle')}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                    <AnimatedMetricValue
+                      value={gpuAvail ? gpuPct : 0}
+                      decimals={gpuAvail ? 1 : 0}
+                      suffix=" %"
+                      className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white"
+                    />
+                    <span className="cockpit-pill-violet rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
+                      {gpuAvail ? formatTemp(gpuTemp) : t('hardware.gpu.integrated_label')}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    {gpuAvail
+                      ? `${metrics?.gpu?.name || t('hardware.gpu.short_title')}${gpuVramTotal > 0
+                        ? t('hardware.gpu.vram_suffix', { used: gpuVramUsed, total: gpuVramTotal })
+                        : ''
                       }`
-                    : t('hardware.gpu.integrated_no_media')}
-                </p>
+                      : t('hardware.gpu.integrated_no_media')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <RadialKpiGauge
+                    value={gpuAvail ? gpuPct : 0}
+                    size={44}
+                    strokeWidth={4.5}
+                    theme={theme}
+                    color={gpuAvail && gpuPct >= 70 ? undefined : gpuChartColor}
+                  />
+                  <motion.button
+                    type="button"
+                    aria-label={t('hardware.gpu.expand_aria')}
+                    onClick={() =>
+                      onExpandChart({
+                        title: t('hardware.gpu.chart_live_title'),
+                        subtitle: metrics?.gpu?.name || t('hardware.gpu.system_fallback'),
+                        series: gpuSeries,
+                        timestamps,
+                        epochTs,
+                        leftUnit: '%',
+                        maxLeft: 100,
+                        maxRight: hasGpuTemp ? 100 : undefined,
+                        chartKind: 'gpu',
+                      })
+                    }
+                    className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </motion.button>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <RadialKpiGauge
-                  value={gpuAvail ? gpuPct : 0}
-                  size={44}
-                  strokeWidth={4.5}
-                  theme={theme}
-                  color={gpuAvail && gpuPct >= 70 ? undefined : gpuChartColor}
+
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${Math.max(gpuAvail ? 2 : 0, Math.min(100, gpuPct))}%` }}
+                  transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
+                  className="cockpit-progress-fill h-full rounded-full bg-[#4f46e5] dark:bg-[#a5b4fc]"
                 />
+              </div>
+            </div>
+
+            <div className="mt-2.5">
+              <TelemetryChart
+                series={gpuSeries}
+                timestamps={timestamps}
+                epochTs={epochTs}
+                heightClassName="cockpit-chart-compact"
+                maxLeft={100}
+                maxRight={hasGpuTemp ? 100 : undefined}
+                leftUnit="%"
+                theme={theme}
+                onExpandClick={() =>
+                  onExpandChart({
+                    title: t('hardware.gpu.chart_live_title'),
+                    subtitle: metrics?.gpu?.name || t('hardware.gpu.system_fallback'),
+                    series: gpuSeries,
+                    timestamps,
+                    epochTs,
+                    leftUnit: '%',
+                    maxLeft: 100,
+                    maxRight: hasGpuTemp ? 100 : undefined,
+                    chartKind: 'gpu',
+                  })
+                }
+              />
+              <ChartNarrativeFooter data={gpuHist} unit="%" decimals={1} />
+            </div>
+          </motion.article>
+
+          {/* 4. Router al Exterior (Datos WAN globales del router / salida Internet) */}
+          <motion.article
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...COCKPIT_SPRING, delay: 0.12 }}
+            data-testid="overview-router-wan-card"
+            className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="cockpit-pill-cyan inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                      <Router className="h-3 w-3" />
+                    </span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {t('hardware.net.router_wan_title')}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 text-[11px] text-sky-600 dark:text-sky-400">
+                      {routerWanAvailable ? t('overview.router_global_badge') : t('hardware.net.router_wan_badge')}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                    <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                      ↓ {formatSpeed(wanRxBytes)}
+                    </span>
+                    <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
+                      ↑ {formatSpeed(wanTxBytes)}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono tabular-nums truncate" title={routerSourceLabel}>
+                      {routerSourceLabel}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: wanRxChartColor }} /> {t('hardware.net.wan_download')}
+                      </span>
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: wanTxChartColor }} /> {t('hardware.net.wan_upload')}
+                      </span>
+                    </span>
+                  </div>
+                </div>
                 <motion.button
                   type="button"
-                  aria-label={t('hardware.gpu.expand_aria')}
+                  aria-label={t('hardware.net.router_wan_expand_aria')}
                   onClick={() =>
                     onExpandChart({
-                      title: t('hardware.gpu.chart_live_title'),
-                      subtitle: metrics?.gpu?.name || t('hardware.gpu.system_fallback'),
-                      series: gpuSeries,
-                      timestamps,
-                      epochTs,
-                      leftUnit: '%',
-                      maxLeft: 100,
-                      maxRight: hasGpuTemp ? 100 : undefined,
-                      chartKind: 'gpu',
+                      title: t('hardware.net.wan_chart_live_title'),
+                      subtitle: `${routerSourceLabel} · ↓ ${formatSpeed(wanRxBytes)} · ↑ ${formatSpeed(wanTxBytes)}`,
+                      series: wanSeries,
+                      timestamps: wanTimestamps,
+                      epochTs: wanEpochTs,
+                      leftUnit: 'MB/s',
+                      chartKind: routerWanAvailable ? 'router' : 'net',
+                      entityKind: routerWanAvailable ? 'router' : undefined,
+                      entityId: routerWanAvailable ? 'main' : undefined,
                     })
                   }
                   className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
@@ -1538,96 +1644,29 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <Maximize2 className="h-3.5 w-3.5" />
                 </motion.button>
               </div>
-            </div>
 
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${Math.max(gpuAvail ? 2 : 0, Math.min(100, gpuPct))}%` }}
-                transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
-                className="cockpit-progress-fill h-full rounded-full bg-[#4f46e5] dark:bg-[#a5b4fc]"
-              />
-            </div>
-          </div>
-
-          <div className="mt-2.5">
-            <TelemetryChart
-              series={gpuSeries}
-              timestamps={timestamps}
-              epochTs={epochTs}
-              heightClassName="cockpit-chart-compact"
-              maxLeft={100}
-              maxRight={hasGpuTemp ? 100 : undefined}
-              leftUnit="%"
-              theme={theme}
-              onExpandClick={() =>
-                onExpandChart({
-                  title: t('hardware.gpu.chart_live_title'),
-                  subtitle: metrics?.gpu?.name || t('hardware.gpu.system_fallback'),
-                  series: gpuSeries,
-                  timestamps,
-                  epochTs,
-                  leftUnit: '%',
-                  maxLeft: 100,
-                  maxRight: hasGpuTemp ? 100 : undefined,
-                  chartKind: 'gpu',
-                })
-              }
-            />
-            <ChartNarrativeFooter data={gpuHist} unit="%" decimals={1} />
-          </div>
-        </motion.article>
-
-        {/* 4. Router al Exterior (Datos WAN globales del router / salida Internet) */}
-        <motion.article
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...COCKPIT_SPRING, delay: 0.12 }}
-          data-testid="overview-router-wan-card"
-          className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
-        >
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <span className="cockpit-pill-cyan inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                    <Router className="h-3 w-3" />
-                  </span>
-                  <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                    {t('hardware.net.router_wan_title')}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0 text-[11px] text-sky-600 dark:text-sky-400">
-                    {routerWanAvailable ? t('overview.router_global_badge') : t('hardware.net.router_wan_badge')}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
-                    ↓ {formatSpeed(wanRxBytes)}
-                  </span>
-                  <span className="cockpit-pill-emerald rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
-                    ↑ {formatSpeed(wanTxBytes)}
-                  </span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span className="font-mono tabular-nums truncate" title={routerSourceLabel}>
-                    {routerSourceLabel}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: wanRxChartColor }} /> {t('hardware.net.wan_download')}
-                    </span>
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: wanTxChartColor }} /> {t('hardware.net.wan_upload')}
-                    </span>
-                  </span>
-                </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{
+                    width: `${Math.max(4, Math.min(100, ((wanRxBytes + wanTxBytes) / (1024 * 1024)) * 2.5))}%`,
+                  }}
+                  transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
+                  className="cockpit-progress-fill h-full rounded-full bg-gradient-to-r from-[#1e6b38] to-[#0e7490] dark:from-[#c6f19d] dark:to-[#5eead4]"
+                />
               </div>
-              <motion.button
-                type="button"
-                aria-label={t('hardware.net.router_wan_expand_aria')}
-                onClick={() =>
+            </div>
+
+            <div className="mt-2.5">
+              <TelemetryChart
+                series={wanSeries}
+                timestamps={wanTimestamps}
+                epochTs={wanEpochTs}
+                heightClassName="cockpit-chart-compact"
+                leftUnit="MB/s"
+                theme={theme}
+                emptyMessage={t('hardware.net.recording_traffic')}
+                onExpandClick={() =>
                   onExpandChart({
                     title: t('hardware.net.wan_chart_live_title'),
                     subtitle: `${routerSourceLabel} · ↓ ${formatSpeed(wanRxBytes)} · ↑ ${formatSpeed(wanTxBytes)}`,
@@ -1640,111 +1679,109 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     entityId: routerWanAvailable ? 'main' : undefined,
                   })
                 }
-                className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </motion.button>
-            </div>
-
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{
-                  width: `${Math.max(4, Math.min(100, ((wanRxBytes + wanTxBytes) / (1024 * 1024)) * 2.5))}%`,
-                }}
-                transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
-                className="cockpit-progress-fill h-full rounded-full bg-gradient-to-r from-[#1e6b38] to-[#0e7490] dark:from-[#c6f19d] dark:to-[#5eead4]"
+              />
+              <ChartNarrativeFooter
+                data={wanSeries[0]?.data ?? []}
+                secondaryData={wanSeries[1]?.data}
+                unit="MB/s"
+                decimals={2}
               />
             </div>
-          </div>
+          </motion.article>
 
-          <div className="mt-2.5">
-            <TelemetryChart
-              series={wanSeries}
-              timestamps={wanTimestamps}
-              epochTs={wanEpochTs}
-              heightClassName="cockpit-chart-compact"
-              leftUnit="MB/s"
-              theme={theme}
-              emptyMessage={t('hardware.net.recording_traffic')}
-              onExpandClick={() =>
-                onExpandChart({
-                  title: t('hardware.net.wan_chart_live_title'),
-                  subtitle: `${routerSourceLabel} · ↓ ${formatSpeed(wanRxBytes)} · ↑ ${formatSpeed(wanTxBytes)}`,
-                  series: wanSeries,
-                  timestamps: wanTimestamps,
-                  epochTs: wanEpochTs,
-                  leftUnit: 'MB/s',
-                  chartKind: routerWanAvailable ? 'router' : 'net',
-                  entityKind: routerWanAvailable ? 'router' : undefined,
-                  entityId: routerWanAvailable ? 'main' : undefined,
-                })
-              }
-            />
-            <ChartNarrativeFooter
-              data={wanSeries[0]?.data ?? []}
-              secondaryData={wanSeries[1]?.data}
-              unit="MB/s"
-              decimals={2}
-            />
-          </div>
-        </motion.article>
-
-        {/* 5. Comunicación Local (Velocidad interna de red LAN sin tráfico externo) */}
-        <motion.article
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ ...COCKPIT_SPRING, delay: 0.15 }}
-          data-testid="overview-local-lan-card"
-          className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
-        >
-          <div>
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <span className="cockpit-pill-violet inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                    <ArrowDownUp className="h-3 w-3" />
-                  </span>
-                  <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                    {t('hardware.net.local_lan_title')}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="shrink-0 text-[11px] text-indigo-600 dark:text-indigo-400">
-                    {activeInterfaces.length > 0
-                      ? activeInterfaces.length === 1
-                        ? t('hardware.net.active_link_single', { count: activeInterfaces.length })
-                        : t('hardware.net.active_link_plural', { count: activeInterfaces.length })
-                      : t('hardware.net.local_lan_badge')}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
-                  <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
-                    ↓ {formatSpeed(lanRxBytes)}
-                  </span>
-                  <span className="cockpit-pill-amber rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
-                    ↑ {formatSpeed(lanTxBytes)}
-                  </span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span className="font-mono tabular-nums truncate">
-                    {metrics?.net?.local_ip || activeInterfaces[0]?.ip || t('hardware.net.lan_tag')}
-                    {activeInterfaces[0]?.name ? ` (${activeInterfaces.map((n) => n.name).slice(0, 2).join(', ')})` : ''}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lanRxChartColor }} /> {t('hardware.net.lan_download')}
+          {/* 5. Comunicación Local (Velocidad interna de red LAN sin tráfico externo) */}
+          <motion.article
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...COCKPIT_SPRING, delay: 0.15 }}
+            data-testid="overview-local-lan-card"
+            className="cockpit-bento flex flex-col justify-between p-3.5 sm:p-4"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span className="cockpit-pill-violet inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                      <ArrowDownUp className="h-3 w-3" />
                     </span>
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lanTxChartColor }} /> {t('hardware.net.lan_upload')}
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                      {t('hardware.net.local_lan_title')}
                     </span>
-                  </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 text-[11px] text-indigo-600 dark:text-indigo-400">
+                      {activeInterfaces.length > 0
+                        ? activeInterfaces.length === 1
+                          ? t('hardware.net.active_link_single', { count: activeInterfaces.length })
+                          : t('hardware.net.active_link_plural', { count: activeInterfaces.length })
+                        : t('hardware.net.local_lan_badge')}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2">
+                    <span className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                      ↓ {formatSpeed(lanRxBytes)}
+                    </span>
+                    <span className="cockpit-pill-amber rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums">
+                      ↑ {formatSpeed(lanTxBytes)}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono tabular-nums truncate">
+                      {metrics?.net?.local_ip || activeInterfaces[0]?.ip || t('hardware.net.lan_tag')}
+                      {activeInterfaces[0]?.name ? ` (${activeInterfaces.map((n) => n.name).slice(0, 2).join(', ')})` : ''}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lanRxChartColor }} /> {t('hardware.net.lan_download')}
+                      </span>
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: lanTxChartColor }} /> {t('hardware.net.lan_upload')}
+                      </span>
+                    </span>
+                  </div>
                 </div>
+                <motion.button
+                  type="button"
+                  aria-label={t('hardware.net.local_lan_expand_aria')}
+                  onClick={() =>
+                    onExpandChart({
+                      title: t('hardware.net.lan_chart_live_title'),
+                      subtitle: `${metrics?.net?.local_ip || t('hardware.net.lan_tag')} · ↓ ${formatSpeed(lanRxBytes)} · ↑ ${formatSpeed(lanTxBytes)}`,
+                      series: lanSeries,
+                      timestamps: lanTimestamps,
+                      epochTs: lanEpochTs,
+                      leftUnit: 'MB/s',
+                      chartKind: 'net',
+                    })
+                  }
+                  className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </motion.button>
               </div>
-              <motion.button
-                type="button"
-                aria-label={t('hardware.net.local_lan_expand_aria')}
-                onClick={() =>
+
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{
+                    width: `${Math.max(4, Math.min(100, ((lanRxBytes + lanTxBytes) / (1024 * 1024)) * 2.5))}%`,
+                  }}
+                  transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
+                  className="cockpit-progress-fill h-full rounded-full bg-gradient-to-r from-[#4f46e5] to-[#b45309] dark:from-[#93c5fd] dark:to-[#fbbf24]"
+                />
+              </div>
+            </div>
+
+            <div className="mt-2.5">
+              <TelemetryChart
+                series={lanSeries}
+                timestamps={lanTimestamps}
+                epochTs={lanEpochTs}
+                heightClassName="cockpit-chart-compact"
+                leftUnit="MB/s"
+                theme={theme}
+                emptyMessage={t('hardware.net.recording_traffic')}
+                onExpandClick={() =>
                   onExpandChart({
                     title: t('hardware.net.lan_chart_live_title'),
                     subtitle: `${metrics?.net?.local_ip || t('hardware.net.lan_tag')} · ↓ ${formatSpeed(lanRxBytes)} · ↑ ${formatSpeed(lanTxBytes)}`,
@@ -1755,72 +1792,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     chartKind: 'net',
                   })
                 }
-                className="cockpit-subtile flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center text-slate-500 transition-colors hover:border-[#1e6b38]/40 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:border-[#c6f19d]/40 dark:hover:text-[#c6f19d] cursor-pointer"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </motion.button>
-            </div>
-
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{
-                  width: `${Math.max(4, Math.min(100, ((lanRxBytes + lanTxBytes) / (1024 * 1024)) * 2.5))}%`,
-                }}
-                transition={{ type: 'spring', stiffness: 210, damping: 14, mass: 0.7 }}
-                className="cockpit-progress-fill h-full rounded-full bg-gradient-to-r from-[#4f46e5] to-[#b45309] dark:from-[#93c5fd] dark:to-[#fbbf24]"
+              />
+              <ChartNarrativeFooter
+                data={lanSeries[0]?.data ?? []}
+                secondaryData={lanSeries[1]?.data}
+                unit="MB/s"
+                decimals={2}
               />
             </div>
-          </div>
+          </motion.article>
 
-          <div className="mt-2.5">
-            <TelemetryChart
-              series={lanSeries}
-              timestamps={lanTimestamps}
-              epochTs={lanEpochTs}
-              heightClassName="cockpit-chart-compact"
-              leftUnit="MB/s"
-              theme={theme}
-              emptyMessage={t('hardware.net.recording_traffic')}
-              onExpandClick={() =>
-                onExpandChart({
-                  title: t('hardware.net.lan_chart_live_title'),
-                  subtitle: `${metrics?.net?.local_ip || t('hardware.net.lan_tag')} · ↓ ${formatSpeed(lanRxBytes)} · ↑ ${formatSpeed(lanTxBytes)}`,
-                  series: lanSeries,
-                  timestamps: lanTimestamps,
-                  epochTs: lanEpochTs,
-                  leftUnit: 'MB/s',
-                  chartKind: 'net',
-                })
-              }
-            />
-            <ChartNarrativeFooter
-              data={lanSeries[0]?.data ?? []}
-              secondaryData={lanSeries[1]?.data}
-              unit="MB/s"
-              decimals={2}
-            />
-          </div>
-        </motion.article>
-
-        {/* 5+. Widgets independientes y completos de almacenamiento (Locales, USB/SD Extraíbles y NAS único) */}
-        <AnimatePresence mode="popLayout">
-          {independentDisks.map((d) => {
-            const widgetKey = d.pool_key || d.mountpoint || d.device || 'disk';
-            return (
-              <OverviewDiskCard
-                key={widgetKey}
-                disk={d}
-                timestamps={timestamps}
-                epochTs={epochTs}
-                theme={theme}
-                locale={locale}
-                onExpandChart={onExpandChart}
-              />
-            );
-          })}
-        </AnimatePresence>
-      </section>
+          {/* 5+. Widgets independientes y completos de almacenamiento (Locales, USB/SD Extraíbles y NAS único) */}
+          <AnimatePresence mode="popLayout">
+            {independentDisks.map((d) => {
+              const widgetKey = d.pool_key || d.mountpoint || d.device || 'disk';
+              return (
+                <OverviewDiskCard
+                  key={widgetKey}
+                  disk={d}
+                  timestamps={timestamps}
+                  epochTs={epochTs}
+                  theme={theme}
+                  locale={locale}
+                  onExpandChart={onExpandChart}
+                />
+              );
+            })}
+          </AnimatePresence>
+        </section>
       </div>
 
       {/* CAPA 3 — Control Rápido: Aparatos en casa con botones simétricos Encender / Apagar */}
@@ -1869,9 +1868,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        isOnline ? 'cockpit-pill-cyan' : 'bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                      }`}
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${isOnline ? 'cockpit-pill-cyan' : 'bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
                     >
                       <Wifi className="h-4 w-4" />
                     </div>
@@ -1881,9 +1879,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           {label}
                         </p>
                         <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            isOnline ? 'bg-emerald-500 text-emerald-500 cockpit-live-dot cockpit-live-ring' : 'bg-slate-400'
-                          }`}
+                          className={`h-2 w-2 shrink-0 rounded-full ${isOnline ? 'bg-emerald-500 text-emerald-500 cockpit-live-dot cockpit-live-ring' : 'bg-slate-400'
+                            }`}
                         />
                       </div>
                       <p className="truncate text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">

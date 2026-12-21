@@ -864,7 +864,13 @@ class ServerConnectionManager:
             req = urllib.request.Request(url, headers=self._build_auth_headers())
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.status == 200:
-                    body = resp.read().decode("utf-8", errors="ignore")
+                    body_bytes = resp.read()
+                    if "gzip" in str(resp.headers.get("Content-Encoding") or "").lower() or body_bytes[:2] == b"\x1f\x8b":
+                        try:
+                            body_bytes = gzip.decompress(body_bytes)
+                        except Exception:
+                            pass
+                    body = body_bytes.decode("utf-8", errors="ignore")
                     srv_ver = ""
                     try:
                         parsed = json.loads(body)

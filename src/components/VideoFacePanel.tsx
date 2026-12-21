@@ -670,7 +670,16 @@ const VideoFaceGroupModal: React.FC<{
   const clustersCount = gMeta?.clusters_count ?? initialGroup?.clusters_count ?? clusters.length;
   const observations = gMeta?.observations ?? initialGroup?.observations ?? 0;
   const bestDist = gMeta?.best_distance ?? initialGroup?.best_distance;
-  const suggestedCandidates = gMeta?.suggested_candidates ?? initialGroup?.suggested_candidates ?? [];
+  const suggestedCandidates =
+    gMeta?.suggested_candidates?.length
+      ? gMeta.suggested_candidates
+      : initialGroup?.suggested_candidates?.length
+      ? initialGroup.suggested_candidates
+      : gMeta?.suggested_person
+      ? [gMeta.suggested_person]
+      : initialGroup?.suggested_person
+      ? [initialGroup.suggested_person]
+      : [];
 
   const jumpToVideo = (assetId: string) => {
     setHighlightedAssetId(assetId);
@@ -2300,9 +2309,17 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
                             )}
                           </div>
                         </div>
-                        {(grp.suggested_candidates?.length ?? 0) > 0 && (
+                        {(() => {
+                          const grpCands =
+                            grp.suggested_candidates?.length
+                              ? grp.suggested_candidates
+                              : grp.suggested_person
+                              ? [grp.suggested_person]
+                              : [];
+                          if (grpCands.length === 0) return null;
+                          return (
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {(grp.suggested_candidates ?? []).map((cand, cIdx) => {
+                            {grpCands.map((cand, cIdx) => {
                               const badgeCls =
                                 cand.confidence === 'high'
                                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/40 dark:text-emerald-300'
@@ -2346,7 +2363,8 @@ export const VideoFacePanel: React.FC<VideoFacePanelProps> = ({ summary, theme =
                               );
                             })}
                           </div>
-                        )}
+                          );
+                        })()}
                         <div className="flex items-start gap-1.5">
                           <ImmichPersonAutocomplete
                             value={inputVal}

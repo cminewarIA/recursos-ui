@@ -37,6 +37,9 @@ object WidgetSyncCoordinator {
     @Volatile
     private var lastForegroundPushMs: Long = 0L
 
+    @Volatile
+    private var lastRenderedWidgetV1: com.cminewar.recursoscockpit.data.TelemetrySnapshotV1? = null
+
     private const val MANUAL_COOLDOWN_MS = 3_000L
     private const val FOREGROUND_MIN_INTERVAL_MS = 5_000L
 
@@ -167,7 +170,7 @@ object WidgetSyncCoordinator {
                 return false
             }
 
-            val prevV1 = TelemetrySyncRepository.readCached(appCtx, "default", "widget")
+            val prevV1 = lastRenderedWidgetV1
             val freshV1 = TelemetrySyncRepository.fetchSnapshot(
                 context = appCtx,
                 baseUrl = endpoint.url,
@@ -179,6 +182,7 @@ object WidgetSyncCoordinator {
             if (freshV1 != null && !manual && !freshV1.exceedsWidgetDelta(prevV1)) {
                 return true
             }
+            if (freshV1 != null) lastRenderedWidgetV1 = freshV1
             val (json, isRevoked) = api.fetchWidgetMetrics(endpoint.url)
             if (isRevoked || json == null) {
                 WidgetSnapshotStore.recordFailure(appCtx)

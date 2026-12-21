@@ -107,27 +107,49 @@ class RecursosAdaptiveWidgetProvider : AppWidgetProvider() {
                 Configuration.UI_MODE_NIGHT_YES
             return try {
                 val prefs = SecurePreferences(context)
-                val themeId = prefs.uiThemeId.trim().lowercase(Locale.ROOT).ifBlank { "alethia-matrix" }
-                val catalog = prefs.cachedThemesCatalogJson.trim().takeIf { it.isNotEmpty() }?.let {
-                    parseRemoteThemesCatalog(JSONObject(it))
-                } ?: DEFAULT_ANDROID_THEMES
-                val themeObj = catalog.firstOrNull { it.id == themeId } ?: catalog.firstOrNull()
-                val isDark = when (themeObj?.colorModePolicy?.lowercase(Locale.ROOT)) {
-                    "locked-dark" -> true
-                    "locked-light" -> false
-                    else -> when (prefs.uiTheme) {
-                        "dark" -> true
-                        "light" -> false
-                        else -> sysDark
-                    }
+                val lang = com.cminewar.recursoscockpit.theme.DesignSystemDetector.detect(context)
+                val isOneUi = lang == com.cminewar.recursoscockpit.theme.AndroidDesignLanguage.ONE_UI
+                val isDark = when (prefs.uiTheme) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> sysDark
                 }
-                val palette = when {
-                    themeObj != null && isDark -> themeObj.darkPalette
-                    themeObj != null -> themeObj.lightPalette
-                    isDark -> FALLBACK_DARK_PALETTE
-                    else -> FALLBACK_LIGHT_PALETTE
+                val palette = if (isDark) {
+                    NativeThemePalette(
+                        canvas = if (isOneUi) "#000000" else "#0C0D10",
+                        surface = if (isOneUi) "#1C1C1E" else "#14161B",
+                        surfaceSubtle = if (isOneUi) "#262629" else "#1A1D24",
+                        border = if (isOneUi) "#323236" else "#282C35",
+                        textPrimary = "#F3F4F6",
+                        textSecondary = "#9CA3AF",
+                        accent = if (isOneUi) "#3B9AFF" else "#58A6FF",
+                        accentInk = "#0C0D10",
+                        ok = "#3FB950",
+                        warn = "#D29922",
+                        danger = "#F85149",
+                        chartPrimary = if (isOneUi) "#3B9AFF" else "#58A6FF",
+                        chartSecondary = "#3FB950",
+                        chartTertiary = "#9CA3AF"
+                    )
+                } else {
+                    NativeThemePalette(
+                        canvas = if (isOneUi) "#F2F2F7" else "#F6F7F9",
+                        surface = "#FFFFFF",
+                        surfaceSubtle = if (isOneUi) "#E9E9EF" else "#EEF0F3",
+                        border = if (isOneUi) "#D6D6DC" else "#DCDFE4",
+                        textPrimary = "#111318",
+                        textSecondary = "#5A606B",
+                        accent = if (isOneUi) "#0381FE" else "#1F6FEB",
+                        accentInk = "#FFFFFF",
+                        ok = "#1A7F37",
+                        warn = "#9A6700",
+                        danger = "#CF222E",
+                        chartPrimary = if (isOneUi) "#0381FE" else "#1F6FEB",
+                        chartSecondary = "#1A7F37",
+                        chartTertiary = "#5A606B"
+                    )
                 }
-                palette to "${themeId}:${if (isDark) "dark" else "light"}"
+                palette to "${if (isOneUi) "oneui" else "m3"}:${if (isDark) "dark" else "light"}"
             } catch (_: Exception) {
                 (if (sysDark) FALLBACK_DARK_PALETTE else FALLBACK_LIGHT_PALETTE) to "fallback:${if (sysDark) "dark" else "light"}"
             }

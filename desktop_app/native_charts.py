@@ -91,13 +91,28 @@ def _is_dark_mode():
         return False
 
 
+def _as_rgb_tuple(val, fallback):
+    if isinstance(val, (tuple, list)) and len(val) >= 3:
+        try:
+            return (float(val[0]), float(val[1]), float(val[2]))
+        except (TypeError, ValueError):
+            return fallback
+    if isinstance(val, str):
+        s = val.strip().lstrip("#")
+        if len(s) == 6:
+            try:
+                return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
+            except ValueError:
+                pass
+    return fallback
+
+
 def _semantic_rgb(level="nominal", dark=False):
     if callable(_get_theme_cairo_palette):
         try:
             pal = _get_theme_cairo_palette(dark)
             if level in pal:
-                return pal[level]
-            return pal.get("nominal", (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26))
+                return _as_rgb_tuple(pal[level], (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26))
         except Exception:
             pass
     if level == "critical":
@@ -110,6 +125,8 @@ def _semantic_rgb(level="nominal", dark=False):
         return (0.45, 0.72, 0.99) if dark else (0.14, 0.44, 0.80)
     if level == "secondary":
         return (0.68, 0.56, 0.98) if dark else (0.44, 0.28, 0.78)
+    if level == "surface":
+        return (0.16, 0.16, 0.16) if dark else (1.0, 1.0, 1.0)
     return (0.46, 0.88, 0.56) if dark else (0.11, 0.50, 0.26)
 
 
@@ -122,18 +139,15 @@ def _safe_finite_float(val, default=0.0):
 
 
 def _fg_muted_rgb(dark=False):
+    def_fg = (0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)
+    def_mu = (0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)
     if callable(_get_theme_cairo_palette):
         try:
             pal = _get_theme_cairo_palette(dark)
-            return pal.get("fg", (0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)), pal.get(
-                "muted", (0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)
-            )
+            return _as_rgb_tuple(pal.get("fg"), def_fg), _as_rgb_tuple(pal.get("muted"), def_mu)
         except Exception:
             pass
-    return (
-        ((0.95, 0.96, 0.95) if dark else (0.11, 0.13, 0.12)),
-        ((0.68, 0.72, 0.70) if dark else (0.40, 0.44, 0.42)),
-    )
+    return def_fg, def_mu
 
 
 def _level_for_pct(pct):

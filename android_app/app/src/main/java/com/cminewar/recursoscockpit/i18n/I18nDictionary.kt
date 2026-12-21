@@ -37,6 +37,17 @@ object I18nDictionary {
     // Mantener propiedad de solo lectura por compatibilidad (siempre vacía: idioma 100% del sistema)
     val activeLocaleOverride: String = ""
 
+    /** Devuelve el idioma real del sistema (ISO-2) para peticiones de IA sin override manual. */
+    fun resolveSystemLanguage(context: Context): String {
+        val locales = context.resources.configuration.locales
+        for (i in 0 until locales.size()) {
+            val lang = locales.get(i)?.language.orEmpty().lowercase(Locale.ROOT)
+            if (lang.isNotEmpty()) return if (lang == "nb" || lang == "nn") "no" else lang
+        }
+        val jvmLang = Locale.getDefault().language.orEmpty().lowercase(Locale.ROOT)
+        return jvmLang.ifEmpty { "en" }
+    }
+
     private fun resolveSystemLocale(context: Context, cat: Catalog): String {
         val locales = context.resources.configuration.locales
         for (i in 0 until locales.size()) {

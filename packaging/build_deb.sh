@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 # ==============================================================================
 # Script de Construcción y Firma de Paquete Debian (.deb) para Recursos Cockpit
@@ -43,7 +43,7 @@ chmod 755 "$PKG_DIR/DEBIAN/postinst" "$PKG_DIR/DEBIAN/prerm" "$PKG_DIR/DEBIAN/po
 # Ajustar versión, Replaces y Description dinámico en DEBIAN/control desde ./VERSION
 sed -i "s/^Version:.*/Version: $VERSION/" "$PKG_DIR/DEBIAN/control"
 sed -i "s/^Replaces:.*/Replaces: $PKG_NAME (<< $VERSION)/" "$PKG_DIR/DEBIAN/control"
-sed -i "s/^Description:.*/Description: Recursos Cockpit (v$VERSION) - Panel Unificado y Control DeX/" "$PKG_DIR/DEBIAN/control"
+sed -i "s/^Description:.*/Description: Recursos Cockpit (v$VERSION) - Cliente Nativo Ubuntu (GTK 4 + Libadwaita + DeX USB)/" "$PKG_DIR/DEBIAN/control"
 
 # 2. Copiar módulos 100% nativos GTK 4 / Libadwaita, diccionario CSV, catálogo i18n y VERSION
 cp "$PROJECT_ROOT/desktop_app/recursos_app.py" "$PKG_DIR/usr/lib/$PKG_NAME/recursos_app.py"
@@ -94,8 +94,11 @@ chmod 644 "$PKG_DIR/usr/lib/$PKG_NAME/assets"/*
 
 # Incluir clave pública GPG si existe en packaging/keys o generar keyring antes de empacar
 if [ -f "$SCRIPT_DIR/keys/recursos-cockpit-signing-key.asc" ] && command -v gpg >/dev/null 2>&1; then
-    gpg --dearmor < "$SCRIPT_DIR/keys/recursos-cockpit-signing-key.asc" > "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg" 2>/dev/null || true
-    chmod 644 "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg" 2>/dev/null || true
+    if gpg --dearmor < "$SCRIPT_DIR/keys/recursos-cockpit-signing-key.asc" > "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg" 2>/dev/null && [ -s "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg" ]; then
+        chmod 644 "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg"
+    else
+        rm -f "$PKG_DIR/usr/share/keyrings/recursos-cockpit-archive-keyring.gpg"
+    fi
 fi
 
 # 3. Crear lanzador en /usr/bin/recursos-cockpit

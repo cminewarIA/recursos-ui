@@ -34,9 +34,11 @@ for rel in rels if isinstance(rels, list) else []:
         name = str(a.get("name") or "").lower()
         url = str(a.get("browser_download_url") or "")
         if name.endswith(".apk") and url.startswith("https://"):
-            print(url)
-            raise SystemExit(0)
-' || true)"
+            ver = sys.argv[1].strip() if len(sys.argv) > 1 else ""
+            if not ver or (ver in tag or ver in name):
+                print(url)
+                raise SystemExit(0)
+' "$VERSION" || true)"
     fi
     for cand_url in \
         "$GITHUB_APK_URL" \

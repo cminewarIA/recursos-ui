@@ -46,7 +46,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from dex_controller import DexController
 from native_core import ServerConnectionManager, get_app_version, i18n_t, install_native_log_capture, log_native_event
-from native_theme import NativeThemeEngine, normalize_interface_id
+from native_theme import NativeThemeEngine
 from telemetry_sync import TelemetrySyncClient
 from native_views import (
     DexView,
@@ -89,12 +89,10 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.telemetry_sync = TelemetrySyncClient(profile="full")
         self._v1_conn_state = "offline"
         self._v1_seq = 0
-        self._active_interface_id = normalize_interface_id()
         self._active_shell_kind = None
         self._split_view = None
         self._nav_list = None
         self._nav_rows = {}
-        self._nav_buttons = {}
         self._nav_labels = {}
         self._alerts_count = 0
         self._status_subtitle = "—"
@@ -166,35 +164,13 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
     def _apply_theme_mode(self, mode):
         self._on_appearance_change(color_mode=mode)
 
-    def _on_appearance_change(self, theme_id=None, interface_id=None, color_mode=None, push_remote=True):
+    def _on_appearance_change(self, _theme_id=None, _interface_id=None, color_mode=None, _push_remote=False):
         new_mode = color_mode if color_mode in ("system", "light", "dark") else self.theme_engine.preferred_color_mode
         self.theme_engine.apply_color_mode(new_mode)
         self.conn.set_appearance_pref(color_mode=new_mode)
         if hasattr(self, "view_system"):
             self.view_system.refresh_appearance_selectors()
         self.queue_draw()
-        if push_remote and self._is_authenticated:
-            self._appearance_lock_until = time.monotonic() + 3.5
-
-            def _push():
-                self.conn.push_ui_appearance(color_mode=new_mode)
-
-            threading.Thread(target=_push, daemon=True).start()
-
-    def _apply_remote_appearance_if_newer(self, app_data):
-        if not isinstance(app_data, dict) or time.monotonic() < self._appearance_lock_until:
-            return
-        try:
-            remote_ts = int(app_data.get("updated_at") or 0)
-        except Exception:
-            remote_ts = 0
-        if remote_ts <= 0 or remote_ts <= int(self.conn.ui_appearance_updated_at or 0):
-            return
-        cm = str(app_data.get("color_mode") or self.theme_engine.preferred_color_mode).strip().lower()
-        if cm not in ("system", "light", "dark"):
-            cm = self.theme_engine.preferred_color_mode
-        self.conn.set_appearance_pref(color_mode=cm, updated_at=remote_ts)
-        self._on_appearance_change(color_mode=cm, push_remote=False)
 
     def show_toast(self, message):
         def _do():
@@ -341,7 +317,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self.main_shell_host.set_vexpand(True)
         self.root_stack.add_named(self.main_shell_host, "main")
 
-        self._rebuild_interface_shell(self._active_interface_id)
+        self._rebuild_interface_shell()
 
     def _detach_content_stack(self):
         parent = self.content_stack.get_parent()
@@ -460,11 +436,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             cur_row = self._nav_list.get_selected_row()
             if cur_row is not self._nav_rows[nav_id]:
                 self._nav_list.select_row(self._nav_rows[nav_id])
-        for nid, btn in self._nav_buttons.items():
-            if nid == nav_id:
-                btn.add_css_class("cockpit-nav-active")
-            else:
-                btn.remove_css_class("cockpit-nav-active")
 
     def refresh_i18n(self):
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
@@ -593,7 +564,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             ("Sistema · Consola y Fallos", "Consola 24h filtrable, fallos, IA y terminal VTE 4", "sistema", "console", None),
             ("Sistema · Logs de Apps Nativas", "Registros enviados desde Ubuntu, Android y TV", "sistema", "native-logs", None),
             ("Sistema · Manual Nativo", "Guía completa con buscador", "sistema", "manual", None),
-            ("Sistema · Preferencias", "Tema GNOME, idioma OTA y nodos", "sistema", "prefs", None),
+            ("Sistema · Preferencias", "Esquema claro/oscuro/sistema (idioma automático) y nodos", "sistema", "prefs", None),
             ("Samsung DeX USB", "Proyección de escritorio USB nativa (scrcpy + UHID)", "dex", None, None),
         ]
 
@@ -844,12 +815,18 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         self._is_fetching = True
 
         def _worker():
-            snap, v1_state = self.telemetry_sync.fetch_snapshot(
-                self.conn.active_url,
-                headers=self.conn._headers(),
-                force=force,
-            )
-            data, code = self.conn.fetch_metrics()
+            try:
+                snap, v1_state = self.telemetry_sync.fetch_snapshot(
+                    self.conn.active_url,
+                    headers=self.conn._build_auth_headers(),
+                    force=force,
+                )
+            except Exception:
+                snap, v1_state = None, "offline"
+            try:
+                data, code = self.conn.fetch_metrics()
+            except Exception:
+                data, code = None, 0
             return data, code, snap, v1_state
 
         def _done(res):
@@ -876,8 +853,6 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
             seq_tag = f" · #{self._v1_seq}" if self._v1_seq > 0 else ""
             self._status_subtitle = f"{self.conn.connection_mode} · {self._v1_conn_state.upper()}{seq_tag} · {self.conn.active_url}"
             self.content_title.set_subtitle(self._status_subtitle)
-            if isinstance(data.get("ui_appearance"), dict):
-                self._apply_remote_appearance_if_newer(data["ui_appearance"])
 
             sys_errs = data.get("system_errors_summary") or data.get("system_errors") or {}
             err_cnt = int(sys_errs.get("total_errors") or sys_errs.get("total") or 0)

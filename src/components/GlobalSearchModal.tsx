@@ -386,7 +386,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       setSelectedIndex((prev) => (prev - 1 + filteredItems.length) % Math.max(1, filteredItems.length));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const chosen = filteredItems[selectedIndex];
+      const safeIdx = Math.min(Math.max(0, selectedIndex), Math.max(0, filteredItems.length - 1));
+      const chosen = filteredItems[safeIdx];
       if (chosen) {
         onNavigate(chosen.tab, chosen.subTab);
         onClose();

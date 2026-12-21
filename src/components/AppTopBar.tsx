@@ -96,19 +96,19 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
   }, []);
 
   const hardwareItems: MenuEntry[] = [
-    { id: 'cpu', label: t('equipment.tabs.cpu'), tab: 'equipo', subTab: 'cpu', icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: 'ram', label: t('equipment.tabs.ram'), tab: 'equipo', subTab: 'ram', icon: <Activity className="h-3.5 w-3.5" /> },
-    { id: 'gpu', label: t('equipment.tabs.gpu'), tab: 'equipo', subTab: 'gpu', icon: <Monitor className="h-3.5 w-3.5" /> },
-    { id: 'storage', label: t('equipment.tabs.storage'), tab: 'equipo', subTab: 'storage', icon: <HardDrive className="h-3.5 w-3.5" /> },
+    { id: 'cpu', label: t('hardware.cpu.title'), tab: 'equipo', subTab: 'cpu', icon: <Cpu className="h-3.5 w-3.5" /> },
+    { id: 'ram', label: t('hardware.ram.short_title'), tab: 'equipo', subTab: 'ram', icon: <Activity className="h-3.5 w-3.5" /> },
+    { id: 'gpu', label: t('hardware.gpu.short_title'), tab: 'equipo', subTab: 'gpu', icon: <Monitor className="h-3.5 w-3.5" /> },
+    { id: 'storage', label: t('hardware.storage.title'), tab: 'equipo', subTab: 'storage', icon: <HardDrive className="h-3.5 w-3.5" /> },
   ];
 
   const networkItems: MenuEntry[] = [
-    { id: 'home', label: t('network.tabs.home'), tab: 'red', subTab: 'home', icon: <Wifi className="h-3.5 w-3.5" /> },
-    { id: 'traffic', label: t('network.tabs.traffic'), tab: 'red', subTab: 'traffic', icon: <Activity className="h-3.5 w-3.5" /> },
-    { id: 'map', label: t('network.tabs.map'), tab: 'red', subTab: 'map', icon: <Server className="h-3.5 w-3.5" /> },
-    { id: 'speedtest', label: t('network.tabs.speedtest'), tab: 'red', subTab: 'speedtest', icon: <RefreshCw className="h-3.5 w-3.5" /> },
-    { id: 'security', label: t('network.tabs.security'), tab: 'red', subTab: 'security', icon: <Shield className="h-3.5 w-3.5" /> },
-    { id: 'dns', label: t('network.tabs.dns'), tab: 'red', subTab: 'dns', icon: <Server className="h-3.5 w-3.5" /> },
+    { id: 'home', label: t('network.subtabs.home'), tab: 'red', subTab: 'home', icon: <Wifi className="h-3.5 w-3.5" /> },
+    { id: 'traffic', label: t('network.subtabs.traffic'), tab: 'red', subTab: 'traffic', icon: <Activity className="h-3.5 w-3.5" /> },
+    { id: 'map', label: t('network.subtabs.map'), tab: 'red', subTab: 'map', icon: <Server className="h-3.5 w-3.5" /> },
+    { id: 'speedtest', label: t('network.subtabs.speedtest'), tab: 'red', subTab: 'speedtest', icon: <RefreshCw className="h-3.5 w-3.5" /> },
+    { id: 'security', label: t('network.subtabs.security'), tab: 'red', subTab: 'security', icon: <Shield className="h-3.5 w-3.5" /> },
+    { id: 'dns', label: t('network.subtabs.dns'), tab: 'red', subTab: 'dns', icon: <Server className="h-3.5 w-3.5" /> },
   ];
 
   const programItems: MenuEntry[] = [
@@ -128,7 +128,10 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
     { id: 'updates', label: t('more.subtabs.updates'), tab: 'mas', subTab: 'updates', icon: <RefreshCw className="h-3.5 w-3.5" /> },
     { id: 'manual', label: t('more.subtabs.manual'), tab: 'mas', subTab: 'manual', icon: <Activity className="h-3.5 w-3.5" /> },
     ...(isUbuntuNative
-      ? [{ id: 'ubuntu', label: 'Ubuntu', tab: 'mas' as MainTabId, subTab: 'ubuntu', icon: <Laptop className="h-3.5 w-3.5" /> }]
+      ? [
+          { id: 'dex', label: t('more.subtabs.dex', undefined, 'DeX USB'), tab: 'mas' as MainTabId, subTab: 'dex', icon: <Monitor className="h-3.5 w-3.5" /> },
+          { id: 'ubuntu', label: 'Ubuntu', tab: 'mas' as MainTabId, subTab: 'ubuntu', icon: <Laptop className="h-3.5 w-3.5" /> },
+        ]
       : []),
   ];
 
