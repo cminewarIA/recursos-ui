@@ -282,6 +282,7 @@ fun CockpitDashboard(
             GlobalSearchHit("Bot de Telegram", "Programas · Mensajes, avisos y lista blanca", "Vista", 3, "telegram"),
             GlobalSearchHit("Actualizaciones y Versiones", "Sistema · Web, GitHub, Ubuntu y Android", "Vista", 4, "updates"),
             GlobalSearchHit("Dispositivos Certificados", "Sistema · Renombrar y revocar accesos", "Vista", 4, "certs"),
+            GlobalSearchHit("Credenciales y Bloqueo", "Sistema · Router Asus, Pi-hole e IA", "Vista", 4, "credentials"),
             GlobalSearchHit("Consola en Vivo y Fallos IA", "Sistema · Logs 24h y diagnóstico IA", "Vista", 4, "console"),
             GlobalSearchHit("Logs de Apps Nativas", "Sistema · Registros Ubuntu, Android y TV", "Vista", 4, "native-logs"),
             GlobalSearchHit("Manual y Ajustes", "Sistema · Tema, idioma OTA y servidor", "Vista", 4, "prefs")
@@ -543,6 +544,7 @@ fun CockpitDashboard(
                                 lanRxHistory = lanRxHistory,
                                 lanTxHistory = lanTxHistory,
                                 initialSearchFilter = forwardedSearchQuery,
+                                onOpenCredentials = { navigateToSection(4, "credentials") },
                                 isDark = isDarkTheme,
                                 onToast = showToast
                             )

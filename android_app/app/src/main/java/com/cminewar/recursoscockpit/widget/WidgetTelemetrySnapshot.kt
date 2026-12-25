@@ -191,10 +191,11 @@ data class WidgetTelemetrySnapshot(
             val ramTotal = ramObj?.optLong("total_bytes", 0L)?.coerceAtLeast(0L) ?: 0L
             val zramActive = ramObj?.optBoolean("zram_active", false) == true
 
-            val lanRx = (netObj?.optDouble("lan_rx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0)
-            val lanTx = (netObj?.optDouble("lan_tx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0)
-            val wanRx = (netObj?.optDouble("wan_rx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0)
-            val wanTx = (netObj?.optDouble("wan_tx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0)
+            val routerAvail = wsObj?.optBoolean("router_wan_available", false) == true
+            val lanRx = if (routerAvail) (wsObj?.optDouble("router_lan_rx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0) else 0.0
+            val lanTx = if (routerAvail) (wsObj?.optDouble("router_lan_tx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0) else 0.0
+            val wanRx = if (routerAvail) (wsObj?.optDouble("router_wan_rx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0) else 0.0
+            val wanTx = if (routerAvail) (wsObj?.optDouble("router_wan_tx_bytes_sec", 0.0) ?: 0.0).coerceAtLeast(0.0) else 0.0
 
             var lanLat = netObj?.optFloatOrNull("lan_latency_ms")
             var wanLat = netObj?.optFloatOrNull("wan_latency_ms")

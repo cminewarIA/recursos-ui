@@ -31,6 +31,8 @@ nic_history_2h.json
 .admin_master_key
 .mtls_ca/
 .router_credentials.json
+.system_credentials.vault
+.system_credentials.vault.tmp
 auto_install_config.json
 .system_logs_ack.json
 custom_logos.json

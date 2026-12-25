@@ -216,6 +216,7 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
         ram_s = snap.get("ram") if isinstance(snap.get("ram"), dict) else {}
         net_s = snap.get("net") if isinstance(snap.get("net"), dict) else {}
         disks_s = snap.get("disks") if isinstance(snap.get("disks"), list) else []
+        wifi_sum_s = snap.get("wifi_summary") if isinstance(snap.get("wifi_summary"), dict) else {}
         hist_s = snap.get("history") if isinstance(snap.get("history"), dict) else {}
         hist_ts = hist_s.get("epoch_ts") if isinstance(hist_s.get("epoch_ts"), list) else []
 
@@ -262,12 +263,11 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
             disk_total_b += int(d.get("total") if d.get("total") is not None else (d.get("total_bytes") or 0))
         disk_pct = round(max(0.0, min(100.0, (disk_used_b * 100.0 / disk_total_b))), 1) if disk_total_b > 0 else None
 
-        _lan_rx_raw = net_s.get("lan_rx_bytes_sec") if net_s.get("lan_rx_bytes_sec") is not None else net_s.get("rx_bytes_sec")
-        _lan_tx_raw = net_s.get("lan_tx_bytes_sec") if net_s.get("lan_tx_bytes_sec") is not None else net_s.get("tx_bytes_sec")
-        lan_rx_bps = max(0, int(float(_lan_rx_raw if _lan_rx_raw is not None else 0.0) * 8))
-        lan_tx_bps = max(0, int(float(_lan_tx_raw if _lan_tx_raw is not None else 0.0) * 8))
-        wan_rx_bps = max(0, int(float(net_s.get("wan_rx_bytes_sec") if net_s.get("wan_rx_bytes_sec") is not None else 0.0) * 8))
-        wan_tx_bps = max(0, int(float(net_s.get("wan_tx_bytes_sec") if net_s.get("wan_tx_bytes_sec") is not None else 0.0) * 8))
+        router_avail_v1 = bool(wifi_sum_s.get("router_wan_available"))
+        lan_rx_bps = max(0, int(float(wifi_sum_s.get("router_lan_rx_bytes_sec") or 0.0) * 8)) if router_avail_v1 else 0
+        lan_tx_bps = max(0, int(float(wifi_sum_s.get("router_lan_tx_bytes_sec") or 0.0) * 8)) if router_avail_v1 else 0
+        wan_rx_bps = max(0, int(float(wifi_sum_s.get("router_wan_rx_bytes_sec") or 0.0) * 8)) if router_avail_v1 else 0
+        wan_tx_bps = max(0, int(float(wifi_sum_s.get("router_wan_tx_bytes_sec") or 0.0) * 8)) if router_avail_v1 else 0
         eff_rx_bps = wan_rx_bps if wan_rx_bps > 0 else lan_rx_bps
         eff_tx_bps = wan_tx_bps if wan_tx_bps > 0 else lan_tx_bps
 
@@ -285,26 +285,9 @@ def _build_canonical_telemetry_v1(bucket_profile="full", host_id_req=None):
                     except (TypeError, ValueError):
                         pass
 
-        # Interfaz primaria detectada dinámicamente (soporta interfaces_list y dict interfaces)
-        primary_iface = "auto"
-        iface_up = bool(eff_rx_bps > 0 or eff_tx_bps > 0 or net_s.get("link_up", True))
-        raw_ifaces_list = net_s.get("interfaces_list")
-        if isinstance(raw_ifaces_list, list):
-            ifaces = raw_ifaces_list
-        elif isinstance(net_s.get("interfaces"), list):
-            ifaces = net_s.get("interfaces")
-        elif isinstance(net_s.get("interfaces"), dict):
-            ifaces = list(net_s.get("interfaces").values())
-        else:
-            ifaces = []
-        for itf in ifaces:
-            if not isinstance(itf, dict):
-                continue
-            iname = str(itf.get("name") or itf.get("iface") or "").strip()
-            if iname and not iname.startswith("lo") and itf.get("is_up", True):
-                primary_iface = iname
-                iface_up = True
-                break
+        # Interfaz/origen centralizado exclusivamente en Router Asus
+        primary_iface = str(wifi_sum_s.get("router_model") or "asus-router").strip() or "asus-router"
+        iface_up = bool(wifi_sum_s.get("router_online", False))
 
         hw_vals = [cpu_pct, ram_pct] + ([gpu_pct] if gpu_pct is not None else [])
         hw_avg = round(sum(hw_vals) / len(hw_vals), 1)
@@ -880,6 +863,17 @@ def _save_router_credentials_vault(ip_val, user_val, pass_val, port_val=22):
         ROUTER_CREDS_ENCRYPTED = True
         ROUTER_CREDS_DECRYPT_FAILED = False
         _reset_router_ssh_session()
+    try:
+        with SYSTEM_CREDS_LOCK:
+            SYSTEM_CREDENTIALS_STATE["router"].update({
+                "router_ip": clean_ip,
+                "router_user": clean_user,
+                "router_pass": clean_pass,
+                "router_port": clean_port,
+            })
+            _persist_system_credentials_vault_locked()
+    except Exception:
+        pass
     with METRICS_LOCK:
         _invalidate_metrics_bytes_cache()
     return True, ""
@@ -900,9 +894,592 @@ def _clear_router_credentials_vault():
         ROUTER_CREDS_ENCRYPTED = False
         ROUTER_CREDS_DECRYPT_FAILED = False
         _reset_router_ssh_session()
+    try:
+        with SYSTEM_CREDS_LOCK:
+            SYSTEM_CREDENTIALS_STATE["router"].update({
+                "router_ip": ROUTER_IP,
+                "router_user": ROUTER_USER,
+                "router_pass": ROUTER_PASS,
+                "router_port": ROUTER_SSH_PORT,
+            })
+            _persist_system_credentials_vault_locked()
+    except Exception:
+        pass
     with METRICS_LOCK:
         _invalidate_metrics_bytes_cache()
     return True
+
+# ==============================================================================
+# Bóveda Unificada de Credenciales (.system_credentials.vault) + Bloqueo Edición
+# ==============================================================================
+_SYSTEM_VAULT_AAD = b"recursos-system-credentials-vault-v1"
+SYSTEM_VAULT_FILE = os.path.join(BASE_DIR, ".system_credentials.vault")
+SYSTEM_CREDS_LOCK = threading.Lock()
+_PIHOLE_API_SID_CACHE = {"url": "", "sid": "", "ts": 0.0}
+_PIHOLE_API_SID_LOCK = threading.Lock()
+
+def _default_system_credentials_state():
+    return {
+        "router": {
+            "router_ip": ROUTER_IP or "",
+            "router_port": int(ROUTER_SSH_PORT or 22),
+            "router_user": ROUTER_USER or "",
+            "router_pass": ROUTER_PASS or "",
+        },
+        "pihole": {
+            "pihole_mode": "local_db",
+            "pihole_url": "",
+            "pihole_password": "",
+            "pihole_db_path": "/etc/pihole/pihole-FTL.db",
+            "pihole_gravity_path": "/etc/pihole/gravity.db",
+            "pihole_custom_list_path": "/etc/pihole/custom.list",
+        },
+        "services": {
+            "gemini_api_key": "",
+            "immich_url": "",
+            "immich_api_key": "",
+            "duckdns_domain": "",
+            "duckdns_token": "",
+            "telegram_bot_token": "",
+        },
+        "edit_locked": False,
+        "edit_locked_at": 0.0,
+        "edit_locked_by": "",
+    }
+
+SYSTEM_CREDENTIALS_STATE = _default_system_credentials_state()
+SYSTEM_CREDS_ENCRYPTED = False
+SYSTEM_CREDS_DECRYPT_FAILED = False
+
+def _encrypt_system_vault_dict(payload):
+    if AESGCM is None or not isinstance(payload, dict):
+        return {}
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    iterations = 200000
+    key = hashlib.pbkdf2_hmac("sha256", _get_router_vault_secret(), salt, iterations, dklen=32)
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, raw, _SYSTEM_VAULT_AAD)
+    return {
+        "encrypted": True,
+        "version": 1,
+        "cipher": "AES-256-GCM",
+        "kdf": "PBKDF2-HMAC-SHA256",
+        "iterations": iterations,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+def _decrypt_system_vault_dict(enc_data):
+    if AESGCM is None or not isinstance(enc_data, dict):
+        return {}
+    try:
+        salt = base64.b64decode(str(enc_data.get("salt", "")))
+        nonce = base64.b64decode(str(enc_data.get("nonce", "")))
+        ciphertext = base64.b64decode(str(enc_data.get("ciphertext", "")))
+        iterations = int(enc_data.get("iterations", 200000))
+        key = hashlib.pbkdf2_hmac("sha256", _get_router_vault_secret(), salt, iterations, dklen=32)
+        raw = AESGCM(key).decrypt(nonce, ciphertext, _SYSTEM_VAULT_AAD)
+        decoded = json.loads(raw.decode("utf-8"))
+        return decoded if isinstance(decoded, dict) else {}
+    except Exception:
+        return {}
+
+def _persist_system_credentials_vault_locked():
+    """Persiste SYSTEM_CREDENTIALS_STATE cifrado con AES-256-GCM (0600). Requiere SYSTEM_CREDS_LOCK."""
+    global SYSTEM_CREDS_ENCRYPTED
+    if AESGCM is None:
+        return False, "Módulo criptográfico AES-256-GCM no disponible en Python."
+    enc_blob = _encrypt_system_vault_dict(SYSTEM_CREDENTIALS_STATE)
+    tmp_file = f"{SYSTEM_VAULT_FILE}.tmp"
+    fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as wf:
+        json.dump(enc_blob, wf, indent=2)
+    os.chmod(tmp_file, 0o600)
+    os.replace(tmp_file, SYSTEM_VAULT_FILE)
+    SYSTEM_CREDS_ENCRYPTED = True
+    return True, ""
+
+def _sync_router_globals_from_vault_locked():
+    global ROUTER_IP, ROUTER_USER, ROUTER_PASS, ROUTER_SSH_PORT, ROUTER_CREDS_ENCRYPTED, ROUTER_CREDS_DECRYPT_FAILED
+    r_sec = SYSTEM_CREDENTIALS_STATE.get("router") or {}
+    r_ip = str(r_sec.get("router_ip") or "").strip()
+    r_user = str(r_sec.get("router_user") or "").strip()
+    r_pass = str(r_sec.get("router_pass") or "")
+    r_port = _normalize_router_port(r_sec.get("router_port", 22))
+    with ROUTER_CREDS_LOCK:
+        ROUTER_IP = r_ip
+        ROUTER_USER = r_user
+        ROUTER_PASS = r_pass
+        ROUTER_SSH_PORT = r_port
+        if r_ip and r_user and r_pass:
+            ROUTER_CREDS_ENCRYPTED = True
+            ROUTER_CREDS_DECRYPT_FAILED = False
+        _reset_router_ssh_session()
+
+def _load_system_credentials_vault():
+    global SYSTEM_CREDENTIALS_STATE, SYSTEM_CREDS_ENCRYPTED, SYSTEM_CREDS_DECRYPT_FAILED
+    state = _default_system_credentials_state()
+    if os.path.isfile(SYSTEM_VAULT_FILE):
+        try:
+            with open(SYSTEM_VAULT_FILE, "r", encoding="utf-8") as f:
+                raw_blob = json.load(f)
+            if isinstance(raw_blob, dict) and raw_blob.get("encrypted") is True:
+                dec = _decrypt_system_vault_dict(raw_blob)
+                if dec:
+                    for sec in ("router", "pihole", "services"):
+                        if isinstance(dec.get(sec), dict):
+                            state[sec].update(dec[sec])
+                    state["edit_locked"] = bool(dec.get("edit_locked", False))
+                    state["edit_locked_at"] = float(dec.get("edit_locked_at") or 0.0)
+                    state["edit_locked_by"] = str(dec.get("edit_locked_by") or "")
+                    SYSTEM_CREDS_ENCRYPTED = True
+                    SYSTEM_CREDS_DECRYPT_FAILED = False
+                else:
+                    SYSTEM_CREDS_DECRYPT_FAILED = True
+        except Exception:
+            SYSTEM_CREDS_DECRYPT_FAILED = True
+    else:
+        # Migración automática sin pérdida desde .router_credentials.json si ya existe
+        if ROUTER_IP and ROUTER_USER and ROUTER_PASS:
+            state["router"] = {
+                "router_ip": ROUTER_IP,
+                "router_port": int(ROUTER_SSH_PORT or 22),
+                "router_user": ROUTER_USER,
+                "router_pass": ROUTER_PASS,
+            }
+            SYSTEM_CREDS_ENCRYPTED = bool(ROUTER_CREDS_ENCRYPTED)
+    with SYSTEM_CREDS_LOCK:
+        SYSTEM_CREDENTIALS_STATE = state
+        # Normalizar modo Pi-hole
+        mode_v = str(SYSTEM_CREDENTIALS_STATE["pihole"].get("pihole_mode") or "local_db").strip().lower()
+        if mode_v not in ("local_db", "remote_api", "hybrid"):
+            SYSTEM_CREDENTIALS_STATE["pihole"]["pihole_mode"] = "local_db"
+        if not str(SYSTEM_CREDENTIALS_STATE["pihole"].get("pihole_db_path") or "").strip():
+            SYSTEM_CREDENTIALS_STATE["pihole"]["pihole_db_path"] = "/etc/pihole/pihole-FTL.db"
+        if not str(SYSTEM_CREDENTIALS_STATE["pihole"].get("pihole_gravity_path") or "").strip():
+            SYSTEM_CREDENTIALS_STATE["pihole"]["pihole_gravity_path"] = "/etc/pihole/gravity.db"
+        if not str(SYSTEM_CREDENTIALS_STATE["pihole"].get("pihole_custom_list_path") or "").strip():
+            SYSTEM_CREDENTIALS_STATE["pihole"]["pihole_custom_list_path"] = "/etc/pihole/custom.list"
+        if os.path.isfile(SYSTEM_VAULT_FILE) and not SYSTEM_CREDS_DECRYPT_FAILED:
+            _sync_router_globals_from_vault_locked()
+
+_load_system_credentials_vault()
+
+def _get_vault_service_value(field_name):
+    with SYSTEM_CREDS_LOCK:
+        return str((SYSTEM_CREDENTIALS_STATE.get("services") or {}).get(field_name) or "").strip()
+
+def _get_pihole_paths():
+    with SYSTEM_CREDS_LOCK:
+        ph = SYSTEM_CREDENTIALS_STATE.get("pihole") or {}
+        mode = str(ph.get("pihole_mode") or "local_db").strip().lower()
+        if mode not in ("local_db", "remote_api", "hybrid"):
+            mode = "local_db"
+        return {
+            "mode": mode,
+            "url": str(ph.get("pihole_url") or "").strip().rstrip("/"),
+            "password": str(ph.get("pihole_password") or ""),
+            "db_path": str(ph.get("pihole_db_path") or "/etc/pihole/pihole-FTL.db").strip() or "/etc/pihole/pihole-FTL.db",
+            "gravity_path": str(ph.get("pihole_gravity_path") or "/etc/pihole/gravity.db").strip() or "/etc/pihole/gravity.db",
+            "custom_list_path": str(ph.get("pihole_custom_list_path") or "/etc/pihole/custom.list").strip() or "/etc/pihole/custom.list",
+        }
+
+def _pihole_v6_get_sid(url, password, force_refresh=False):
+    base_url = str(url or "").strip().rstrip("/")
+    if not base_url:
+        return "", "URL de Pi-hole no configurada."
+    now = time.time()
+    with _PIHOLE_API_SID_LOCK:
+        if (
+            not force_refresh
+            and _PIHOLE_API_SID_CACHE.get("url") == base_url
+            and _PIHOLE_API_SID_CACHE.get("sid")
+            and (now - float(_PIHOLE_API_SID_CACHE.get("ts") or 0.0)) < 900.0
+        ):
+            return str(_PIHOLE_API_SID_CACHE["sid"]), ""
+    try:
+        resp = requests.post(
+            f"{base_url}/api/auth",
+            json={"password": str(password or "")},
+            timeout=5.0,
+            verify=False,
+        )
+        if resp.status_code == 200:
+            j = resp.json() if resp.content else {}
+            sess = j.get("session") if isinstance(j.get("session"), dict) else {}
+            sid = str(sess.get("sid") or j.get("sid") or "").strip()
+            if sid:
+                with _PIHOLE_API_SID_LOCK:
+                    _PIHOLE_API_SID_CACHE.update({"url": base_url, "sid": sid, "ts": now})
+                return sid, ""
+            if sess.get("valid") is True:
+                return "", ""
+        if resp.status_code in (401, 403):
+            return "", "Autenticación rechazada por Pi-hole API v6 (contraseña incorrecta)."
+        return "", f"Pi-hole /api/auth respondió HTTP {resp.status_code}."
+    except Exception as exc:
+        return "", f"No se pudo conectar con Pi-hole API ({str(exc)[:140]})."
+
+def _pihole_v6_request(path_suffix, url="", password="", timeout=6.0):
+    cfg = _get_pihole_paths()
+    base_url = (str(url or "").strip().rstrip("/")) or cfg["url"]
+    pw = password if url else cfg["password"]
+    if not base_url:
+        return None, "URL de Pi-hole no configurada."
+    sid, err = _pihole_v6_get_sid(base_url, pw)
+    if err and not sid:
+        return None, err
+    headers = {"X-FTL-SID": sid} if sid else {}
+    target = f"{base_url}{path_suffix}"
+    try:
+        resp = requests.get(target, headers=headers, timeout=timeout, verify=False)
+        if resp.status_code == 401 and sid:
+            sid, err2 = _pihole_v6_get_sid(base_url, pw, force_refresh=True)
+            if err2:
+                return None, err2
+            headers = {"X-FTL-SID": sid} if sid else {}
+            resp = requests.get(target, headers=headers, timeout=timeout, verify=False)
+        if resp.status_code == 200:
+            return resp.json(), ""
+        return None, f"Pi-hole API {path_suffix} devolvió HTTP {resp.status_code}."
+    except Exception as exc:
+        return None, str(exc)[:160]
+
+def _read_pihole_api_catalog(url="", password=""):
+    data, err = _pihole_v6_request("/api/network/devices?max_devices=2000", url=url, password=password, timeout=6.0)
+    if err or not isinstance(data, dict):
+        return {}
+    friendly_names = load_device_friendly_names()
+    catalog = {}
+    for row in (data.get("devices") or []):
+        if not isinstance(row, dict):
+            continue
+        mac = str(row.get("hwaddr") or "").strip().upper()
+        if not mac or mac in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+            continue
+        ips = row.get("ips") or []
+        best_ip = ""
+        best_name = ""
+        for ip_entry in ips:
+            if isinstance(ip_entry, dict):
+                cand_ip = str(ip_entry.get("ip") or "").strip()
+                cand_name = str(ip_entry.get("name") or "").strip()
+                if cand_ip and _is_lan_ipv4(cand_ip) and not best_ip:
+                    best_ip = cand_ip
+                if cand_name and not best_name:
+                    best_name = cand_name
+        vendor = str(row.get("macVendor") or "").strip()
+        first_seen = int(row.get("firstSeen") or 0)
+        last_query = int(row.get("lastQuery") or 0)
+        num_queries = int(row.get("numQueries") or 0)
+        catalog[mac] = {
+            "mac": mac,
+            "ip": best_ip,
+            "name": friendly_names.get(mac) or best_name or vendor or best_ip or mac,
+            "vendor": vendor,
+            "iface": str(row.get("interface") or "").strip(),
+            "first_seen_ts": first_seen,
+            "last_seen_ts": max(last_query, first_seen),
+            "last_query_ts": last_query,
+            "pihole_queries": num_queries,
+        }
+    return catalog
+
+def _test_pihole_connection(mode=None, url=None, password=None, db_path=None):
+    cfg = _get_pihole_paths()
+    m = str(mode or cfg["mode"] or "local_db").strip().lower()
+    if m not in ("local_db", "remote_api", "hybrid"):
+        m = "local_db"
+    u = str(url if url is not None else cfg["url"]).strip().rstrip("/")
+    pw = str(password if password else cfg["password"])
+    dbp = str(db_path if db_path is not None else cfg["db_path"]).strip() or "/etc/pihole/pihole-FTL.db"
+
+    local_err = ""
+    if m in ("local_db", "hybrid"):
+        if os.path.isfile(dbp):
+            conn = None
+            try:
+                conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
+                dev_cnt = int((conn.execute("SELECT count(*) FROM network;").fetchone() or [0])[0] or 0)
+                q_today = int((conn.execute("SELECT count(*) FROM query_storage WHERE timestamp >= strftime('%s', 'now', 'start of day');").fetchone() or [0])[0] or 0)
+                return {
+                    "ok": True,
+                    "mode_used": "local_db",
+                    "devices_count": dev_cnt,
+                    "queries_today": q_today,
+                    "message": f"Pi-hole SQLite local legible ({dev_cnt} dispositivos, {q_today} consultas hoy).",
+                }
+            except Exception as exc:
+                local_err = f"Error leyendo SQLite local ({str(exc)[:140]})."
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        else:
+            local_err = f"Base SQLite no encontrada en {dbp}."
+        if m == "local_db":
+            return {"ok": False, "mode_used": "local_db", "devices_count": 0, "queries_today": 0, "message": local_err, "error": local_err}
+
+    if m in ("remote_api", "hybrid") and u:
+        stats, err = _pihole_v6_request("/api/stats/summary", url=u, password=pw, timeout=6.0)
+        if not err and isinstance(stats, dict):
+            q_obj = stats.get("queries") if isinstance(stats.get("queries"), dict) else {}
+            c_obj = stats.get("clients") if isinstance(stats.get("clients"), dict) else {}
+            q_today = int(q_obj.get("total") or 0)
+            dev_cnt = int(c_obj.get("total") or 0)
+            return {
+                "ok": True,
+                "mode_used": "remote_api",
+                "devices_count": dev_cnt,
+                "queries_today": q_today,
+                "message": f"Pi-hole API v6 conectado ({dev_cnt} clientes, {q_today} consultas).",
+            }
+        msg = err or "No se pudo consultar Pi-hole API v6."
+        if local_err:
+            msg = f"{local_err} · {msg}"
+        return {"ok": False, "mode_used": "remote_api", "devices_count": 0, "queries_today": 0, "message": msg, "error": msg}
+
+    msg = local_err or "Configura una ruta SQLite local o una URL de Pi-hole API v6."
+    return {"ok": False, "mode_used": m, "devices_count": 0, "queries_today": 0, "message": msg, "error": msg}
+
+def _build_system_credentials_public_status():
+    with SYSTEM_CREDS_LOCK:
+        st = SYSTEM_CREDENTIALS_STATE
+        r_sec = st.get("router") or {}
+        ph_sec = st.get("pihole") or {}
+        sv_sec = st.get("services") or {}
+        edit_locked = bool(st.get("edit_locked", False))
+        edit_locked_at = float(st.get("edit_locked_at") or 0.0)
+        edit_locked_by = str(st.get("edit_locked_by") or "")
+        enc_flag = bool(SYSTEM_CREDS_ENCRYPTED or ROUTER_CREDS_ENCRYPTED)
+        dec_fail = bool(SYSTEM_CREDS_DECRYPT_FAILED or ROUTER_CREDS_DECRYPT_FAILED)
+
+    with ROUTER_CREDS_LOCK:
+        r_ip = str(ROUTER_IP or r_sec.get("router_ip") or "").strip()
+        r_port = int(ROUTER_SSH_PORT or r_sec.get("router_port") or 22)
+        r_user = str(ROUTER_USER or r_sec.get("router_user") or "").strip()
+        r_has_pass = bool(ROUTER_PASS or r_sec.get("router_pass"))
+        r_last_err = str(ROUTER_SSH_LAST_ERROR or "")
+
+    with WIFI_LOCK:
+        w_sum = dict(WIFI_CACHE.get("summary") or {})
+    router_online = bool(w_sum.get("router_wan_available") or ((w_sum.get("sources_status") or {}).get("asus") or {}).get("available"))
+    router_model = str(w_sum.get("router_model") or "")
+
+    ph_db_path = str(ph_sec.get("pihole_db_path") or "/etc/pihole/pihole-FTL.db").strip()
+    ph_mode = str(ph_sec.get("pihole_mode") or "local_db").strip().lower()
+    ph_url = str(ph_sec.get("pihole_url") or "").strip()
+    ph_has_pw = bool(ph_sec.get("pihole_password"))
+    ph_db_exists = os.path.isfile(ph_db_path)
+    ph_status = ((w_sum.get("sources_status") or {}).get("pihole") or {})
+    with SECURITY_LOCK:
+        ph_sec_info = dict((SECURITY_CACHE.get("pihole") or {}))
+    ph_online = bool(ph_sec_info.get("online") or ph_status.get("available"))
+
+    return {
+        "ok": True,
+        "encrypted": enc_flag,
+        "edit_locked": edit_locked,
+        "edit_locked_at": edit_locked_at,
+        "edit_locked_by": edit_locked_by,
+        "sshpass_available": bool(shutil.which("sshpass") and shutil.which("ssh")),
+        "router": {
+            "configured": bool(r_ip and r_user and r_has_pass and not dec_fail),
+            "router_ip": r_ip,
+            "router_port": r_port,
+            "router_user": r_user,
+            "has_router_pass": r_has_pass,
+            "online": router_online,
+            "model": router_model,
+            "last_error": r_last_err,
+            "decrypt_failed": bool(ROUTER_CREDS_DECRYPT_FAILED),
+        },
+        "pihole": {
+            "configured": bool((ph_mode in ("local_db", "hybrid") and ph_db_exists) or (ph_mode in ("remote_api", "hybrid") and bool(ph_url))),
+            "mode": ph_mode,
+            "url": ph_url,
+            "has_password": ph_has_pw,
+            "db_path": ph_db_path,
+            "online": ph_online,
+            "db_exists": ph_db_exists,
+            "devices_count": int(ph_status.get("count") or 0),
+        },
+        "services": {
+            "has_gemini_api_key": bool(sv_sec.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "").strip()),
+            "immich_url": str(sv_sec.get("immich_url") or os.environ.get("IMMICH_URL", "")).strip(),
+            "has_immich_api_key": bool(sv_sec.get("immich_api_key") or os.environ.get("IMMICH_API_KEY", "").strip()),
+            "duckdns_domain": str(sv_sec.get("duckdns_domain") or os.environ.get("DUCKDNS_DOMAIN", "")).strip(),
+            "has_duckdns_token": bool(sv_sec.get("duckdns_token") or os.environ.get("DUCKDNS_TOKEN", "").strip()),
+            "has_telegram_bot_token": bool(sv_sec.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()),
+        },
+    }
+
+def _is_credentials_edit_locked():
+    with SYSTEM_CREDS_LOCK:
+        return bool(SYSTEM_CREDENTIALS_STATE.get("edit_locked", False))
+
+def _set_credentials_edit_lock(locked, actor=""):
+    with SYSTEM_CREDS_LOCK:
+        SYSTEM_CREDENTIALS_STATE["edit_locked"] = bool(locked)
+        SYSTEM_CREDENTIALS_STATE["edit_locked_at"] = time.time() if locked else 0.0
+        SYSTEM_CREDENTIALS_STATE["edit_locked_by"] = str(actor or "")[:80] if locked else ""
+        return _persist_system_credentials_vault_locked()
+
+def _save_system_credentials_payload(data):
+    """Guarda actualizaciones parciales/completas en .system_credentials.vault conservando secretos omitidos."""
+    global _PIHOLE_CATALOG_CACHE, _VIDEOFACE_CONFIG_CACHE
+    with SYSTEM_CREDS_LOCK:
+        if SYSTEM_CREDENTIALS_STATE.get("edit_locked"):
+            return 423, {
+                "ok": False,
+                "code": "CREDENTIALS_EDIT_LOCKED",
+                "edit_locked": True,
+                "error": "La edición de credenciales está bloqueada. Desbloquéala primero para modificar la configuración.",
+            }
+
+        router_in = data.get("router") if isinstance(data.get("router"), dict) else None
+        pihole_in = data.get("pihole") if isinstance(data.get("pihole"), dict) else None
+        services_in = data.get("services") if isinstance(data.get("services"), dict) else None
+        router_changed = False
+
+        if router_in is not None:
+            cur_r = SYSTEM_CREDENTIALS_STATE["router"]
+            new_ip = str(router_in.get("router_ip") if "router_ip" in router_in else cur_r.get("router_ip") or "").strip()
+            new_user = str(router_in.get("router_user") if "router_user" in router_in else cur_r.get("router_user") or "").strip()
+            raw_pass_in = router_in.get("router_pass")
+            new_pass = str(raw_pass_in) if (raw_pass_in is not None and str(raw_pass_in) != "") else str(cur_r.get("router_pass") or "")
+            new_port = router_in.get("router_port") if "router_port" in router_in else cur_r.get("router_port", 22)
+            validated, err_r = _validate_router_credentials_input(new_ip, new_user, new_pass, new_port)
+            if not validated:
+                return 400, {"ok": False, "error": err_r}
+            c_ip, c_user, c_pass, c_port = validated
+            cur_r.update({
+                "router_ip": c_ip,
+                "router_user": c_user,
+                "router_pass": c_pass,
+                "router_port": c_port,
+            })
+            router_changed = True
+
+        if pihole_in is not None:
+            cur_p = SYSTEM_CREDENTIALS_STATE["pihole"]
+            if "mode" in pihole_in or "pihole_mode" in pihole_in:
+                m_raw = str(pihole_in.get("mode") if "mode" in pihole_in else pihole_in.get("pihole_mode") or "local_db").strip().lower()
+                if m_raw not in ("local_db", "remote_api", "hybrid"):
+                    return 400, {"ok": False, "error": "Modo de Pi-hole no válido (local_db, remote_api o hybrid)."}
+                cur_p["pihole_mode"] = m_raw
+            if "url" in pihole_in or "pihole_url" in pihole_in:
+                u_raw = str(pihole_in.get("url") if "url" in pihole_in else pihole_in.get("pihole_url") or "").strip().rstrip("/")
+                if u_raw and not (u_raw.startswith("http://") or u_raw.startswith("https://")):
+                    return 400, {"ok": False, "error": "La URL de Pi-hole debe comenzar por http:// o https://."}
+                cur_p["pihole_url"] = u_raw
+            pw_in = pihole_in.get("password") if "password" in pihole_in else pihole_in.get("pihole_password")
+            if pw_in is not None and str(pw_in) != "":
+                cur_p["pihole_password"] = str(pw_in)
+            if "db_path" in pihole_in or "pihole_db_path" in pihole_in:
+                dbp = str(pihole_in.get("db_path") if "db_path" in pihole_in else pihole_in.get("pihole_db_path") or "").strip()
+                cur_p["pihole_db_path"] = dbp or "/etc/pihole/pihole-FTL.db"
+            if "gravity_path" in pihole_in or "pihole_gravity_path" in pihole_in:
+                gp = str(pihole_in.get("gravity_path") if "gravity_path" in pihole_in else pihole_in.get("pihole_gravity_path") or "").strip()
+                cur_p["pihole_gravity_path"] = gp or "/etc/pihole/gravity.db"
+            if "custom_list_path" in pihole_in or "pihole_custom_list_path" in pihole_in:
+                cp = str(pihole_in.get("custom_list_path") if "custom_list_path" in pihole_in else pihole_in.get("pihole_custom_list_path") or "").strip()
+                cur_p["pihole_custom_list_path"] = cp or "/etc/pihole/custom.list"
+
+        if services_in is not None:
+            cur_s = SYSTEM_CREDENTIALS_STATE["services"]
+            for fld in ("immich_url", "duckdns_domain"):
+                if fld in services_in:
+                    cur_s[fld] = str(services_in.get(fld) or "").strip()
+            for sec_fld in ("gemini_api_key", "immich_api_key", "duckdns_token", "telegram_bot_token"):
+                if sec_fld in services_in and services_in.get(sec_fld) is not None and str(services_in.get(sec_fld)).strip() != "":
+                    cur_s[sec_fld] = str(services_in.get(sec_fld)).strip()
+
+        if bool(data.get("lock_after_save")):
+            SYSTEM_CREDENTIALS_STATE["edit_locked"] = True
+            SYSTEM_CREDENTIALS_STATE["edit_locked_at"] = time.time()
+            SYSTEM_CREDENTIALS_STATE["edit_locked_by"] = str(data.get("_actor") or "")[:80]
+
+        ok_p, err_p = _persist_system_credentials_vault_locked()
+        if not ok_p:
+            return 500, {"ok": False, "error": err_p}
+        if router_changed:
+            _sync_router_globals_from_vault_locked()
+
+    with _PIHOLE_API_SID_LOCK:
+        _PIHOLE_API_SID_CACHE.update({"url": "", "sid": "", "ts": 0.0})
+    try:
+        _PIHOLE_CATALOG_CACHE["ts"] = 0.0
+    except Exception:
+        pass
+    try:
+        _VIDEOFACE_CONFIG_CACHE["ts"] = 0.0
+    except Exception:
+        pass
+    with METRICS_LOCK:
+        _invalidate_metrics_bytes_cache()
+    status_out = _build_system_credentials_public_status()
+    status_out["message"] = "Credenciales cifradas en AES-256-GCM y guardadas correctamente."
+    return 200, status_out
+
+def _clear_system_credentials_section(section_name):
+    sec = str(section_name or "").strip().lower()
+    if sec not in ("router", "pihole", "services", "all"):
+        return 400, {"ok": False, "error": f"Sección no válida: {sec}"}
+    with SYSTEM_CREDS_LOCK:
+        if SYSTEM_CREDENTIALS_STATE.get("edit_locked"):
+            return 423, {
+                "ok": False,
+                "code": "CREDENTIALS_EDIT_LOCKED",
+                "edit_locked": True,
+                "error": "La edición de credenciales está bloqueada. Desbloquéala primero para modificar la configuración.",
+            }
+        if sec in ("router", "all"):
+            SYSTEM_CREDENTIALS_STATE["router"] = {
+                "router_ip": "",
+                "router_port": 22,
+                "router_user": "",
+                "router_pass": "",
+            }
+            _sync_router_globals_from_vault_locked()
+            legacy_r = os.path.join(BASE_DIR, ".router_credentials.json")
+            if os.path.isfile(legacy_r):
+                try:
+                    os.remove(legacy_r)
+                except Exception:
+                    pass
+        if sec in ("pihole", "all"):
+            SYSTEM_CREDENTIALS_STATE["pihole"] = {
+                "pihole_mode": "local_db",
+                "pihole_url": "",
+                "pihole_password": "",
+                "pihole_db_path": "/etc/pihole/pihole-FTL.db",
+                "pihole_gravity_path": "/etc/pihole/gravity.db",
+                "pihole_custom_list_path": "/etc/pihole/custom.list",
+            }
+        if sec in ("services", "all"):
+            SYSTEM_CREDENTIALS_STATE["services"] = {
+                "gemini_api_key": "",
+                "immich_url": "",
+                "immich_api_key": "",
+                "duckdns_domain": "",
+                "duckdns_token": "",
+                "telegram_bot_token": "",
+            }
+        ok_p, err_p = _persist_system_credentials_vault_locked()
+        if not ok_p:
+            return 500, {"ok": False, "error": err_p}
+    with _PIHOLE_API_SID_LOCK:
+        _PIHOLE_API_SID_CACHE.update({"url": "", "sid": "", "ts": 0.0})
+    with METRICS_LOCK:
+        _invalidate_metrics_bytes_cache()
+    status_out = _build_system_credentials_public_status()
+    status_out["message"] = "Sección limpiada en la bóveda cifrada."
+    return 200, status_out
 def _verify_pbkdf2_secret(plain_candidate, encoded_hash):
     try:
         parts = str(encoded_hash or "").split("$")
@@ -2395,9 +2972,10 @@ def telegram_bot_polling_worker():
                         except Exception:
                             pass
 
-                    if os.path.exists("/etc/pihole/custom.list"):
+                    _ph_cl_path = _get_pihole_paths()["custom_list_path"]
+                    if os.path.exists(_ph_cl_path):
                         try:
-                            with open("/etc/pihole/custom.list", "r", encoding="utf-8") as pl_f:
+                            with open(_ph_cl_path, "r", encoding="utf-8") as pl_f:
                                 for line in pl_f:
                                     p = line.strip().split()
                                     if len(p) >= 2 and not p[1].endswith(".duckdns.org"):
@@ -2613,6 +3191,27 @@ def _normalize_system_fault_signature(unit_str, category_str, message_str):
     m = _RE_FAULT_WS.sub(" ", m).strip()[:130]
     return f"{u}|{c}|{m}"
 
+def _build_fault_google_query(unit="", title="", message="", summary=""):
+    """Construye una consulta concisa y limpia para buscar errores de sistema en Google."""
+    u = str(unit or "").strip()
+    if u.lower() in ("system", "sys", "linux", "unknown"):
+        u = ""
+    raw_src = str(message or "").strip() or str(title or "").strip() or str(summary or "").strip()
+    cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b", " ", raw_src)
+    cleaned = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", " ", cleaned)
+    cleaned = re.sub(r"0x[0-9a-fA-F]+", " ", cleaned)
+    cleaned = re.sub(r"\[\d+\]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    parts = []
+    if u and u.lower() not in cleaned.lower():
+        parts.append(u)
+    if cleaned:
+        parts.append(cleaned[:95])
+    query = " ".join(parts).strip()
+    if not query:
+        query = str(title or "linux error").strip()
+    return query[:120]
+
 def _lookup_stored_fault_insights(signatures=None, lang="es", history_limit=50):
     """Consulta en recursos_history.db los diagnósticos IA ya almacenados para fallos recurrentes."""
     lang_clean = (str(lang or "es").strip().lower()[:8]) or "es"
@@ -2652,6 +3251,7 @@ def _lookup_stored_fault_insights(signatures=None, lang="es", history_limit=50):
                     "first_seen_at": float(r["first_seen_at"] or r["analyzed_at"] or 0),
                     "analyzed_at": float(r["analyzed_at"] or 0),
                     "cached_from_db": True,
+                    "google_query": _build_fault_google_query(r["unit"] or "", r["title"] or "", "", r["summary"] or ""),
                 }
                 by_sig[r["signature"]] = item
                 recent_list.append(item)
@@ -2685,6 +3285,7 @@ def _lookup_stored_fault_insights(signatures=None, lang="es", history_limit=50):
                             "first_seen_at": float(r["first_seen_at"] or r["analyzed_at"] or 0),
                             "analyzed_at": float(r["analyzed_at"] or 0),
                             "cached_from_db": True,
+                            "google_query": _build_fault_google_query(r["unit"] or "", r["title"] or "", "", r["summary"] or ""),
                         }
                         by_sig[r["signature"]] = item
         except Exception:
@@ -7594,7 +8195,21 @@ _AI_NET_MEM_CACHE = {}
 _AI_NET_CACHE_LOCK = threading.Lock()
 _AI_NET_CACHE_TTL_SEC = 1800.0
 
+_VAULT_ENV_KEY_MAP = {
+    "GEMINI_API_KEY": "gemini_api_key",
+    "IMMICH_URL": "immich_url",
+    "IMMICH_API_KEY": "immich_api_key",
+    "DUCKDNS_DOMAIN": "duckdns_domain",
+    "DUCKDNS_TOKEN": "duckdns_token",
+    "TELEGRAM_BOT_TOKEN": "telegram_bot_token",
+}
+
 def _read_server_env_key(key_name):
+    vault_fld = _VAULT_ENV_KEY_MAP.get(key_name)
+    if vault_fld:
+        v_val = _get_vault_service_value(vault_fld)
+        if v_val:
+            return v_val
     val = os.environ.get(key_name, "").strip()
     if val:
         return val
@@ -8105,6 +8720,13 @@ def simplify_system_faults_with_ai(faults_in=None, lang="es"):
                 "first_seen_at": analyzed_ts,
                 "analyzed_at": analyzed_ts,
                 "cached_from_db": False,
+                "sample_message": str(meta_in.get("sample_message") or "")[:280],
+                "google_query": _build_fault_google_query(
+                    str(meta_in.get("unit") or "system"),
+                    str(it.get("title") or "").strip(),
+                    str(meta_in.get("sample_message") or ""),
+                    str(it.get("summary") or "").strip(),
+                ),
             }
             result_insights[sig] = rec
             with _AI_NET_CACHE_LOCK:
@@ -8561,8 +9183,8 @@ class PiholeDnsTranslator:
         self.last_local_refresh = now
         new_map = {}
 
-        # 1. /etc/pihole/custom.list (nombres manuales y sincronizados)
-        cpath = "/etc/pihole/custom.list"
+        # 1. custom.list de Pi-hole (nombres manuales y sincronizados)
+        cpath = _get_pihole_paths()["custom_list_path"]
         if os.path.exists(cpath):
             try:
                 with open(cpath, "r", encoding="utf-8", errors="ignore") as f:
@@ -8580,8 +9202,8 @@ class PiholeDnsTranslator:
             except Exception:
                 pass
 
-        # 2. /etc/pihole/pihole-FTL.db (arrendamientos DHCP dinámicos)
-        dbpath = "/etc/pihole/pihole-FTL.db"
+        # 2. pihole-FTL.db (arrendamientos DHCP dinámicos)
+        dbpath = _get_pihole_paths()["db_path"]
         if os.path.exists(dbpath):
             con = None
             try:
@@ -8705,7 +9327,7 @@ class PiholeDnsTranslator:
         if (now - self.last_flows_refresh < 12.0) and self.flows_cache:
             return list(self.flows_cache[:max_entries])
 
-        dbpath = "/etc/pihole/pihole-FTL.db"
+        dbpath = _get_pihole_paths()["db_path"]
         if not os.path.exists(dbpath):
             return []
         cutoff = int(now) - cutoff_seconds
@@ -10038,6 +10660,7 @@ def _download_and_apply_github_tarball(out_lines):
         ".system_logs_ack.json",
         ".env",
         ".router_credentials.json",
+        ".system_credentials.vault",
         ".admin_master_key",
         ".admin_secondary_key_hash",
         ".device_tokens.json",
@@ -14696,8 +15319,10 @@ def _discover_videoface_config():
     report_dir = raw_rep if os.path.isabs(raw_rep) else os.path.abspath(os.path.join(service_dir, raw_rep))
 
     immich_sec = parsed.get("immich") if isinstance(parsed.get("immich"), dict) else {}
-    immich_url = str(immich_sec.get("url") or os.environ.get("IMMICH_URL") or "http://127.0.0.1:2283").rstrip("/")
-    immich_api_key = str(immich_sec.get("api_key") or os.environ.get("IMMICH_API_KEY") or "").strip()
+    v_immich_url = _get_vault_service_value("immich_url")
+    v_immich_key = _get_vault_service_value("immich_api_key")
+    immich_url = str(v_immich_url or immich_sec.get("url") or os.environ.get("IMMICH_URL") or "http://127.0.0.1:2283").rstrip("/")
+    immich_api_key = str(v_immich_key or immich_sec.get("api_key") or os.environ.get("IMMICH_API_KEY") or "").strip()
 
     env_log_file = ""
     env_path = os.path.join(service_dir, ".env")
@@ -17149,7 +17774,8 @@ def _check_ollama_online(ollama_url):
     if not ollama_url:
         return False
     now_ts = time.monotonic()
-    if _OLLAMA_ONLINE_CACHE["url"] == ollama_url and (now_ts - _OLLAMA_ONLINE_CACHE["ts"]) < 20.0:
+    ttl = 180.0 if _OLLAMA_ONLINE_CACHE["ok"] else 30.0
+    if _OLLAMA_ONLINE_CACHE["url"] == ollama_url and (now_ts - _OLLAMA_ONLINE_CACHE["ts"]) < ttl:
         return _OLLAMA_ONLINE_CACHE["ok"]
     ok = False
     try:
@@ -19043,10 +19669,11 @@ def _is_lan_ipv4(ip_str):
 # Dynamic LAN/Wi-Fi Client & Traffic Monitor (Zero-Hardcoding)
 # ==============================================================================
 def get_arp_and_pihole_names():
+    """Resuelve nombres y MACs exclusivamente desde Pi-hole (SQLite/API) + alias amigables locales."""
     arp_map = {}
     friendly_names = load_device_friendly_names()
 
-    # 1. Leer nombres estáticos de /etc/hosts
+    # 1. Leer nombres estáticos opcionales de /etc/hosts (solo como alias de IP, nunca crea dispositivos)
     hosts_ip_to_name = {}
     try:
         with open("/etc/hosts", "r") as f:
@@ -19059,63 +19686,65 @@ def get_arp_and_pihole_names():
     except Exception:
         pass
 
-    # 2. Leer tabla de vecinos ARP (ip neigh)
-    try:
-        p = subprocess.run(['ip', 'neigh'], capture_output=True, text=True, timeout=2)
-        for line in p.stdout.splitlines():
-            m = re.search(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})', line)
-            if m and _is_lan_ipv4(m.group(1)):
-                ip, mac = m.group(1), m.group(2).upper()
-                name = friendly_names.get(mac) or hosts_ip_to_name.get(ip, ip)
-                arp_map[mac] = {'ip': ip, 'name': name}
-    except Exception:
-        pass
-
-    # 3. Leer base de datos de Pi-hole FTL en modo solo lectura sin subprocesos ni bloqueos
-    conn_pi = None
-    try:
-        conn_pi = sqlite3.connect("file:/etc/pihole/pihole-FTL.db?mode=ro", uri=True, timeout=2.0)
-        cur_pi = conn_pi.cursor()
-        cur_pi.execute(
-            "SELECT network.hwaddr, network.macVendor, network_addresses.name, network_addresses.ip, network_addresses.lastSeen "
-            "FROM network JOIN network_addresses ON network.id = network_addresses.network_id "
-            "ORDER BY network_addresses.lastSeen DESC;"
-        )
-        for row in cur_pi.fetchall():
-            mac = (row[0] or "").strip().upper()
-            vendor = row[1] or ""
-            name = row[2] or ""
-            ip = (row[3] or "").strip()
-            last_seen = int(row[4] or 0) if len(row) > 4 and row[4] is not None else 0
-            if not mac or mac in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
-                continue
-            if not ip or ip == "0.0.0.0":
-                continue
-            if _is_lan_ipv4(ip):
-                final_name = friendly_names.get(mac) or hosts_ip_to_name.get(ip) or name or vendor or ip
-                if mac not in arp_map:
-                    arp_map[mac] = {'ip': ip, 'name': final_name, 'vendor': vendor, 'last_seen': last_seen}
-                else:
-                    if vendor and not arp_map[mac].get('vendor'):
-                        arp_map[mac]['vendor'] = vendor
-                    if last_seen and not arp_map[mac].get('last_seen'):
-                        arp_map[mac]['last_seen'] = last_seen
-                    if friendly_names.get(mac):
-                        arp_map[mac]['name'] = friendly_names[mac]
-                    elif hosts_ip_to_name.get(ip):
-                        arp_map[mac]['name'] = hosts_ip_to_name[ip]
-                    elif name and arp_map[mac]['name'] == arp_map[mac]['ip']:
-                        arp_map[mac]['name'] = name
-                    elif vendor and arp_map[mac]['name'] == arp_map[mac]['ip']:
-                        arp_map[mac]['name'] = f"{vendor} ({ip})"
-    except Exception:
-        pass
-    finally:
-        if conn_pi is not None:
-            try:
-                conn_pi.close()
-            except Exception:
-                pass
+    # 2. Leer exclusivamente Pi-hole (catálogo unificado SQLite RO o API v6)
+    ph_cfg = _get_pihole_paths()
+    db_path = ph_cfg["db_path"]
+    if ph_cfg["mode"] in ("local_db", "hybrid") and os.path.isfile(db_path):
+        conn_pi = None
+        try:
+            conn_pi = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            cur_pi = conn_pi.cursor()
+            cur_pi.execute(
+                "SELECT network.hwaddr, network.macVendor, network_addresses.name, network_addresses.ip, network_addresses.lastSeen "
+                "FROM network JOIN network_addresses ON network.id = network_addresses.network_id "
+                "ORDER BY network_addresses.lastSeen DESC;"
+            )
+            for row in cur_pi.fetchall():
+                mac = (row[0] or "").strip().upper()
+                vendor = row[1] or ""
+                name = row[2] or ""
+                ip = (row[3] or "").strip()
+                last_seen = int(row[4] or 0) if len(row) > 4 and row[4] is not None else 0
+                if not mac or mac in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"):
+                    continue
+                if not ip or ip == "0.0.0.0":
+                    continue
+                if _is_lan_ipv4(ip):
+                    final_name = friendly_names.get(mac) or hosts_ip_to_name.get(ip) or name or vendor or ip
+                    if mac not in arp_map:
+                        arp_map[mac] = {'ip': ip, 'name': final_name, 'vendor': vendor, 'last_seen': last_seen}
+                    else:
+                        if vendor and not arp_map[mac].get('vendor'):
+                            arp_map[mac]['vendor'] = vendor
+                        if last_seen and not arp_map[mac].get('last_seen'):
+                            arp_map[mac]['last_seen'] = last_seen
+                        if friendly_names.get(mac):
+                            arp_map[mac]['name'] = friendly_names[mac]
+                        elif hosts_ip_to_name.get(ip):
+                            arp_map[mac]['name'] = hosts_ip_to_name[ip]
+                        elif name and arp_map[mac]['name'] == arp_map[mac]['ip']:
+                            arp_map[mac]['name'] = name
+                        elif vendor and arp_map[mac]['name'] == arp_map[mac]['ip']:
+                            arp_map[mac]['name'] = f"{vendor} ({ip})"
+        except Exception:
+            pass
+        finally:
+            if conn_pi is not None:
+                try:
+                    conn_pi.close()
+                except Exception:
+                    pass
+    elif ph_cfg["mode"] in ("remote_api", "hybrid") and ph_cfg["url"]:
+        api_cat = _read_pihole_api_catalog(ph_cfg["url"], ph_cfg["password"])
+        for mac, info in api_cat.items():
+            ip = str(info.get("ip") or "").strip()
+            if ip and _is_lan_ipv4(ip):
+                arp_map[mac] = {
+                    'ip': ip,
+                    'name': friendly_names.get(mac) or hosts_ip_to_name.get(ip) or info.get("name") or ip,
+                    'vendor': info.get("vendor") or "",
+                    'last_seen': int(info.get("last_seen_ts") or 0),
+                }
     return arp_map
 
 def get_ip_to_device_name_map():
@@ -19171,8 +19800,8 @@ def get_duckdns_ip_cache_file():
 DUCKDNS_IP_CACHE = get_duckdns_ip_cache_file()
 
 def get_duckdns_status():
-    domain = os.environ.get("DUCKDNS_DOMAIN", "").strip()
-    token = os.environ.get("DUCKDNS_TOKEN", "").strip()
+    domain = _get_vault_service_value("duckdns_domain") or os.environ.get("DUCKDNS_DOMAIN", "").strip()
+    token = _get_vault_service_value("duckdns_token") or os.environ.get("DUCKDNS_TOKEN", "").strip()
     script_p = get_duckdns_script_file()
     if os.path.isfile(script_p):
         try:
@@ -19281,7 +19910,7 @@ def update_duckdns_now():
 
 
 def get_dns_traffic_stats(client_filter=None, limit=50):
-    db_path = "/etc/pihole/pihole-FTL.db"
+    db_path = _get_pihole_paths()["db_path"]
     if not os.path.isfile(db_path):
         return {
             "available": False,
@@ -19807,18 +20436,31 @@ def _discover_gateway_upnp_info(gw_ip):
 
 
 def _read_pihole_network_catalog(limit=2000, max_age=10.0):
-    """Lee en modo solo lectura los equipos registrados en Pi-hole (`network` + `network_addresses`)."""
+    """Lee en modo solo lectura los equipos registrados en Pi-hole (SQLite local o API v6)."""
     now = time.time()
     cached = _PIHOLE_CATALOG_CACHE.get("data")
     if cached and (now - float(_PIHOLE_CATALOG_CACHE.get("ts") or 0.0)) < max_age:
         return dict(cached)
 
-    db_path = "/etc/pihole/pihole-FTL.db"
+    ph_cfg = _get_pihole_paths()
+    db_path = ph_cfg["db_path"]
+    catalog = {}
+
+    if ph_cfg["mode"] == "remote_api":
+        if ph_cfg["url"]:
+            catalog = _read_pihole_api_catalog(ph_cfg["url"], ph_cfg["password"])
+        _PIHOLE_CATALOG_CACHE["ts"] = now
+        _PIHOLE_CATALOG_CACHE["data"] = catalog
+        return dict(catalog)
+
     if not os.path.exists(db_path):
-        return {}
+        if ph_cfg["mode"] == "hybrid" and ph_cfg["url"]:
+            catalog = _read_pihole_api_catalog(ph_cfg["url"], ph_cfg["password"])
+        _PIHOLE_CATALOG_CACHE["ts"] = now
+        _PIHOLE_CATALOG_CACHE["data"] = catalog
+        return dict(catalog)
 
     friendly_names = load_device_friendly_names()
-    catalog = {}
     conn_pi = None
     try:
         conn_pi = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
@@ -20016,114 +20658,32 @@ def fetch_wifi_worker():
             pihole_catalog = _read_pihole_network_catalog(limit=2000, max_age=10.0)
             friendly_names = load_device_friendly_names()
 
-            # Descubrir puerta de enlace y su descriptor UPnP dinámicamente
-            gw_ip = _detect_default_gateway_ip()
-            gw_mac = next((m for m, info in arp_map.items() if info.get("ip") == gw_ip), "") if gw_ip else ""
-            gw_upnp = _discover_gateway_upnp_info(gw_ip) if gw_ip else {}
-
-            # Detectar interfaces y MACs locales dinámicamente desde psutil y /proc/net/dev
+            # Centralización exclusiva en Router Asus + Pi-hole:
+            # Solo recolectamos MACs/IPs locales para etiquetar is_local_host/is_server en el dispositivo real
+            # reportado por Asus o Pi-hole, sin sintetizar entradas "server", "gateway" UPnP ni ARP local.
+            server_macs = set()
+            server_ips = set()
             local_server_tx = 0
             local_server_rx = 0
-            server_macs = set()
             cable_clients = []
             try:
-                net_io_map = psutil.net_io_counters(pernic=True)
                 net_if_addrs = psutil.net_if_addrs()
-                net_if_stats = psutil.net_if_stats()
                 for if_name, addrs in net_if_addrs.items():
                     if if_name == "lo" or if_name.startswith(("veth", "docker", "br-", "virbr", "tailscale", "tun", "wg")):
                         continue
-                    st = net_if_stats.get(if_name)
-                    if st and not st.isup:
-                        continue
-                    ipv4_addr = ""
-                    mac_addr = ""
                     for a in addrs:
                         if a.family == socket.AF_INET and a.address and not a.address.startswith("127."):
-                            ipv4_addr = a.address
+                            server_ips.add(a.address)
                         elif hasattr(psutil, "AF_LINK") and a.family == psutil.AF_LINK and a.address and a.address != "00:00:00:00:00:00":
-                            mac_addr = a.address.upper()
-                    if not ipv4_addr:
-                        continue
-                    if mac_addr:
-                        server_macs.add(mac_addr)
-                    io_c = net_io_map.get(if_name)
-                    tx_b = io_c.bytes_sent if io_c else 0
-                    rx_b = io_c.bytes_recv if io_c else 0
-                    local_server_tx += tx_b
-                    local_server_rx += rx_b
-                    link_mbps = st.speed if (st and st.speed) else 1000
-                    srv_sources = ["server"]
-                    if mac_addr and mac_addr in pihole_catalog:
-                        srv_sources.append("pihole")
-                    cable_clients.append({
-                        "conn_type": "cable",
-                        "band": f"Cable ({link_mbps} Mbps)" if link_mbps else "Ethernet Local",
-                        "band_key": "cable_mbps" if link_mbps else "ethernet_local",
-                        "band_params": {"mbps": link_mbps} if link_mbps else None,
-                        "iface": if_name,
-                        "mac": mac_addr or f"IFACE:{if_name.upper()}",
-                        "ip": ipv4_addr,
-                        "name": f"{HOSTNAME} ({if_name})",
-                        "dev_type": "server",
-                        "dev_icon": "server",
-                        "brand": "linux",
-                        "brand_name": "Este Servidor",
-                        "vendor": "Este Servidor",
-                        "vendor_key": "this_server",
-                        "status": "online",
-                        "online": True,
-                        "is_online": True,
-                        "is_server": True,
-                        "is_local_host": bool(
-                            (SERVER_LOCAL_IP and not SERVER_LOCAL_IP.startswith("127.") and ipv4_addr == SERVER_LOCAL_IP)
-                            or (not any(cc.get("is_local_host") for cc in cable_clients) and _is_lan_ipv4(ipv4_addr))
-                        ),
-                        "is_gateway": False,
-                        "sources": srv_sources,
-                        "tx_bytes": tx_b,
-                        "rx_bytes": rx_b,
-                        "rssi": 1000,
-                        "in_network": int(time.time() - BOOT_TIME)
-                    })
+                            server_macs.add(a.address.upper())
             except Exception:
                 pass
+            if SERVER_LOCAL_IP and not SERVER_LOCAL_IP.startswith("127."):
+                server_ips.add(SERVER_LOCAL_IP)
 
-            # Descubrir dinámicamente la puerta de enlace en ARP
+            gw_ip = ""
+            gw_mac = ""
             gw_name_resolved = ""
-            if gw_ip:
-                gw_meta_src = arp_map.get(gw_mac, {}) if gw_mac else {}
-                gw_name_resolved = friendly_names.get(gw_mac) or gw_meta_src.get("name") or f"Gateway ({gw_ip})"
-                if gw_mac or _is_lan_ipv4(gw_ip):
-                    gw_meta = classify_device(gw_name_resolved, gw_mac)
-                    gw_sources = ["gateway"]
-                    if gw_mac and gw_mac in pihole_catalog:
-                        gw_sources.append("pihole")
-                    cable_clients.append({
-                        "conn_type": "cable",
-                        "band": "Gateway Uplink",
-                        "band_key": "gateway_uplink",
-                        "iface": "WAN / LAN",
-                        "mac": gw_mac or f"GW:{gw_ip}",
-                        "ip": gw_ip,
-                        "name": gw_name_resolved,
-                        "dev_type": "network",
-                        "dev_icon": "router",
-                        "brand": gw_meta.get("brand", "generic"),
-                        "brand_name": gw_upnp.get("model_display") or gw_meta.get("brand_name", "Gateway"),
-                        "vendor": gw_upnp.get("model_display") or gw_meta.get("brand_name", "Gateway"),
-                        "vendor_key": "gateway" if not gw_upnp.get("model_display") and gw_meta.get("brand_name", "Gateway") == "Gateway" else None,
-                        "status": "online",
-                        "online": True,
-                        "is_online": True,
-                        "is_server": False,
-                        "is_gateway": True,
-                        "sources": gw_sources,
-                        "tx_bytes": 0,
-                        "rx_bytes": 0,
-                        "rssi": 1000,
-                        "in_network": int(time.time() - BOOT_TIME)
-                    })
 
             wifi_clients = []
             aimesh_wifi_map = {}
@@ -20131,6 +20691,8 @@ def fetch_wifi_worker():
             router_macs_seen = set()
             router_arp_mac_to_ip = {}
             asus_model = ""
+            asus_lan_mac = ""
+            asus_lan_ip = ""
             router_ssh_ok = False
             router_sw_mode = ""
             router_wan_ifname = ""
@@ -20175,8 +20737,12 @@ def fetch_wifi_worker():
                         echo "sw_mode=$(nvram get sw_mode 2>/dev/null)"
                         echo "wan0_ifname=$(nvram get wan0_ifname 2>/dev/null)"
                         echo "wan0_gw_ifname=$(nvram get wan0_gw_ifname 2>/dev/null)"
+                        echo "lan_hwaddr=$(nvram get lan_hwaddr 2>/dev/null)"
+                        echo "lan_ipaddr=$(nvram get lan_ipaddr 2>/dev/null)"
                         echo "=== WL_CLIENTS ==="
-                        for iface in eth5 eth6; do
+                        wl_ifs=$(nvram get wl_ifnames 2>/dev/null)
+                        [ -z "$wl_ifs" ] && wl_ifs="eth5 eth6"
+                        for iface in $wl_ifs; do
                             for mac in $(wl -i $iface assoclist 2>/dev/null | awk '{print $2}'); do
                                 echo "=== $iface $mac ==="
                                 wl -i $iface sta_info $mac 2>/dev/null | grep -E "(in network|tx total bytes|rx data bytes|smoothed rssi|idle)"
@@ -20256,6 +20822,10 @@ def fetch_wifi_worker():
                                     router_wan_ifname = line.split('=', 1)[1].strip()
                                 elif line.startswith('wan0_gw_ifname='):
                                     router_wan_gw_ifname = line.split('=', 1)[1].strip()
+                                elif line.startswith('lan_hwaddr='):
+                                    asus_lan_mac = line.split('=', 1)[1].strip().upper()
+                                elif line.startswith('lan_ipaddr='):
+                                    asus_lan_ip = line.split('=', 1)[1].strip()
                                 continue
                             elif section == 'clientlist':
                                 if line:
@@ -20315,8 +20885,12 @@ def fetch_wifi_worker():
                             if rm and _is_lan_ipv4(rm.group(1)):
                                 r_ip, r_mac = rm.group(1), rm.group(2).upper()
                                 router_arp_mac_to_ip[r_mac] = r_ip
-                                if gw_ip and r_ip == gw_ip and not gw_mac:
-                                    gw_mac = r_mac
+                                if asus_lan_ip and r_ip == asus_lan_ip and not asus_lan_mac:
+                                    asus_lan_mac = r_mac
+                        if asus_lan_ip or r_ip_now:
+                            gw_ip = asus_lan_ip or r_ip_now
+                        if asus_lan_mac:
+                            gw_mac = asus_lan_mac
 
                         explicit_wired_macs = set()
                         clientlist_raw = "".join(clientlist_lines).strip()
@@ -20563,6 +21137,46 @@ def fetch_wifi_worker():
                             elif if_key == 'eth3':
                                 asus_eth3_rx, asus_eth3_tx = rx_c, tx_c
 
+                        # Registrar entrada del propio Router Asus cuando SSH responde
+                        if gw_ip:
+                            gw_name_resolved = friendly_names.get(gw_mac) or (arp_map.get(gw_mac, {}) if gw_mac else {}).get("name") or (f"ASUS {asus_model}" if asus_model else gw_ip)
+                            gw_meta = classify_device(gw_name_resolved, gw_mac)
+                            router_srcs = ["asus"]
+                            if gw_mac and gw_mac in pihole_catalog:
+                                router_srcs.append("pihole")
+                            cable_clients.append({
+                                "conn_type": "cable",
+                                "band": "Router Asus",
+                                "band_key": "gateway_uplink",
+                                "iface": router_wan_ifname or "br0",
+                                "mac": gw_mac or f"ASUS:{gw_ip}",
+                                "ip": gw_ip,
+                                "name": gw_name_resolved,
+                                "dev_type": "network",
+                                "dev_icon": "router",
+                                "brand": "asus",
+                                "brand_name": f"ASUS {asus_model}".strip() if asus_model else (gw_meta.get("brand_name") or "ASUS"),
+                                "vendor": f"ASUS {asus_model}".strip() if asus_model else "ASUS",
+                                "vendor_key": None,
+                                "status": "online",
+                                "online": True,
+                                "is_online": True,
+                                "is_server": False,
+                                "is_gateway": True,
+                                "sources": router_srcs,
+                                "tx_bytes": asus_eth0_tx + asus_eth4_tx + asus_eth3_tx,
+                                "rx_bytes": asus_eth0_rx + asus_eth4_rx + asus_eth3_rx,
+                                "rssi": 1000,
+                                "in_network": int(time.time() - BOOT_TIME),
+                            })
+
+                        # Incorporar también clientes activos presentes únicamente en la tabla ARP del propio Router Asus
+                        for r_mac_a, r_ip_a in router_arp_mac_to_ip.items():
+                            if r_mac_a not in router_macs_seen:
+                                router_macs_seen.add(r_mac_a)
+                                if r_mac_a not in aimesh_wifi_map and r_mac_a not in router_wired_map and r_mac_a != gw_mac:
+                                    router_wired_map[r_mac_a] = {"node": "asus-arp", "iface": "LAN", "ip": r_ip_a}
+
                         # En modo Router (sw_mode == 1), medir puerto WAN físico exacto sin contaminación LAN
                         wan_if_cand = router_wan_gw_ifname or router_wan_ifname
                         if router_sw_mode == "1" and wan_if_cand and wan_if_cand in router_dev_counters:
@@ -20751,91 +21365,8 @@ def fetch_wifi_worker():
                 })
             wifi_clients = dedup_wifi
 
-            # Incorporar vecinos ARP activos descubiertos dinámicamente en cualquier subred LAN privada
-            arp_active_macs = set()
-            try:
-                p_neigh = subprocess.run(['ip', 'neigh'], capture_output=True, text=True, timeout=2)
-                for nline in p_neigh.stdout.splitlines():
-                    m_dev = re.search(r'\bdev\s+(\S+)', nline)
-                    n_dev = m_dev.group(1) if m_dev else ""
-                    if n_dev.startswith(("docker", "br-", "veth", "virbr", "tailscale", "tun", "wg")):
-                        continue
-                    m_n = re.search(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})\s+(\w+)', nline)
-                    if m_n and _is_lan_ipv4(m_n.group(1)):
-                        n_ip, n_mac, n_state = m_n.group(1), m_n.group(2).upper(), m_n.group(3)
-                        arp_active_macs.add(n_mac)
-                        if n_state in ('REACHABLE', 'STALE', 'DELAY') and n_mac not in known_macs and n_ip not in known_ips:
-                            known_macs.add(n_mac)
-                            known_ips.add(n_ip)
-                            info = arp_map.get(n_mac, {})
-                            d_name = friendly_names.get(n_mac) or info.get('name') or n_ip
-                            c_meta = classify_device(d_name, n_mac)
-                            dev_type = c_meta.get("type", "generic")
-                            is_active = (n_state in ('REACHABLE', 'DELAY'))
-                            is_wired_fallback = (n_mac in router_wired_map) or (dev_type in ("server", "pc", "nas", "network", "tv", "console"))
-                            is_24 = any(k in d_name.lower() for k in ["3ds", "esp", "tapo", "enchufe", "bombilla", "iot"])
-
-                            if is_wired_fallback:
-                                cable_clients.append({
-                                    "conn_type": "cable",
-                                    "band": i18n_t("hardware.net.band.cable_lan", base_dir=BASE_DIR),
-                                    "band_key": "cable_lan",
-                                    "iface": "LAN",
-                                    "mac": n_mac,
-                                    "ip": n_ip,
-                                    "name": d_name,
-                                    "tx_bytes": 0,
-                                    "rx_bytes": 0,
-                                    "rssi": 0,
-                                    "in_network": int(time.time() - BOOT_TIME),
-                                    "dev_type": dev_type,
-                                    "dev_icon": c_meta['icon'],
-                                    "brand": c_meta.get('brand', 'generic'),
-                                    "brand_name": c_meta.get('brand_name') or i18n_t("hardware.net.device.generic", base_dir=BASE_DIR),
-                                    "vendor": c_meta.get('brand_name') or i18n_t("hardware.net.device.generic", base_dir=BASE_DIR),
-                                    "vendor_key": None if c_meta.get('brand_name') else "generic",
-                                    "status": "online" if is_active else "idle",
-                                    "online": is_active,
-                                    "is_online": is_active,
-                                    "is_server": (dev_type == "server"),
-                                    "is_gateway": False
-                                })
-                            else:
-                                if is_24:
-                                    c_24 += 1
-                                    band_key = "wifi_24ghz"
-                                else:
-                                    c_5 += 1
-                                    band_key = "wifi_5ghz"
-                                band_val = i18n_t(f"hardware.net.band.{band_key}", base_dir=BASE_DIR)
-                                wifi_clients.append({
-                                    "conn_type": "wifi",
-                                    "band": band_val,
-                                    "band_key": band_key,
-                                    "iface": "arp-lan",
-                                    "mac": n_mac,
-                                    "ip": n_ip,
-                                    "name": d_name,
-                                    "tx_bytes": 0,
-                                    "rx_bytes": 0,
-                                    "rssi": -62 if is_active else -75,
-                                    "in_network": int(time.time() - BOOT_TIME),
-                                    "dev_type": dev_type,
-                                    "dev_icon": c_meta['icon'],
-                                    "brand": c_meta.get('brand', 'generic'),
-                                    "brand_name": c_meta.get('brand_name') or i18n_t("hardware.net.device.generic", base_dir=BASE_DIR),
-                                    "vendor": c_meta.get('brand_name') or i18n_t("hardware.net.device.generic", base_dir=BASE_DIR),
-                                    "vendor_key": None if c_meta.get('brand_name') else "generic",
-                                    "status": "online" if is_active else "idle",
-                                    "online": is_active,
-                                    "is_online": is_active,
-                                    "is_server": False,
-                                    "is_gateway": False
-                                })
-            except Exception:
-                pass
-
-            # Incorporar dispositivos LAN offline vistos recientemente en Pi-hole (<24h) o con alias conocido para mantener targets WoL tras expirar ARP
+            # Centralización exclusiva: NO consultar `ip neigh` local ni crear dispositivos "arp-lan".
+            # Únicamente se aceptan dispositivos procedentes del Router Asus (SSH) y Pi-hole.
             now_epoch = time.time()
             for r_mac, r_info in arp_map.items():
                 if not r_mac or r_mac in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF") or r_mac in known_macs:
@@ -20890,13 +21421,7 @@ def fetch_wifi_worker():
                 else:
                     wifi_clients.append(off_entry)
 
-            # Enriquecer cada dispositivo con velocidades WAN/LAN separadas, fuentes reales y datos de Pi-hole
-            srv_direct = dict(_SERVER_DIRECT_NET_SPEEDS)
-            srv_direct_fresh = (time.time() - float(srv_direct.get("ts") or 0.0)) < 10.0
-            peer_lan_snap = dict(_SERVER_PEER_LAN_SPEEDS)
-            peer_lan_fresh = (time.time() - float(peer_lan_snap.get("ts") or 0.0)) < 10.0
-            peer_lan_map = peer_lan_snap.get("peers") if peer_lan_fresh and isinstance(peer_lan_snap.get("peers"), dict) else {}
-
+            # Enriquecer cada dispositivo exclusivamente con fuentes Asus + Pi-hole y tráfico del Router Asus
             router_wan_rx_sum = 0.0
             router_wan_tx_sum = 0.0
             router_lan_rx_sum = 0.0
@@ -20906,28 +21431,37 @@ def fetch_wifi_worker():
 
             for c in cable_clients + wifi_clients:
                 mac = c.get('mac', '').upper()
-                srcs = set(c.get('sources') or [])
+                c_ip_check = str(c.get('ip') or '').strip()
+                if (mac and mac in server_macs) or (c_ip_check and c_ip_check in server_ips):
+                    c["is_local_host"] = True
+                    c["is_server"] = True
+
+                srcs = set()
                 ph = pihole_catalog.get(mac)
-                if ph:
+                if ph or str(c.get("iface") or "").startswith("pihole"):
                     srcs.add("pihole")
-                    c["pihole_queries"] = int(ph.get("pihole_queries") or 0)
-                    c["first_seen_ts"] = int(ph.get("first_seen_ts") or 0)
-                    c["last_seen_ts"] = int(ph.get("last_seen_ts") or 0)
-                    if not c.get("last_seen") and c["last_seen_ts"] > 0:
-                        try:
-                            c["last_seen"] = datetime.fromtimestamp(c["last_seen_ts"]).strftime("%d/%m %H:%M")
-                        except Exception:
-                            pass
-                    if ph.get("vendor") and c.get("vendor") in ("", "Dispositivo", "Dispositivo Genérico"):
-                        c["vendor"] = ph["vendor"]
-                if mac in router_macs_seen or c.get("iface") in ("eth5", "eth6", "AiMesh") or c.get("asus_node"):
+                    if ph:
+                        c["pihole_queries"] = int(ph.get("pihole_queries") or 0)
+                        c["first_seen_ts"] = int(ph.get("first_seen_ts") or 0)
+                        c["last_seen_ts"] = int(ph.get("last_seen_ts") or 0)
+                        if not c.get("last_seen") and c["last_seen_ts"] > 0:
+                            try:
+                                c["last_seen"] = datetime.fromtimestamp(c["last_seen_ts"]).strftime("%d/%m %H:%M")
+                            except Exception:
+                                pass
+                        if ph.get("vendor") and c.get("vendor") in ("", "Dispositivo", "Dispositivo Genérico"):
+                            c["vendor"] = ph["vendor"]
+                if (
+                    mac in router_macs_seen
+                    or c.get("is_gateway")
+                    or c.get("iface") in ("eth5", "eth6", "AiMesh")
+                    or bool(c.get("asus_node"))
+                    or mac in fcache_wan_macs
+                    or mac in router_arp_mac_to_ip
+                ):
                     srcs.add("asus")
-                if c.get("is_gateway") or mac in fcache_wan_macs or mac in router_arp_mac_to_ip:
-                    srcs.add("gateway")
-                if mac in arp_active_macs:
-                    srcs.add("arp")
-                if c.get("is_server"):
-                    srcs.add("server")
+                if not srcs:
+                    srcs.add("pihole")
                 c["sources"] = sorted(srcs)
 
                 fc = fcache_stats.get(mac, {})
@@ -20940,25 +21474,14 @@ def fetch_wifi_worker():
                 lan_down = float(fc.get('lan_speed_down', 0.0) or 0.0)
                 lan_up = float(fc.get('lan_speed_up', 0.0) or 0.0)
 
-                if c.get("is_local_host") and srv_direct_fresh:
-                    wan_down = max(wan_down, float(srv_direct.get("wan_rx") or 0.0))
-                    wan_up = max(wan_up, float(srv_direct.get("wan_tx") or 0.0))
-                    lan_down = max(lan_down, float(srv_direct.get("lan_rx") or 0.0))
-                    lan_up = max(lan_up, float(srv_direct.get("lan_tx") or 0.0))
-                elif not c.get("is_gateway"):
-                    c_ip = str(c.get("ip") or "").strip()
-                    if c_ip and c_ip in peer_lan_map:
-                        p_spd = peer_lan_map[c_ip]
-                        lan_down = max(lan_down, float(p_spd.get("lan_down") or 0.0))
-                        lan_up = max(lan_up, float(p_spd.get("lan_up") or 0.0))
-                    if mac in wl_speed_map:
-                        wl_d, wl_u = wl_speed_map[mac]
-                        cur_tot_d = wan_down + lan_down
-                        cur_tot_u = wan_up + lan_up
-                        if wl_d > cur_tot_d:
-                            lan_down = round(lan_down + (wl_d - cur_tot_d), 1)
-                        if wl_u > cur_tot_u:
-                            lan_up = round(lan_up + (wl_u - cur_tot_u), 1)
+                if not c.get("is_gateway") and mac in wl_speed_map:
+                    wl_d, wl_u = wl_speed_map[mac]
+                    cur_tot_d = wan_down + lan_down
+                    cur_tot_u = wan_up + lan_up
+                    if wl_d > cur_tot_d:
+                        lan_down = round(lan_down + (wl_d - cur_tot_d), 1)
+                    if wl_u > cur_tot_u:
+                        lan_up = round(lan_up + (wl_u - cur_tot_u), 1)
 
                 c['wan_speed_down'] = round(wan_down, 1)
                 c['wan_speed_up'] = round(wan_up, 1)
@@ -20978,8 +21501,8 @@ def fetch_wifi_worker():
 
             wifi_tx = sum(c.get('tx_bytes', 0) for c in wifi_clients)
             wifi_rx = sum(c.get('rx_bytes', 0) for c in wifi_clients)
-            cable_tx = asus_eth4_tx + asus_eth0_tx + asus_eth3_tx + local_server_tx
-            cable_rx = asus_eth4_rx + asus_eth0_rx + asus_eth3_rx + local_server_rx
+            cable_tx = asus_eth4_tx + asus_eth0_tx + asus_eth3_tx
+            cable_rx = asus_eth4_rx + asus_eth0_rx + asus_eth3_rx
 
             all_clients = cable_clients + wifi_clients
             all_clients.sort(key=lambda x: (x.get('wan_speed_down', 0), x.get('speed_down', 0), x.get('tx_bytes', 0), x.get('ip', '')), reverse=True)
@@ -20990,24 +21513,19 @@ def fetch_wifi_worker():
                 cur_router_ssh_err = ROUTER_SSH_LAST_ERROR
                 cur_router_encrypted = bool(ROUTER_CREDS_ENCRYPTED)
                 cur_router_decrypt_failed = bool(ROUTER_CREDS_DECRYPT_FAILED)
-            detected_router_ip = cur_router_ip or next((c.get('ip', '') for c in cable_clients if c.get('is_gateway')), '')
+            detected_router_ip = cur_router_ip or gw_ip or ""
             router_wan_avail = bool(router_ssh_ok and (router_hw_wan_valid or gw_mac))
             if router_wan_avail:
                 if router_hw_wan_valid:
                     router_wan_rx_sum = router_hw_wan_rx_bps
                     router_wan_tx_sum = router_hw_wan_tx_bps
                 else:
-                    srv_wan_rx_v = float(srv_direct.get("wan_rx") or 0.0) if srv_direct_fresh else 0.0
-                    srv_wan_tx_v = float(srv_direct.get("wan_tx") or 0.0) if srv_direct_fresh else 0.0
-                    router_wan_rx_sum = max(fcache_unique_wan_rx_bps, clients_wan_rx_sum, srv_wan_rx_v)
-                    router_wan_tx_sum = max(fcache_unique_wan_tx_bps, clients_wan_tx_sum, srv_wan_tx_v)
-                # Agregación LAN direccional sin duplicar flujos espejo (Servidor -> Cliente no suma como bajada+subida simultáneas)
-                srv_lan_rx_v = float(srv_direct.get("lan_rx") or 0.0) if srv_direct_fresh else 0.0
-                srv_lan_tx_v = float(srv_direct.get("lan_tx") or 0.0) if srv_direct_fresh else 0.0
-                router_lan_rx_sum = round(max(srv_lan_rx_v, fcache_lan_to_server_bps) + fcache_lan_p2p_bps, 1)
-                router_lan_tx_sum = round(max(srv_lan_tx_v, fcache_lan_from_server_bps), 1)
+                    router_wan_rx_sum = max(fcache_unique_wan_rx_bps, clients_wan_rx_sum)
+                    router_wan_tx_sum = max(fcache_unique_wan_tx_bps, clients_wan_tx_sum)
+                # Agregación LAN exclusivamente desde FlowCache del Router Asus
+                router_lan_rx_sum = round(fcache_lan_to_server_bps + fcache_lan_p2p_bps, 1)
+                router_lan_tx_sum = round(fcache_lan_from_server_bps, 1)
             else:
-                # Sin router SSH activo, nunca duplicar el tráfico del host como si fuera telemetría del router
                 router_wan_rx_sum = 0.0
                 router_wan_tx_sum = 0.0
                 router_lan_rx_sum = 0.0
@@ -21015,7 +21533,6 @@ def fetch_wifi_worker():
 
             pihole_online_cnt = sum(1 for c in all_clients if "pihole" in (c.get("sources") or []) and c.get("online", True))
             asus_cnt = sum(1 for c in all_clients if "asus" in (c.get("sources") or []))
-            gw_cnt = sum(1 for c in all_clients if "gateway" in (c.get("sources") or []))
 
             summary = {
                 "total_clients": len(all_clients),
@@ -21029,11 +21546,11 @@ def fetch_wifi_worker():
                 "router_ip": detected_router_ip,
                 "router_model": asus_model,
                 "asus_model": asus_model,
-                "gateway_ip": gw_ip or "",
+                "gateway_ip": gw_ip or cur_router_ip or "",
                 "gateway_mac": gw_mac or "",
-                "gateway_name": gw_name_resolved,
-                "gateway_model": gw_upnp.get("model_display", ""),
-                "router_online": bool(router_ssh_ok or any(c.get('is_gateway') for c in cable_clients)),
+                "gateway_name": gw_name_resolved or (f"ASUS {asus_model}" if asus_model else ""),
+                "gateway_model": f"ASUS {asus_model}".strip() if asus_model else "",
+                "router_online": bool(router_ssh_ok),
                 "router_configured": router_configured,
                 "router_ssh_error": cur_router_ssh_err,
                 "router_encrypted": cur_router_encrypted,
@@ -21044,37 +21561,32 @@ def fetch_wifi_worker():
                 "router_wan_tx_bytes_sec": round(router_wan_tx_sum, 1),
                 "router_lan_rx_bytes_sec": round(router_lan_rx_sum, 1),
                 "router_lan_tx_bytes_sec": round(router_lan_tx_sum, 1),
+                "centralized_sources": ["asus", "pihole"],
                 "router_traffic_source": (
-                    f"SSH · {asus_model or 'Router'}"
+                    f"Router Asus · {asus_model or 'SSH'}"
                     if (router_wan_avail and router_hw_wan_valid)
                     else (
-                        f"SSH fcache · {asus_model or 'Router'}"
+                        f"Router Asus fcache · {asus_model or 'SSH'}"
                         if router_wan_avail
-                        else f"NIC local · {HOSTNAME or 'Host Local'}"
+                        else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
                     )
                 ),
                 "wan_traffic_source": (
-                    f"SSH · {asus_model or 'Router'} ({router_wan_ifname or 'WAN'})"
+                    f"Router Asus · {asus_model or 'SSH'} ({router_wan_ifname or 'WAN'})"
                     if (router_wan_avail and router_hw_wan_valid)
                     else (
-                        f"SSH fcache · {asus_model or 'Router'}"
+                        f"Router Asus fcache · {asus_model or 'SSH'}"
                         if router_wan_avail
-                        else f"NIC local · {HOSTNAME or 'Host Local'}"
+                        else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
                     )
                 ),
                 "lan_traffic_source": (
-                    f"NIC local ({HOSTNAME or 'Host'}) + SSH fcache ({asus_model or 'Router'})"
+                    f"Router Asus fcache · {asus_model or 'SSH'}"
                     if router_wan_avail
-                    else f"NIC local · {HOSTNAME or 'Host Local'}"
+                    else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
                 ),
                 "pihole_db_total": len(pihole_catalog),
                 "sources_status": {
-                    "pihole": {
-                        "available": bool(pihole_catalog),
-                        "count": len(pihole_catalog),
-                        "online_count": pihole_online_cnt,
-                        "label": "Pi-hole",
-                    },
                     "asus": {
                         "available": bool(router_ssh_ok),
                         "count": asus_cnt,
@@ -21083,13 +21595,11 @@ def fetch_wifi_worker():
                         "ip": cur_router_ip,
                         "creds_decrypt_failed": cur_router_decrypt_failed,
                     },
-                    "gateway": {
-                        "available": bool(gw_ip),
-                        "count": gw_cnt,
-                        "online_count": gw_cnt,
-                        "label": gw_name_resolved or gw_ip,
-                        "model": gw_upnp.get("model_display", ""),
-                        "ip": gw_ip or "",
+                    "pihole": {
+                        "available": bool(pihole_catalog),
+                        "count": len(pihole_catalog),
+                        "online_count": pihole_online_cnt,
+                        "label": "Pi-hole",
                     },
                 },
                 "total_tx_bytes": cable_tx + wifi_tx,
@@ -21145,43 +21655,75 @@ def fetch_security_worker():
                     "percent_blocked": 0.0,
                     "top_blocked": []
                 }
+                ph_cfg_sec = _get_pihole_paths()
                 conn_g = None
                 conn_f = None
                 try:
-                    if now - last_gravity_check > 300 or cached_gravity == 0:
-                        conn_g = sqlite3.connect("file:/etc/pihole/gravity.db?mode=ro", uri=True, timeout=2.0)
-                        row_g = conn_g.execute("SELECT count(*) FROM gravity;").fetchone()
-                        if row_g and row_g[0]:
-                            cached_gravity = int(row_g[0])
-                            last_gravity_check = now
+                    if ph_cfg_sec["mode"] == "remote_api" or (ph_cfg_sec["mode"] == "hybrid" and not os.path.isfile(ph_cfg_sec["db_path"]) and ph_cfg_sec["url"]):
+                        stats_api, err_api = _pihole_v6_request("/api/stats/summary", url=ph_cfg_sec["url"], password=ph_cfg_sec["password"], timeout=6.0)
+                        if not err_api and isinstance(stats_api, dict):
+                            q_obj = stats_api.get("queries") if isinstance(stats_api.get("queries"), dict) else {}
+                            g_obj = stats_api.get("gravity") if isinstance(stats_api.get("gravity"), dict) else {}
+                            total_q = int(q_obj.get("total") or 0)
+                            blocked_q = int(q_obj.get("blocked") or 0)
+                            grav_cnt = int(g_obj.get("domains_being_blocked") or cached_gravity or 0)
+                            pct = round((blocked_q / total_q * 100), 1) if total_q > 0 else 0.0
+                            pihole_data = {
+                                "available": True,
+                                "online": True,
+                                "domains_being_blocked": grav_cnt,
+                                "domains_blocked": grav_cnt,
+                                "dns_queries_today": total_q,
+                                "total_queries": total_q,
+                                "ads_blocked_today": blocked_q,
+                                "blocked_today": blocked_q,
+                                "ads_percentage_today": pct,
+                                "percent_blocked": pct,
+                                "top_blocked": [],
+                                "status": "online",
+                                "source": "pihole_api",
+                            }
+                            cached_pihole_data = dict(pihole_data)
+                            last_pihole_query_ts = now
+                        else:
+                            pihole_data["error"] = err_api or "Pi-hole API unavailable"
+                            last_pihole_query_ts = now
+                    else:
+                        if now - last_gravity_check > 300 or cached_gravity == 0:
+                            conn_g = sqlite3.connect(f"file:{ph_cfg_sec['gravity_path']}?mode=ro", uri=True, timeout=2.0)
+                            row_g = conn_g.execute("SELECT count(*) FROM gravity;").fetchone()
+                            if row_g and row_g[0]:
+                                cached_gravity = int(row_g[0])
+                                last_gravity_check = now
 
-                    conn_f = sqlite3.connect("file:/etc/pihole/pihole-FTL.db?mode=ro", uri=True, timeout=2.0)
-                    cur_f = conn_f.cursor()
-                    sql_today = "SELECT count(*), sum(CASE WHEN status IN (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16) THEN 1 ELSE 0 END) FROM query_storage WHERE timestamp >= strftime('%s', 'now', 'start of day');"
-                    row_t = cur_f.execute(sql_today).fetchone()
-                    total_q = int(row_t[0] or 0) if row_t else 0
-                    blocked_q = int(row_t[1] or 0) if row_t else 0
+                        conn_f = sqlite3.connect(f"file:{ph_cfg_sec['db_path']}?mode=ro", uri=True, timeout=2.0)
+                        cur_f = conn_f.cursor()
+                        sql_today = "SELECT count(*), sum(CASE WHEN status IN (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16) THEN 1 ELSE 0 END) FROM query_storage WHERE timestamp >= strftime('%s', 'now', 'start of day');"
+                        row_t = cur_f.execute(sql_today).fetchone()
+                        total_q = int(row_t[0] or 0) if row_t else 0
+                        blocked_q = int(row_t[1] or 0) if row_t else 0
 
-                    sql_top = "SELECT domain, count(*) as c FROM queries WHERE status IN (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16) AND timestamp >= strftime('%s', 'now', 'start of day') GROUP BY domain ORDER BY c DESC LIMIT 5;"
-                    top_blocked = [{"domain": r[0], "count": int(r[1])} for r in cur_f.execute(sql_top).fetchall() if r[0]]
+                        sql_top = "SELECT domain, count(*) as c FROM queries WHERE status IN (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16) AND timestamp >= strftime('%s', 'now', 'start of day') GROUP BY domain ORDER BY c DESC LIMIT 5;"
+                        top_blocked = [{"domain": r[0], "count": int(r[1])} for r in cur_f.execute(sql_top).fetchall() if r[0]]
 
-                    pct = round((blocked_q / total_q * 100), 1) if total_q > 0 else 0.0
-                    pihole_data = {
-                        "available": True,
-                        "online": True,
-                        "domains_being_blocked": cached_gravity,
-                        "domains_blocked": cached_gravity,
-                        "dns_queries_today": total_q,
-                        "total_queries": total_q,
-                        "ads_blocked_today": blocked_q,
-                        "blocked_today": blocked_q,
-                        "ads_percentage_today": pct,
-                        "percent_blocked": pct,
-                        "top_blocked": top_blocked,
-                        "status": "online"
-                    }
-                    cached_pihole_data = dict(pihole_data)
-                    last_pihole_query_ts = now
+                        pct = round((blocked_q / total_q * 100), 1) if total_q > 0 else 0.0
+                        pihole_data = {
+                            "available": True,
+                            "online": True,
+                            "domains_being_blocked": cached_gravity,
+                            "domains_blocked": cached_gravity,
+                            "dns_queries_today": total_q,
+                            "total_queries": total_q,
+                            "ads_blocked_today": blocked_q,
+                            "blocked_today": blocked_q,
+                            "ads_percentage_today": pct,
+                            "percent_blocked": pct,
+                            "top_blocked": top_blocked,
+                            "status": "online",
+                            "source": "pihole_db",
+                        }
+                        cached_pihole_data = dict(pihole_data)
+                        last_pihole_query_ts = now
                 except Exception as pe:
                     pihole_data["error"] = str(pe)
                     last_pihole_query_ts = now
@@ -22096,15 +22638,22 @@ def background_collector():
             with PING_LATENCY_LOCK:
                 ping_latency_data = dict(PING_LATENCY_CACHE)
 
+            # Gráficas de red centralizadas exclusivamente en Router Asus (sin fallback a NIC local del host)
+            eff_rx_graph = round(router_wan_rx_live + router_lan_rx_live, 1)
+            eff_tx_graph = round(router_wan_tx_live + router_lan_tx_live, 1)
+
             net_info = {
-                "rx_bytes_sec": rx_bytes_sec,
-                "tx_bytes_sec": tx_bytes_sec,
-                "wan_rx_bytes_sec": wan_rx_bytes_sec,
-                "wan_tx_bytes_sec": wan_tx_bytes_sec,
-                "lan_rx_bytes_sec": lan_rx_bytes_sec,
-                "lan_tx_bytes_sec": lan_tx_bytes_sec,
-                "rx_total_bytes": curr_rx,
-                "tx_total_bytes": curr_tx,
+                "rx_bytes_sec": eff_rx_graph,
+                "tx_bytes_sec": eff_tx_graph,
+                "wan_rx_bytes_sec": router_wan_rx_live,
+                "wan_tx_bytes_sec": router_wan_tx_live,
+                "lan_rx_bytes_sec": router_lan_rx_live,
+                "lan_tx_bytes_sec": router_lan_tx_live,
+                "rx_total_bytes": int(wifi_summary_copy.get("total_rx_bytes") or 0),
+                "tx_total_bytes": int(wifi_summary_copy.get("total_tx_bytes") or 0),
+                "telemetry_source": "asus_pihole",
+                "router_connected": router_wan_avail_now,
+                "router_model": str(wifi_summary_copy.get("router_model") or ""),
                 "local_ip": SERVER_LOCAL_IP,
                 "interfaces": interfaces,
                 "interfaces_list": interfaces_list,
@@ -22146,12 +22695,12 @@ def background_collector():
             gpu_sample = round(float(gpu_info.get("gpu_util_percent", 0) if gpu_info.get("available") else 0), 2)
             ram_sample = round(float(ram_info.get("percent", 0) or 0.0), 2)
             ram_tot_sample = round(float(ram_info.get("total_used_percent", 0) or 0.0), 2)
-            net_rx_sample = round(rx_bytes_sec / (1024 * 1024), 2)
-            net_tx_sample = round(tx_bytes_sec / (1024 * 1024), 2)
-            net_wan_rx_sample = round(wan_rx_bytes_sec / (1024 * 1024), 2)
-            net_wan_tx_sample = round(wan_tx_bytes_sec / (1024 * 1024), 2)
-            net_lan_rx_sample = round(lan_rx_bytes_sec / (1024 * 1024), 2)
-            net_lan_tx_sample = round(lan_tx_bytes_sec / (1024 * 1024), 2)
+            net_rx_sample = round(eff_rx_graph / (1024 * 1024), 2)
+            net_tx_sample = round(eff_tx_graph / (1024 * 1024), 2)
+            net_wan_rx_sample = round(router_wan_rx_live / (1024 * 1024), 2)
+            net_wan_tx_sample = round(router_wan_tx_live / (1024 * 1024), 2)
+            net_lan_rx_sample = round(router_lan_rx_live / (1024 * 1024), 2)
+            net_lan_tx_sample = round(router_lan_tx_live / (1024 * 1024), 2)
             disk_r_sample = round(read_bytes_sec / (1024 * 1024), 2)
             disk_w_sample = round(write_bytes_sec / (1024 * 1024), 2)
 
@@ -22434,6 +22983,8 @@ VALID_WEB_PREFIXES = (
     "/telegram",
     "/sistema",
     "/system",
+    "/credenciales",
+    "/credentials",
     "/temas",
     "/themes",
     "/consola",
@@ -23664,6 +24215,23 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 chunk_len = min(remaining, len(zero_block))
                 self.wfile.write(zero_block[:chunk_len])
                 remaining -= chunk_len
+            return
+
+        elif clean_path == "/api/settings/credentials":
+            if not auth["is_trusted"]:
+                self.send_response(403)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            payload = _build_system_credentials_public_status()
+            resp = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
             return
 
         elif clean_path == "/api/network/router-credentials":
@@ -26405,6 +26973,130 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
+        # Módulo unificado de credenciales del sistema (Router Asus, Pi-hole, Servicios/IA) con bloqueo de edición
+        elif clean_path == "/api/settings/credentials":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                err_resp = json.dumps({"ok": False, "error": "Dispositivo no certificado."}, ensure_ascii=False).encode('utf-8')
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(err_resp)))
+                self.end_headers()
+                self.wfile.write(err_resp)
+                return
+            body, err_code = self._read_json_body(max_bytes=16384)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            data = body if isinstance(body, dict) else {}
+            action = str(data.get("action") or "save").strip().lower()
+            actor_label = str(auth.get("device_name") or auth.get("device_id") or self.client_address[0] or "admin")
+            if action == "test_router":
+                r_in = data.get("router") if isinstance(data.get("router"), dict) else data
+                with SYSTEM_CREDS_LOCK:
+                    cur_r = dict(SYSTEM_CREDENTIALS_STATE.get("router") or {})
+                t_ip = str(r_in.get("router_ip") or cur_r.get("router_ip") or "").strip()
+                t_user = str(r_in.get("router_user") or cur_r.get("router_user") or "").strip()
+                raw_tp = r_in.get("router_pass")
+                t_pass = str(raw_tp) if (raw_tp is not None and str(raw_tp) != "") else str(cur_r.get("router_pass") or "")
+                t_port = r_in.get("router_port") if "router_port" in r_in else cur_r.get("router_port", 22)
+                ok_ssh, model_name, err_ssh = _test_router_ssh_connection(t_ip, t_user, t_pass, t_port)
+                status_code = 200 if ok_ssh else 400
+                out_payload = {
+                    "ok": ok_ssh,
+                    "model": model_name,
+                    "message": f"Conexión SSH verificada{f' ({model_name})' if model_name else ''}." if ok_ssh else err_ssh,
+                    "error": "" if ok_ssh else err_ssh,
+                }
+            elif action == "test_pihole":
+                p_in = data.get("pihole") if isinstance(data.get("pihole"), dict) else data
+                p_res = _test_pihole_connection(
+                    mode=p_in.get("mode") or p_in.get("pihole_mode"),
+                    url=p_in.get("url") if "url" in p_in else p_in.get("pihole_url"),
+                    password=p_in.get("password") if "password" in p_in else p_in.get("pihole_password"),
+                    db_path=p_in.get("db_path") if "db_path" in p_in else p_in.get("pihole_db_path"),
+                )
+                status_code = 200 if p_res.get("ok") else 400
+                out_payload = p_res
+            elif action == "save":
+                data["_actor"] = actor_label
+                status_code, out_payload = _save_system_credentials_payload(data)
+            elif action == "clear_section":
+                status_code, out_payload = _clear_system_credentials_section(data.get("section") or "")
+            else:
+                status_code = 400
+                out_payload = {"ok": False, "error": f"Acción no soportada: {action}"}
+
+            resp = json.dumps(out_payload, ensure_ascii=False).encode('utf-8')
+            self.send_response(status_code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
+        # Bloqueo / Desbloqueo de edición del módulo de credenciales (desbloqueo exige contraseña maestra)
+        elif clean_path == "/api/settings/credentials/lock":
+            auth = check_trust_status(self)
+            if not auth["is_trusted"]:
+                err_resp = json.dumps({"ok": False, "error": "Dispositivo no certificado."}, ensure_ascii=False).encode('utf-8')
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_security_headers()
+                self.send_header('Content-Length', str(len(err_resp)))
+                self.end_headers()
+                self.wfile.write(err_resp)
+                return
+            body, err_code = self._read_json_body(max_bytes=4096)
+            if err_code:
+                self.send_response(err_code)
+                self.send_security_headers()
+                self.end_headers()
+                return
+            data = body if isinstance(body, dict) else {}
+            action = str(data.get("action") or "").strip().lower()
+            actor_label = str(auth.get("device_name") or auth.get("device_id") or self.client_address[0] or "admin")
+            if action == "lock":
+                ok_l, err_l = _set_credentials_edit_lock(True, actor=actor_label)
+                status_code = 200 if ok_l else 500
+                out_payload = _build_system_credentials_public_status() if ok_l else {"ok": False, "error": err_l}
+                if ok_l:
+                    out_payload["message"] = "Edición de credenciales bloqueada."
+            elif action == "unlock":
+                mk = str(data.get("master_key") or "")
+                if not verify_master_key(mk):
+                    status_code = 403
+                    out_payload = {
+                        "ok": False,
+                        "code": "INVALID_MASTER_KEY",
+                        "edit_locked": _is_credentials_edit_locked(),
+                        "error": "Contraseña maestra incorrecta.",
+                    }
+                else:
+                    ok_u, err_u = _set_credentials_edit_lock(False, actor=actor_label)
+                    status_code = 200 if ok_u else 500
+                    out_payload = _build_system_credentials_public_status() if ok_u else {"ok": False, "error": err_u}
+                    if ok_u:
+                        out_payload["message"] = "Edición de credenciales desbloqueada."
+            else:
+                status_code = 400
+                out_payload = {"ok": False, "error": f"Acción no soportada: {action}"}
+
+            resp = json.dumps(out_payload, ensure_ascii=False).encode('utf-8')
+            self.send_response(status_code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_security_headers()
+            self.send_header('Content-Length', str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         # Configuración en caliente de credenciales SSH del router (protegido por Zero-Trust para dispositivos certificados + cifrado AES-256-GCM)
         elif clean_path == "/api/network/router-credentials":
             auth = check_trust_status(self)
@@ -26437,7 +27129,15 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
             r_port = data.get("router_port", 22)
 
             status_code = 200
-            if action == "clear":
+            if action in ("clear", "save") and _is_credentials_edit_locked():
+                status_code = 423
+                out_payload = {
+                    "ok": False,
+                    "code": "CREDENTIALS_EDIT_LOCKED",
+                    "edit_locked": True,
+                    "error": "La edición de credenciales está bloqueada. Desbloquéala primero en Ajustes → Credenciales.",
+                }
+            elif action == "clear":
                 _clear_router_credentials_vault()
                 out_payload = {
                     "ok": True,

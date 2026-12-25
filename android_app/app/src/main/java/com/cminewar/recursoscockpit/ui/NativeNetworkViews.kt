@@ -41,6 +41,7 @@ fun NativeNetworkTab(
     lanTxHistory: List<Float>,
     initialSearchFilter: String = "",
     isDark: Boolean,
+    onOpenCredentials: () -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -186,10 +187,11 @@ fun NativeNetworkTab(
         ) {
             when (selectedSubTab) {
                 "traffic" -> {
-                    val wanRx = net?.optDouble("wan_rx_bytes_sec", net.optDouble("rx_bytes_sec", 0.0)) ?: 0.0
-                    val wanTx = net?.optDouble("wan_tx_bytes_sec", net.optDouble("tx_bytes_sec", 0.0)) ?: 0.0
-                    val lanRx = net?.optDouble("lan_rx_bytes_sec", 0.0) ?: 0.0
-                    val lanTx = net?.optDouble("lan_tx_bytes_sec", 0.0) ?: 0.0
+                    val rAvail = wifiSum?.optBoolean("router_wan_available", false) == true
+                    val wanRx = if (rAvail) wifiSum?.optDouble("router_wan_rx_bytes_sec", 0.0) ?: 0.0 else 0.0
+                    val wanTx = if (rAvail) wifiSum?.optDouble("router_wan_tx_bytes_sec", 0.0) ?: 0.0 else 0.0
+                    val lanRx = if (rAvail) wifiSum?.optDouble("router_lan_rx_bytes_sec", 0.0) ?: 0.0 else 0.0
+                    val lanTx = if (rAvail) wifiSum?.optDouble("router_lan_tx_bytes_sec", 0.0) ?: 0.0 else 0.0
                     val ifaces = net?.optJSONArray("interfaces_list").toObjectList()
                     val pingTargets = net?.optJSONObject("ping_latency")?.optJSONArray("targets").toObjectList()
 
@@ -912,64 +914,23 @@ fun NativeNetworkTab(
                         }
                     }
 
-                    // Configuración SSH del Router
+                    // Resumen centralizado Router Asus + Pi-hole (credenciales y bloqueo en Ajustes)
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "${I18nDictionary.t(ctx, "overview.router_cfg_title", "Router SSH")} (${if (routerConfigured) "Vinculado" else "Sin vincular"})",
+                                I18nDictionary.t(ctx, "creds.sources_exclusive_notice", "Datos centralizados exclusivamente en Router Asus y Pi-hole"),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                            OutlinedTextField(value = routerIp, onValueChange = { routerIp = it }, label = { Text("IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = routerPort, onValueChange = { routerPort = it }, label = { Text("Puerto") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = routerUser, onValueChange = { routerUser = it }, label = { Text("Usuario") }, singleLine = true, modifier = Modifier.weight(1.5f))
-                            }
-                            OutlinedTextField(
-                                value = routerPass,
-                                onValueChange = { routerPass = it },
-                                label = { Text("Contraseña SSH") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
+                            Text(
+                                "Router Asus: ${if (routerConfigured) "Vinculado" else "Sin vincular"}${if (routerIp.isNotBlank()) " ($routerIp)" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val payload = mapOf("action" to "test", "router_ip" to routerIp.trim(), "router_port" to (routerPort.toIntOrNull() ?: 22), "router_user" to routerUser.trim(), "router_pass" to routerPass)
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", payload, timeoutMs = 15000L)
-                                            onToast(formatApiError(r, c, "Conexión SSH correcta"))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Probar", fontSize = 11.sp) }
-                                Button(
-                                    onClick = {
-                                        scope.launch {
-                                            val payload = mapOf("action" to "save", "router_ip" to routerIp.trim(), "router_port" to (routerPort.toIntOrNull() ?: 22), "router_user" to routerUser.trim(), "router_pass" to routerPass)
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", payload)
-                                            if (c in 200..299 && r?.optBoolean("ok", true) != false) routerConfigured = true
-                                            onToast(formatApiError(r, c, "Router guardado"))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Guardar", fontSize = 11.sp) }
-                                OutlinedButton(
-                                    onClick = {
-                                        confirmReq = Triple("Desvincular Router SSH", "¿Eliminar credenciales guardadas del router?", {
-                                            scope.launch {
-                                                val (r, c) = apiService.apiPostJson(activeUrl, "/api/network/router-credentials", mapOf("action" to "clear"))
-                                                if (c in 200..299 && r?.optBoolean("ok", true) != false) {
-                                                    routerConfigured = false
-                                                    routerPass = ""
-                                                }
-                                                onToast(formatApiError(r, c, "Router desvinculado"))
-                                            }
-                                        })
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Borrar", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                            Button(onClick = onOpenCredentials, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(I18nDictionary.t(ctx, "creds.open_in_settings_btn", "Abrir Credenciales en Ajustes"), fontSize = 12.sp)
                             }
                         }
                     }

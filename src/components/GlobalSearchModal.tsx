@@ -242,6 +242,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         hint: 'DuckDNS · DDNS',
       },
       {
+        id: 'nav-credentials',
+        title: t('more.subtabs.credentials'),
+        category: t('nav.mas'),
+        tab: 'mas',
+        subTab: 'credentials',
+        icon: <Shield className="h-4 w-4 text-amber-500" />,
+        hint: 'Router Asus · Pi-hole · AES-256-GCM',
+      },
+      {
         id: 'nav-updates',
         title: t('more.subtabs.updates'),
         category: t('nav.mas'),

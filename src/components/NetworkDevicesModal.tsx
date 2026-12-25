@@ -40,7 +40,7 @@ import { formatSpeed } from '../utils/formatters';
 import { useI18n } from '../i18n';
 
 export type NetworkInspectTab = 'devices' | 'bandwidth';
-type DbSourceFilter = 'all' | 'online' | 'pihole' | 'asus' | 'gateway';
+type DbSourceFilter = 'all' | 'online' | 'pihole' | 'asus';
 type BandwidthSortKey = 'wan_down' | 'wan_up' | 'wan_total' | 'lan_total' | 'name';
 
 interface NetworkDevicesModalProps {
@@ -48,6 +48,7 @@ interface NetworkDevicesModalProps {
   metrics: MetricsPayload | null;
   onPowerAction: (action: 'wake' | 'shutdown', client: WifiClient) => void;
   actionPendingMac: string | null;
+  onOpenCredentials?: () => void;
   onClose: () => void;
 }
 
@@ -66,6 +67,7 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
   metrics,
   onPowerAction,
   actionPendingMac,
+  onOpenCredentials,
   onClose,
 }) => {
   const { t, locale } = useI18n();
@@ -173,15 +175,6 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
     [dbResponse?.summary, metrics?.wifi_summary]
   );
 
-  const gatewayTitle = useMemo(() => {
-    const gModel = summary.gateway_model?.trim();
-    const gName = summary.gateway_name?.trim();
-    if (gName && gModel && !gName.toLowerCase().includes(gModel.toLowerCase())) {
-      return `${gName} · ${gModel}`;
-    }
-    return gName || gModel || t('overview.db_source_gateway');
-  }, [summary.gateway_model, summary.gateway_name, t]);
-
   const asusTitle = useMemo(() => {
     return summary.asus_model ? `${t('overview.db_source_asus')} (${summary.asus_model})` : t('overview.db_source_asus');
   }, [summary.asus_model, t]);
@@ -190,7 +183,6 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
     let online = 0;
     let pihole = 0;
     let asus = 0;
-    let gateway = 0;
     for (const d of mergedDevices) {
       const isOnline = d.online !== false && d.is_online !== false;
       if (isOnline) online += 1;
@@ -198,11 +190,8 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
       if (srcs.includes('pihole') || (d.pihole_queries ?? 0) > 0 || d.iface === 'pihole-db' || d.iface === 'pihole-wol') {
         pihole += 1;
       }
-      if (srcs.includes('asus') || Boolean(d.asus_node) || d.iface === 'eth5' || d.iface === 'eth6' || d.iface === 'AiMesh') {
+      if (srcs.includes('asus') || Boolean(d.asus_node) || d.is_gateway || d.iface === 'eth5' || d.iface === 'eth6' || d.iface === 'AiMesh') {
         asus += 1;
-      }
-      if (srcs.includes('gateway') || d.is_gateway || (d.wan_speed_down ?? 0) > 0 || (d.wan_speed_up ?? 0) > 0) {
-        gateway += 1;
       }
     }
     return {
@@ -210,7 +199,6 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
       online,
       pihole,
       asus,
-      gateway,
     };
   }, [mergedDevices]);
 
@@ -234,18 +222,10 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
         sourceFilter === 'asus' &&
         !srcs.includes('asus') &&
         !d.asus_node &&
+        !d.is_gateway &&
         d.iface !== 'eth5' &&
         d.iface !== 'eth6' &&
         d.iface !== 'AiMesh'
-      ) {
-        return false;
-      }
-      if (
-        sourceFilter === 'gateway' &&
-        !srcs.includes('gateway') &&
-        !d.is_gateway &&
-        (d.wan_speed_down ?? 0) <= 0 &&
-        (d.wan_speed_up ?? 0) <= 0
       ) {
         return false;
       }
@@ -317,13 +297,13 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
 
   const globalDownRate = summary.router_wan_available
     ? Number(summary.router_wan_rx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_rx_bytes_sec ?? 0);
+    : 0;
   const globalUpRate = summary.router_wan_available
     ? Number(summary.router_wan_tx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_tx_bytes_sec ?? 0);
+    : 0;
   const globalLanRate = summary.router_wan_available
     ? Number(summary.router_lan_rx_bytes_sec ?? 0) + Number(summary.router_lan_tx_bytes_sec ?? 0)
-    : Number(metrics?.net?.lan_rx_bytes_sec ?? 0) + Number(metrics?.net?.lan_tx_bytes_sec ?? 0);
+    : 0;
 
   const toggleSort = (key: BandwidthSortKey) => {
     if (sortBy === key) {
@@ -551,9 +531,8 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
                   [
                     { key: 'online' as DbSourceFilter, label: `${t('overview.db_source_online')} (${sourceCounts.online})`, icon: <Activity className="h-3.5 w-3.5" /> },
                     { key: 'all' as DbSourceFilter, label: `${t('overview.db_source_all')} (${sourceCounts.all})`, icon: <Network className="h-3.5 w-3.5" /> },
-                    { key: 'pihole' as DbSourceFilter, label: `${t('overview.db_source_pihole')} (${sourceCounts.pihole})`, icon: <Database className="h-3.5 w-3.5" /> },
                     { key: 'asus' as DbSourceFilter, label: `${asusTitle} (${sourceCounts.asus})`, icon: <Wifi className="h-3.5 w-3.5" /> },
-                    { key: 'gateway' as DbSourceFilter, label: `${gatewayTitle} (${sourceCounts.gateway})`, icon: <Router className="h-3.5 w-3.5" /> },
+                    { key: 'pihole' as DbSourceFilter, label: `${t('overview.db_source_pihole')} (${sourceCounts.pihole})`, icon: <Database className="h-3.5 w-3.5" /> },
                   ] as const
                 ).map((item) => {
                   const active = sourceFilter === item.key;
@@ -668,11 +647,6 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
                               {summary.asus_model || t('overview.db_source_router_short')}
                             </span>
                           )}
-                          {srcs.includes('gateway') && (
-                            <span className="cockpit-pill-violet rounded-md px-1.5 py-0.5">
-                              {summary.gateway_name || t('overview.db_source_gateway')}
-                            </span>
-                          )}
                           {(client.pihole_queries ?? 0) > 0 && (
                             <span className="font-mono text-slate-500 dark:text-slate-400">
                               {t('overview.db_queries_dns', { count: (client.pihole_queries ?? 0).toLocaleString(locale) })}
@@ -748,10 +722,17 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={handleToggleRouterForm}
-                  title={t('overview.router_cfg_btn')}
-                  aria-label={t('overview.router_cfg_btn')}
-                  className="cockpit-subtile shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:text-[#1e6b38] dark:text-slate-400 dark:hover:text-[#c6f19d] cursor-pointer"
+                  onClick={() => {
+                    if (onOpenCredentials) {
+                      onClose();
+                      onOpenCredentials();
+                    } else {
+                      handleToggleRouterForm();
+                    }
+                  }}
+                  title={t('creds.open_in_settings_btn')}
+                  aria-label={t('creds.open_in_settings_btn')}
+                  className="cockpit-subtile shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:text-[var(--accent)] cursor-pointer"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                 </button>
@@ -770,11 +751,18 @@ export const NetworkDevicesModal: React.FC<NetworkDevicesModalProps> = ({
                 <button
                   type="button"
                   data-testid="configure-router-btn"
-                  onClick={handleToggleRouterForm}
+                  onClick={() => {
+                    if (onOpenCredentials) {
+                      onClose();
+                      onOpenCredentials();
+                    } else {
+                      handleToggleRouterForm();
+                    }
+                  }}
                   className="cockpit-btn-accent shrink-0 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-semibold cursor-pointer"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>{t('overview.router_cfg_btn')}</span>
+                  <span>{t('creds.open_in_settings_btn')}</span>
                 </button>
               </div>
             )}

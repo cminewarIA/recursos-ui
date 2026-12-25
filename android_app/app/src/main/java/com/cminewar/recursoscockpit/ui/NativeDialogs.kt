@@ -430,7 +430,7 @@ internal fun NetworkDevicesDialog(
                 ) {
                     if (activeTab == "devices") {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("online" to "Online", "all" to "Todos", "asus" to "Router", "pihole" to "Pi-hole").forEach { (id, lbl) ->
+                            listOf("online" to "Online", "all" to "Todos", "asus" to "Router Asus", "pihole" to "Pi-hole").forEach { (id, lbl) ->
                                 FilterChip(selected = sourceFilter == id, onClick = { sourceFilter = id }, label = { Text(lbl, fontSize = 11.sp) })
                             }
                         }

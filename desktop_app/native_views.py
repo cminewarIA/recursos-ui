@@ -16,6 +16,36 @@ import subprocess
 import threading
 import unicodedata
 import urllib.parse
+import webbrowser
+
+
+def _build_google_error_url(item):
+    if not isinstance(item, dict):
+        return "https://www.google.com/search?q=linux+error"
+    q = str(item.get("google_query") or "").strip()
+    if not q:
+        u = str(item.get("unit") or item.get("category") or "").strip()
+        if u.lower() in ("system", "sys", "linux", "unknown"):
+            u = ""
+        msg = str(item.get("sample_message") or item.get("message") or item.get("title") or item.get("summary") or "").strip()
+        parts = [p for p in (u, msg[:95]) if p]
+        q = " ".join(parts).strip() or "linux error"
+    return f"https://www.google.com/search?q={urllib.parse.quote_plus(q[:120])}"
+
+
+def _open_external_url(url):
+    u = str(url or "").strip()
+    if not u:
+        return
+    try:
+        Gio.AppInfo.launch_default_for_uri(u, None)
+        return
+    except Exception:
+        pass
+    try:
+        webbrowser.open(u)
+    except Exception:
+        pass
 
 import gi
 
@@ -2211,6 +2241,11 @@ class OverviewView(Gtk.Box):
         self.row_alerts.add_suffix(btn_ai)
         self.row_alerts.add_suffix(btn_open_alerts)
         self.alerts_group.add(self.row_alerts)
+        self.alerts_ai_list = Gtk.ListBox()
+        self.alerts_ai_list.add_css_class("boxed-list")
+        self.alerts_ai_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.alerts_ai_list.set_visible(False)
+        self.alerts_group.add(self.alerts_ai_list)
         self.row_alerts_ai = Adw.ActionRow(title="IA", subtitle="")
         self.row_alerts_ai.set_visible(False)
         self.alerts_group.add(self.row_alerts_ai)
@@ -2421,15 +2456,25 @@ class OverviewView(Gtk.Box):
             else:
                 items = list(insights.values())[:3]
             if items:
-                lines = [
-                    f"[{str(it.get('danger_level') or 'medium').upper()}] {it.get('title') or it.get('unit')}: "
-                    f"{it.get('summary') or ''} → {it.get('solution') or ''}"
-                    for it in items
-                    if isinstance(it, dict)
-                ]
-                self.row_alerts_ai.set_subtitle("\n".join(lines))
-                self.row_alerts_ai.set_visible(True)
+                _clear_list_box(self.alerts_ai_list)
+                self.alerts_ai_list.set_visible(True)
+                self.row_alerts_ai.set_visible(False)
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    lvl = str(it.get("danger_level") or "medium").upper()
+                    t_str = f"[{lvl}] {it.get('title') or it.get('unit') or 'Diagnóstico'}"
+                    s_str = f"{it.get('summary') or ''} → {it.get('solution') or ''}".strip(" →")
+                    row = Adw.ActionRow(title=t_str, subtitle=s_str)
+                    btn_g = Gtk.Button(label=i18n_t("more.ai_fault_search_google", fallback="Buscar en Google"))
+                    btn_g.set_icon_name("system-search-symbolic")
+                    btn_g.set_valign(Gtk.Align.CENTER)
+                    g_url = _build_google_error_url(it)
+                    btn_g.connect("clicked", lambda _b, u=g_url: _open_external_url(u))
+                    row.add_suffix(btn_g)
+                    self.alerts_ai_list.append(row)
             else:
+                self.alerts_ai_list.set_visible(False)
                 self.row_alerts_ai.set_subtitle(str(body.get("error") or "Sin incidencias nuevas"))
                 self.row_alerts_ai.set_visible(True)
 
@@ -2470,8 +2515,8 @@ class OverviewView(Gtk.Box):
         online_dev = wifi_sum.get("online_clients") or 0
         self.btn_hero_devs.set_label(f"{online_dev} equipos")
 
-        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_rx_bytes_sec") is not None else (net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0))
-        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_tx_bytes_sec") is not None else (net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0))
+        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") or 0.0) if wifi_sum.get("router_wan_available") else 0.0
+        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") or 0.0) if wifi_sum.get("router_wan_available") else 0.0
         self.btn_hero_bw.set_label(f"↓ {fmt_speed(wan_rx)} · ↑ {fmt_speed(wan_tx)}")
 
         cpu_pct = float(cpu.get("usage_percent") or 0.0)
@@ -3156,10 +3201,11 @@ class EquipmentView(Gtk.Box):
 class NetworkView(Gtk.Box):
     """Vista Red: Tráfico + Router 20m + Analítica 24h, Speedtest WAN/Local real, GeoIP clustering+IA, Fail2ban, DNS y LAN."""
 
-    def __init__(self, conn, on_toast):
+    def __init__(self, conn, on_toast, on_navigate=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.conn = conn
         self.on_toast = on_toast
+        self.on_navigate = on_navigate
         self._selected_geo = None
         self._geo_mode = "history"  # "live" | "history"
         self._geo_hours = "24"
@@ -3477,7 +3523,7 @@ class NetworkView(Gtk.Box):
         # --- 6. Dispositivos LAN / WoL / Shutdown / Bóveda SSH ---
         lan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         lan_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lan_fbar, _ = _make_subtab_bar([("online", "Conectados"), ("all", "Todos"), ("asus", "Router"), ("pihole", "Pi-hole")], self._on_lan_filter)
+        lan_fbar, _ = _make_subtab_bar([("online", "Conectados"), ("all", "Todos"), ("asus", "Router Asus"), ("pihole", "Pi-hole")], self._on_lan_filter)
         lan_sbar, _ = _make_subtab_bar([("down", "↓ WAN"), ("up", "↑ WAN"), ("lan", "LAN"), ("name", "Nombre")], self._on_lan_sort)
         self.entry_lan_search = Gtk.SearchEntry()
         self.entry_lan_search.set_placeholder_text("Filtrar equipo, IP o MAC...")
@@ -3496,48 +3542,17 @@ class NetworkView(Gtk.Box):
         lan_grp.add(self.lan_list)
         lan_box.append(lan_grp)
 
-        router_grp = Adw.PreferencesGroup(title="Credenciales SSH del Router (AES-256-GCM)")
-        self.exp_router = Adw.ExpanderRow(title="Configurar acceso SSH al router", subtitle="Sin configurar")
-        self.entry_r_ip = Gtk.Entry()
-        self.entry_r_ip.set_placeholder_text("IP del router")
-        r_ip_row = Adw.ActionRow(title="IP del Router")
-        r_ip_row.add_suffix(self.entry_r_ip)
-        self.exp_router.add_row(r_ip_row)
-
-        self.entry_r_port = Gtk.Entry()
-        self.entry_r_port.set_text("22")
-        r_port_row = Adw.ActionRow(title="Puerto SSH")
-        r_port_row.add_suffix(self.entry_r_port)
-        self.exp_router.add_row(r_port_row)
-
-        self.entry_r_user = Gtk.Entry()
-        self.entry_r_user.set_placeholder_text("Usuario SSH")
-        r_user_row = Adw.ActionRow(title="Usuario")
-        r_user_row.add_suffix(self.entry_r_user)
-        self.exp_router.add_row(r_user_row)
-
-        self.entry_r_pass = Gtk.PasswordEntry()
-        self.entry_r_pass.set_show_peek_icon(True)
-        r_pass_row = Adw.ActionRow(title="Contraseña SSH")
-        r_pass_row.add_suffix(self.entry_r_pass)
-        self.exp_router.add_row(r_pass_row)
-
-        r_act_row = Adw.ActionRow(title="Acciones de bóveda")
-        r_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        r_btns.set_valign(Gtk.Align.CENTER)
-        btn_r_test = Gtk.Button(label="Probar SSH")
-        btn_r_test.connect("clicked", lambda _b: self._router_creds_action("test"))
-        btn_r_save = Gtk.Button(label="Guardar")
-        btn_r_save.add_css_class("suggested-action")
-        btn_r_save.connect("clicked", lambda _b: self._router_creds_action("save"))
-        btn_r_clr = Gtk.Button(label="Borrar")
-        btn_r_clr.add_css_class("destructive-action")
-        btn_r_clr.connect("clicked", lambda _b: self._router_creds_action("clear"))
-        for b in (btn_r_test, btn_r_save, btn_r_clr):
-            r_btns.append(b)
-        r_act_row.add_suffix(r_btns)
-        self.exp_router.add_row(r_act_row)
-        router_grp.add(self.exp_router)
+        router_grp = Adw.PreferencesGroup(title=i18n_t("creds.sources_exclusive_notice", fallback="Datos centralizados exclusivamente en Router Asus y Pi-hole"))
+        self.row_sources_summary = Adw.ActionRow(
+            title="Router Asus (SSH) + Pi-hole",
+            subtitle="Pulsa para gestionar credenciales y bloqueo de edición en Ajustes",
+        )
+        btn_open_creds = Gtk.Button(label=i18n_t("creds.open_in_settings_btn", fallback="Abrir Credenciales"))
+        btn_open_creds.add_css_class("suggested-action")
+        btn_open_creds.set_valign(Gtk.Align.CENTER)
+        btn_open_creds.connect("clicked", lambda _b: self.on_navigate("sistema", "credentials") if callable(self.on_navigate) else None)
+        self.row_sources_summary.add_suffix(btn_open_creds)
+        router_grp.add(self.row_sources_summary)
         lan_box.append(router_grp)
         self.stack.add_named(lan_box, "lan")
 
@@ -3570,9 +3585,9 @@ class NetworkView(Gtk.Box):
     def record_live_sample(self, data):
         net = data.get("net") or {}
         wifi_sum = data.get("wifi_summary") or {}
-        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_rx_bytes_sec") is not None else (net.get("wan_rx_bytes_sec") if net.get("wan_rx_bytes_sec") is not None else net.get("rx_bytes_sec") or 0.0))
-        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") if wifi_sum.get("router_wan_available") and wifi_sum.get("router_wan_tx_bytes_sec") is not None else (net.get("wan_tx_bytes_sec") if net.get("wan_tx_bytes_sec") is not None else net.get("tx_bytes_sec") or 0.0))
-        lan_rx = float(net.get("lan_rx_bytes_sec") or 0.0)
+        wan_rx = float(wifi_sum.get("router_wan_rx_bytes_sec") or 0.0) if wifi_sum.get("router_wan_available") else 0.0
+        wan_tx = float(wifi_sum.get("router_wan_tx_bytes_sec") or 0.0) if wifi_sum.get("router_wan_available") else 0.0
+        lan_rx = float(wifi_sum.get("router_lan_rx_bytes_sec") or 0.0) if wifi_sum.get("router_wan_available") else 0.0
         lan_tx = float(net.get("lan_tx_bytes_sec") or 0.0)
         for arr, val in (
             (self._wan_rx, round(wan_rx / (1024 * 1024), 2)),
@@ -4051,39 +4066,20 @@ class NetworkView(Gtk.Box):
 
     def refresh_router_creds(self):
         def _req():
-            d, c = self.conn.api_get("/api/network/router-credentials", timeout=5.0)
+            d, c = self.conn.api_get("/api/settings/credentials", timeout=5.0)
             return d if c == 200 else None
 
         def _done(res):
             if not isinstance(res, dict):
                 return
-            if res.get("router_ip"):
-                self.entry_r_ip.set_text(str(res.get("router_ip")))
-            if res.get("router_port"):
-                self.entry_r_port.set_text(str(res.get("router_port")))
-            if res.get("router_user"):
-                self.entry_r_user.set_text(str(res.get("router_user")))
-            st = "Configurado y cifrado" if res.get("configured") else "Sin configurar"
-            self.exp_router.set_subtitle(f"{st} · Puerta de enlace: {res.get('gateway_ip') or '—'}")
+            r = res.get("router") or {}
+            ph = res.get("pihole") or {}
+            lk = " · Bloqueado" if res.get("edit_locked") else ""
+            r_st = f"Router Asus: {r.get('model') or r.get('router_ip') or '—'} ({'OK' if r.get('online') else 'Off'})"
+            p_st = f"Pi-hole: {'OK' if ph.get('online') else 'Off'} ({ph.get('devices_count') or 0})"
+            self.row_sources_summary.set_subtitle(f"{r_st} · {p_st}{lk}")
 
         _run_bg(_req, _done)
-
-    def _router_creds_action(self, action):
-        payload = {
-            "action": action,
-            "router_ip": self.entry_r_ip.get_text().strip(),
-            "router_port": int(self.entry_r_port.get_text().strip() or "22") if self.entry_r_port.get_text().strip().isdigit() else 22,
-            "router_user": self.entry_r_user.get_text().strip(),
-            "router_pass": self.entry_r_pass.get_text(),
-        }
-        _run_bg(
-            lambda: self.conn.api_post("/api/network/router-credentials", payload, timeout=12.0),
-            lambda res: (
-                self.on_toast(_resp_msg(res, f"Acción {action} completada")),
-                self.entry_r_pass.set_text("") if action in ("save", "clear") else None,
-                self.refresh_router_creds() if action in ("save", "clear") else None,
-            ),
-        )
 
     def _on_lan_filter(self, f):
         self._lan_filter = f
@@ -6386,6 +6382,7 @@ class SystemView(Gtk.Box):
             [
                 ("updates", i18n_t("more.subtabs.updates", fallback="Actualizaciones")),
                 ("devices", i18n_t("more.subtabs.devices", fallback="Certificados")),
+                ("credentials", i18n_t("more.subtabs.credentials", fallback="Credenciales")),
                 ("console", i18n_t("more.subtabs.console", fallback="Consola y Logs")),
                 ("native-logs", i18n_t("more.subtabs.native_logs", fallback="Logs de Apps")),
                 ("manual", i18n_t("more.subtabs.manual", fallback="Manual")),
@@ -6664,6 +6661,117 @@ class SystemView(Gtk.Box):
         conn_grp.add(self.nodes_list)
         pref_box.append(conn_grp)
         self.stack.add_named(pref_box, "prefs")
+
+        # --- 6. Credenciales Unificadas (Router Asus, Pi-hole, Servicios/IA) + Bloqueo de Edición ---
+        cred_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self._creds_edit_locked = False
+        self._creds_pihole_mode = "local_db"
+
+        lock_grp = Adw.PreferencesGroup(
+            title=i18n_t("creds.title", fallback="Credenciales del sistema"),
+            description=i18n_t("creds.sources_exclusive_notice", fallback="Datos centralizados exclusivamente en Router Asus y Pi-hole"),
+        )
+        self.row_creds_lock = Adw.ActionRow(
+            title=i18n_t("creds.lock_banner_unlocked_title", fallback="Edición desbloqueada"),
+            subtitle=i18n_t("creds.lock_banner_unlocked_desc", fallback="Puedes editar credenciales y guardar en la bóveda cifrada."),
+        )
+        self.btn_creds_lock = Gtk.Button(label=i18n_t("creds.btn_lock", fallback="Bloquear edición"))
+        self.btn_creds_lock.set_valign(Gtk.Align.CENTER)
+        self.btn_creds_lock.connect("clicked", lambda _b: self._toggle_credentials_lock())
+        btn_creds_ref = Gtk.Button(label=i18n_t("network.refresh", fallback="Refrescar"))
+        btn_creds_ref.set_valign(Gtk.Align.CENTER)
+        btn_creds_ref.connect("clicked", lambda _b: self.refresh_credentials())
+        self.row_creds_lock.add_suffix(btn_creds_ref)
+        self.row_creds_lock.add_suffix(self.btn_creds_lock)
+        lock_grp.add(self.row_creds_lock)
+        cred_box.append(lock_grp)
+
+        # Router Asus SSH
+        c_router_grp = Adw.PreferencesGroup(
+            title=i18n_t("creds.section_router_title", fallback="Router Asus (SSH)"),
+            description=i18n_t("creds.section_router_desc", fallback="Fuente exclusiva para gráficas WAN/LAN y clientes activos."),
+        )
+        self.cred_r_ip = Adw.EntryRow(title=i18n_t("creds.router_ip", fallback="IP LAN del router"))
+        self.cred_r_port = Adw.EntryRow(title=i18n_t("creds.router_port", fallback="Puerto SSH"))
+        self.cred_r_port.set_text("22")
+        self.cred_r_user = Adw.EntryRow(title=i18n_t("creds.router_user", fallback="Usuario SSH"))
+        self.cred_r_pass = Adw.PasswordEntryRow(title=i18n_t("creds.router_pass", fallback="Contraseña SSH"))
+        self.row_cred_r_status = Adw.ActionRow(title="Estado", subtitle="—")
+        btn_cr_test = Gtk.Button(label=i18n_t("creds.btn_test", fallback="Probar conexión"))
+        btn_cr_test.set_valign(Gtk.Align.CENTER)
+        btn_cr_test.connect("clicked", lambda _b: self._creds_test("router"))
+        self.btn_cr_save = Gtk.Button(label=i18n_t("creds.btn_save", fallback="Guardar"))
+        self.btn_cr_save.add_css_class("suggested-action")
+        self.btn_cr_save.set_valign(Gtk.Align.CENTER)
+        self.btn_cr_save.connect("clicked", lambda _b: self._creds_save("router", False))
+        self.btn_cr_save_lock = Gtk.Button(label=i18n_t("creds.btn_save_and_lock", fallback="Guardar y bloquear"))
+        self.btn_cr_save_lock.set_valign(Gtk.Align.CENTER)
+        self.btn_cr_save_lock.connect("clicked", lambda _b: self._creds_save("router", True))
+        self.row_cred_r_status.add_suffix(btn_cr_test)
+        self.row_cred_r_status.add_suffix(self.btn_cr_save)
+        self.row_cred_r_status.add_suffix(self.btn_cr_save_lock)
+        for r_w in (self.cred_r_ip, self.cred_r_port, self.cred_r_user, self.cred_r_pass, self.row_cred_r_status):
+            c_router_grp.add(r_w)
+        cred_box.append(c_router_grp)
+
+        # Pi-hole
+        c_ph_grp = Adw.PreferencesGroup(
+            title=i18n_t("creds.section_pihole_title", fallback="Pi-hole (DNS y catálogo)"),
+            description=i18n_t("creds.section_pihole_desc", fallback="Fuente exclusiva complementaria para DNS y catálogo de dispositivos."),
+        )
+        ph_mode_row = Adw.ActionRow(title=i18n_t("creds.pihole_mode", fallback="Modo de acceso"))
+        ph_mode_bar, self._ph_mode_btns = _make_subtab_bar(
+            [("local_db", "SQLite"), ("remote_api", "API v6"), ("hybrid", "Híbrido")],
+            lambda m: setattr(self, "_creds_pihole_mode", m),
+            active_id="local_db",
+        )
+        ph_mode_row.add_suffix(ph_mode_bar)
+        self.cred_ph_db = Adw.EntryRow(title=i18n_t("creds.pihole_db_path", fallback="Ruta pihole-FTL.db"))
+        self.cred_ph_db.set_text("/etc/pihole/pihole-FTL.db")
+        self.cred_ph_url = Adw.EntryRow(title=i18n_t("creds.pihole_url", fallback="URL Pi-hole (API v6)"))
+        self.cred_ph_pass = Adw.PasswordEntryRow(title=i18n_t("creds.pihole_password", fallback="Contraseña / App Password"))
+        self.row_cred_ph_status = Adw.ActionRow(title="Estado", subtitle="—")
+        btn_cph_test = Gtk.Button(label=i18n_t("creds.btn_test", fallback="Probar conexión"))
+        btn_cph_test.set_valign(Gtk.Align.CENTER)
+        btn_cph_test.connect("clicked", lambda _b: self._creds_test("pihole"))
+        self.btn_cph_save = Gtk.Button(label=i18n_t("creds.btn_save", fallback="Guardar"))
+        self.btn_cph_save.add_css_class("suggested-action")
+        self.btn_cph_save.set_valign(Gtk.Align.CENTER)
+        self.btn_cph_save.connect("clicked", lambda _b: self._creds_save("pihole", False))
+        self.row_cred_ph_status.add_suffix(btn_cph_test)
+        self.row_cred_ph_status.add_suffix(self.btn_cph_save)
+        for p_w in (ph_mode_row, self.cred_ph_db, self.cred_ph_url, self.cred_ph_pass, self.row_cred_ph_status):
+            c_ph_grp.add(p_w)
+        cred_box.append(c_ph_grp)
+
+        # Servicios e IA
+        c_svc_grp = Adw.PreferencesGroup(
+            title=i18n_t("creds.section_services_title", fallback="Servicios del ecosistema e IA"),
+            description=i18n_t("creds.section_services_desc", fallback="Claves cifradas opcionales para IA, Immich, DuckDNS y Telegram."),
+        )
+        self.cred_gemini_key = Adw.PasswordEntryRow(title=i18n_t("creds.gemini_api_key", fallback="Gemini API Key"))
+        self.cred_immich_url = Adw.EntryRow(title=i18n_t("creds.immich_url", fallback="URL de Immich"))
+        self.cred_immich_key = Adw.PasswordEntryRow(title=i18n_t("creds.immich_api_key", fallback="Immich API Key"))
+        self.cred_duck_dom = Adw.EntryRow(title=i18n_t("creds.duckdns_domain", fallback="Dominio DuckDNS"))
+        self.cred_duck_tok = Adw.PasswordEntryRow(title=i18n_t("creds.duckdns_token", fallback="Token DuckDNS"))
+        self.cred_tg_tok = Adw.PasswordEntryRow(title=i18n_t("creds.telegram_bot_token", fallback="Token bot Telegram"))
+        self.row_cred_svc_act = Adw.ActionRow(title="Guardar claves de servicios", subtitle="Deja vacíos los secretos para conservar los actuales")
+        self.btn_csvc_save = Gtk.Button(label=i18n_t("creds.btn_save", fallback="Guardar"))
+        self.btn_csvc_save.add_css_class("suggested-action")
+        self.btn_csvc_save.set_valign(Gtk.Align.CENTER)
+        self.btn_csvc_save.connect("clicked", lambda _b: self._creds_save("services", False))
+        self.row_cred_svc_act.add_suffix(self.btn_csvc_save)
+        for s_w in (self.cred_gemini_key, self.cred_immich_url, self.cred_immich_key, self.cred_duck_dom, self.cred_duck_tok, self.cred_tg_tok, self.row_cred_svc_act):
+            c_svc_grp.add(s_w)
+        cred_box.append(c_svc_grp)
+        self._cred_editable_widgets = [
+            self.cred_r_ip, self.cred_r_port, self.cred_r_user, self.cred_r_pass,
+            self.btn_cr_save, self.btn_cr_save_lock,
+            self.cred_ph_db, self.cred_ph_url, self.cred_ph_pass, self.btn_cph_save,
+            self.cred_gemini_key, self.cred_immich_url, self.cred_immich_key,
+            self.cred_duck_dom, self.cred_duck_tok, self.cred_tg_tok, self.btn_csvc_save,
+        ] + list((self._ph_mode_btns or {}).values())
+        self.stack.add_named(cred_box, "credentials")
         self.refresh_appearance_selectors()
 
     def refresh_appearance_selectors(self):
@@ -6782,6 +6890,8 @@ class SystemView(Gtk.Box):
             self.refresh_updates()
         elif tid == "devices":
             self.refresh_auth_devices()
+        elif tid == "credentials":
+            self.refresh_credentials()
         elif tid == "console":
             self.refresh_logs(reset=True)
             if self._console_timer_id is None:
@@ -7173,6 +7283,146 @@ class SystemView(Gtk.Box):
 
         _run_bg(_req, _done)
 
+    def _apply_credentials_lock_ui(self, locked):
+        self._creds_edit_locked = bool(locked)
+        for w in (self._cred_editable_widgets or []):
+            w.set_sensitive(not self._creds_edit_locked)
+        if self._creds_edit_locked:
+            self.row_creds_lock.set_title(i18n_t("creds.lock_banner_locked_title", fallback="Edición bloqueada (solo lectura)"))
+            self.row_creds_lock.set_subtitle(i18n_t("creds.lock_banner_locked_desc", fallback="Introduce la contraseña maestra para desbloquear."))
+            self.btn_creds_lock.set_label(i18n_t("creds.btn_unlock", fallback="Desbloquear edición"))
+        else:
+            self.row_creds_lock.set_title(i18n_t("creds.lock_banner_unlocked_title", fallback="Edición desbloqueada"))
+            self.row_creds_lock.set_subtitle(i18n_t("creds.lock_banner_unlocked_desc", fallback="Puedes editar y guardar en la bóveda cifrada."))
+            self.btn_creds_lock.set_label(i18n_t("creds.btn_lock", fallback="Bloquear edición"))
+
+    def refresh_credentials(self):
+        def _req():
+            d, c = self.conn.api_get("/api/settings/credentials", timeout=6.0)
+            return d if c == 200 else None
+
+        def _done(res):
+            if not isinstance(res, dict):
+                return
+            self._apply_credentials_lock_ui(bool(res.get("edit_locked")))
+            r = res.get("router") or {}
+            ph = res.get("pihole") or {}
+            sv = res.get("services") or {}
+            self.cred_r_ip.set_text(str(r.get("router_ip") or ""))
+            self.cred_r_port.set_text(str(r.get("router_port") or 22))
+            self.cred_r_user.set_text(str(r.get("router_user") or ""))
+            self.row_cred_r_status.set_subtitle(f"{'Conectado' if r.get('online') else 'Sin conexión'}{' · ' + r['model'] if r.get('model') else ''}")
+            mode = str(ph.get("mode") or "local_db")
+            self._creds_pihole_mode = mode
+            for mid, mb in (self._ph_mode_btns or {}).items():
+                if mid == mode and not mb.get_active():
+                    mb.set_active(True)
+            self.cred_ph_db.set_text(str(ph.get("db_path") or "/etc/pihole/pihole-FTL.db"))
+            self.cred_ph_url.set_text(str(ph.get("url") or ""))
+            self.row_cred_ph_status.set_subtitle(f"{'Conectado' if ph.get('online') else 'Sin conexión'} · {ph.get('devices_count') or 0} dispositivos")
+            self.cred_immich_url.set_text(str(sv.get("immich_url") or ""))
+            self.cred_duck_dom.set_text(str(sv.get("duckdns_domain") or ""))
+
+        _run_bg(_req, _done)
+
+    def _toggle_credentials_lock(self):
+        if not self._creds_edit_locked:
+            _run_bg(
+                lambda: self.conn.api_post("/api/settings/credentials/lock", {"action": "lock"}, timeout=6.0),
+                lambda res: (
+                    self.on_toast(_resp_msg(res, i18n_t("creds.locked_toast", fallback="Edición bloqueada"))),
+                    self.refresh_credentials(),
+                ),
+            )
+            return
+        dlg = Adw.AlertDialog(
+            heading=i18n_t("creds.unlock_modal_title", fallback="Desbloquear edición de credenciales"),
+            body=i18n_t("creds.unlock_modal_desc", fallback="Introduce la contraseña maestra para habilitar la edición."),
+        )
+        pw_entry = Gtk.PasswordEntry()
+        pw_entry.set_show_peek_icon(True)
+        pw_entry.set_property("placeholder-text", i18n_t("creds.unlock_master_key_placeholder", fallback="Contraseña maestra..."))
+        dlg.set_extra_child(pw_entry)
+        dlg.add_response("cancel", i18n_t("common.cancel", fallback="Cancelar"))
+        dlg.add_response("unlock", i18n_t("creds.unlock_confirm_btn", fallback="Desbloquear"))
+        dlg.set_response_appearance("unlock", Adw.ResponseAppearance.SUGGESTED)
+
+        def _on_resp(_d, resp_id):
+            if resp_id != "unlock":
+                return
+            mk = pw_entry.get_text()
+            _run_bg(
+                lambda: self.conn.api_post("/api/settings/credentials/lock", {"action": "unlock", "master_key": mk}, timeout=8.0),
+                lambda res: (
+                    self.on_toast(_resp_msg(res, i18n_t("creds.unlocked_toast", fallback="Edición desbloqueada"))),
+                    self.refresh_credentials() if _is_http_ok(res) else None,
+                ),
+            )
+
+        dlg.connect("response", _on_resp)
+        dlg.present(self.get_root())
+
+    def _creds_test(self, target):
+        if target == "router":
+            payload = {
+                "action": "test_router",
+                "router": {
+                    "router_ip": self.cred_r_ip.get_text().strip(),
+                    "router_port": int(self.cred_r_port.get_text().strip() or "22") if self.cred_r_port.get_text().strip().isdigit() else 22,
+                    "router_user": self.cred_r_user.get_text().strip(),
+                    "router_pass": self.cred_r_pass.get_text(),
+                },
+            }
+        else:
+            payload = {
+                "action": "test_pihole",
+                "pihole": {
+                    "mode": self._creds_pihole_mode,
+                    "db_path": self.cred_ph_db.get_text().strip(),
+                    "url": self.cred_ph_url.get_text().strip(),
+                    "password": self.cred_ph_pass.get_text(),
+                },
+            }
+        _run_bg(
+            lambda: self.conn.api_post("/api/settings/credentials", payload, timeout=12.0),
+            lambda res: self.on_toast(_resp_msg(res, "Prueba completada")),
+        )
+
+    def _creds_save(self, section, lock_after=False):
+        payload = {"action": "save", "lock_after_save": bool(lock_after)}
+        if section == "router":
+            payload["router"] = {
+                "router_ip": self.cred_r_ip.get_text().strip(),
+                "router_port": int(self.cred_r_port.get_text().strip() or "22") if self.cred_r_port.get_text().strip().isdigit() else 22,
+                "router_user": self.cred_r_user.get_text().strip(),
+                "router_pass": self.cred_r_pass.get_text(),
+            }
+        elif section == "pihole":
+            payload["pihole"] = {
+                "mode": self._creds_pihole_mode,
+                "db_path": self.cred_ph_db.get_text().strip(),
+                "url": self.cred_ph_url.get_text().strip(),
+                "password": self.cred_ph_pass.get_text(),
+            }
+        else:
+            payload["services"] = {
+                "gemini_api_key": self.cred_gemini_key.get_text().strip(),
+                "immich_url": self.cred_immich_url.get_text().strip(),
+                "immich_api_key": self.cred_immich_key.get_text().strip(),
+                "duckdns_domain": self.cred_duck_dom.get_text().strip(),
+                "duckdns_token": self.cred_duck_tok.get_text().strip(),
+                "telegram_bot_token": self.cred_tg_tok.get_text().strip(),
+            }
+
+        def _done(res):
+            self.on_toast(_resp_msg(res, i18n_t("creds.saved_toast", fallback="Credenciales guardadas")))
+            if _is_http_ok(res):
+                for e in (self.cred_r_pass, self.cred_ph_pass, self.cred_gemini_key, self.cred_immich_key, self.cred_duck_tok, self.cred_tg_tok):
+                    e.set_text("")
+            self.refresh_credentials()
+
+        _run_bg(lambda: self.conn.api_post("/api/settings/credentials", payload, timeout=12.0), _done)
+
     def _render_ai_faults(self, items):
         _clear_list_box(self.ai_faults_list)
         if not items:
@@ -7185,7 +7435,14 @@ class SystemView(Gtk.Box):
             lvl = str(it.get("danger_level") or "medium").upper()
             title = f"[{lvl}] {it.get('title') or it.get('unit') or 'Diagnóstico'}"
             sub = f"{it.get('summary') or ''}  →  {it.get('solution') or ''}".strip(" →")
-            self.ai_faults_list.append(Adw.ActionRow(title=title, subtitle=sub))
+            row = Adw.ActionRow(title=title, subtitle=sub)
+            btn_g = Gtk.Button(label=i18n_t("more.ai_fault_search_google", fallback="Buscar en Google"))
+            btn_g.set_icon_name("system-search-symbolic")
+            btn_g.set_valign(Gtk.Align.CENTER)
+            g_url = _build_google_error_url(it)
+            btn_g.connect("clicked", lambda _b, u=g_url: _open_external_url(u))
+            row.add_suffix(btn_g)
+            self.ai_faults_list.append(row)
 
     def _ai_simplify_logs(self):
         self.on_toast("Analizando fallos con IA...")

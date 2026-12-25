@@ -40,6 +40,7 @@ import {
 import { apiFetchJson } from '../utils/api';
 import type { ConnectionState, SeriesPoint, TelemetrySnapshotV1 } from '../sync/telemetrySync';
 import {
+  buildFaultGoogleSearchUrl,
   formatBytes,
   formatMbRate,
   formatSpeed,
@@ -670,17 +671,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const wifiSummary = metrics?.wifi_summary;
   const routerWanAvailable = Boolean(wifiSummary?.router_wan_available);
 
-  const hostLanRxBytes = Number(metrics?.net?.lan_rx_bytes_sec ?? 0);
-  const hostLanTxBytes = Number(metrics?.net?.lan_tx_bytes_sec ?? 0);
-  const wanRxBytes = routerWanAvailable
-    ? Number(wifiSummary?.router_wan_rx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_rx_bytes_sec ?? 0);
-  const wanTxBytes = routerWanAvailable
-    ? Number(wifiSummary?.router_wan_tx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_tx_bytes_sec ?? 0);
-  // La tarjeta Comunicación Local refleja estrictamente el caudal LAN direccional del servidor
-  const lanRxBytes = hostLanRxBytes;
-  const lanTxBytes = hostLanTxBytes;
+  const wanRxBytes = routerWanAvailable ? Number(wifiSummary?.router_wan_rx_bytes_sec ?? 0) : 0;
+  const wanTxBytes = routerWanAvailable ? Number(wifiSummary?.router_wan_tx_bytes_sec ?? 0) : 0;
+  const lanRxBytes = routerWanAvailable ? Number(wifiSummary?.router_lan_rx_bytes_sec ?? 0) : 0;
+  const lanTxBytes = routerWanAvailable ? Number(wifiSummary?.router_lan_tx_bytes_sec ?? 0) : 0;
 
   const activeInterfaces = useMemo(() => {
     const list =
@@ -949,10 +943,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   );
   const bannerRxBytes = routerWanAvailable
     ? Number(metrics?.wifi_summary?.router_wan_rx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_rx_bytes_sec ?? 0);
+    : 0;
   const bannerTxBytes = routerWanAvailable
     ? Number(metrics?.wifi_summary?.router_wan_tx_bytes_sec ?? 0)
-    : Number(metrics?.net?.wan_tx_bytes_sec ?? 0);
+    : 0;
   const controllableClients = useMemo(
     () => (metrics?.wifi_clients ?? []).filter((c) => !c.is_server && !c.is_gateway).slice(0, 6),
     [metrics?.wifi_clients]
@@ -1245,6 +1239,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           <span>{item.solution}</span>
                         </div>
                       )}
+                      <a
+                        href={buildFaultGoogleSearchUrl({
+                          unit: item.unit || item.category,
+                          title: item.title,
+                          message: item.sample_message,
+                          summary: item.summary,
+                          googleQuery: item.google_query,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={t('more.ai_fault_search_google_tooltip')}
+                        className="inline-flex w-fit min-h-[28px] items-center gap-1 rounded-lg border border-slate-300/80 bg-white/85 px-2.5 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-[#c6f19d]/25 dark:bg-[#0f1f13] dark:text-[#e6f5d8] dark:hover:bg-[#1a331e]"
+                      >
+                        <span>{t('more.ai_fault_search_google')}</span>
+                      </a>
                     </div>
                   );
                 })}
@@ -1926,6 +1935,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             metrics={metrics}
             onPowerAction={onPowerAction}
             actionPendingMac={actionPendingMac}
+            onOpenCredentials={() => onNavigate('mas', 'credentials')}
             onClose={() => setDevicesModalMode(null)}
           />
         )}

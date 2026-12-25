@@ -291,7 +291,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
         self.view_overview = OverviewView(self.conn, self.show_toast, self.navigate_to)
         self.view_equipment = EquipmentView(self.conn, self.show_toast)
-        self.view_network = NetworkView(self.conn, self.show_toast)
+        self.view_network = NetworkView(self.conn, self.show_toast, self.navigate_to)
         self.view_programs = ProgramsView(self.conn, self.show_toast)
         self.view_system = SystemView(
             self.conn,

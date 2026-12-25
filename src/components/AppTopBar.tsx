@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Cpu,
   HardDrive,
+  KeyRound,
   Laptop,
   Languages,
   LayoutGrid,
@@ -125,6 +126,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
     { id: 'console', label: t('more.subtabs.console'), tab: 'mas', subTab: 'console', icon: <Terminal className="h-3.5 w-3.5" />, badge: alertsCount > 0 ? alertsCount : undefined },
     { id: 'native-logs', label: t('more.subtabs.native_logs', undefined, 'Logs nativos'), tab: 'mas', subTab: 'native-logs', icon: <ScrollText className="h-3.5 w-3.5" /> },
     { id: 'devices', label: t('more.subtabs.devices'), tab: 'mas', subTab: 'devices', icon: <Shield className="h-3.5 w-3.5" /> },
+    { id: 'credentials', label: t('more.subtabs.credentials'), tab: 'mas', subTab: 'credentials', icon: <KeyRound className="h-3.5 w-3.5" /> },
     { id: 'updates', label: t('more.subtabs.updates'), tab: 'mas', subTab: 'updates', icon: <RefreshCw className="h-3.5 w-3.5" /> },
     { id: 'manual', label: t('more.subtabs.manual'), tab: 'mas', subTab: 'manual', icon: <Activity className="h-3.5 w-3.5" /> },
     ...(isUbuntuNative

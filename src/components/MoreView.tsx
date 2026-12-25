@@ -41,6 +41,7 @@ import {
 import { MorphPill, ViewStage } from './MotionPrimitives';
 import { ServiceConsoleView } from './ServiceConsoleView';
 import { NativeClientLogsView } from './NativeClientLogsView';
+import { CredentialsSettingsPanel } from './CredentialsSettingsPanel';
 import {
   AiSimplifyFaultsResponse,
   AiSystemFaultInsight,
@@ -56,10 +57,10 @@ import {
   VersionInfo,
 } from '../types/telemetry';
 import { apiFetchJson, detectNativeEnvironment, sendUbuntuWindowAction } from '../utils/api';
-import { formatBytes, getDisplayVersionString } from '../utils/formatters';
+import { buildFaultGoogleSearchUrl, formatBytes, getDisplayVersionString } from '../utils/formatters';
 import { getCanonicalDisplayVersion, getCanonicalVersion, resolveDecoupledNativeVersion } from '../utils/version';
 import { useI18n } from '../i18n';
-type MoreSubTab = 'updates' | 'console' | 'native-logs' | 'devices' | 'manual' | 'dex' | 'ubuntu';
+type MoreSubTab = 'updates' | 'console' | 'native-logs' | 'devices' | 'credentials' | 'manual' | 'dex' | 'ubuntu';
 
 
 function resolveMoreSubTab(hint?: string): MoreSubTab | undefined {
@@ -70,6 +71,7 @@ function resolveMoreSubTab(hint?: string): MoreSubTab | undefined {
   if (['native-logs', 'logs-nativos', 'client-logs', 'app-logs', 'logs-apps'].includes(h)) return 'native-logs';
   if (['updates', 'actualizaciones', 'logs', 'sistema', 'version', 'settings', 'ajustes', 'health', 'salud'].includes(h)) return 'updates';
   if (['devices', 'dispositivos', 'nodos', 'security', 'seguridad'].includes(h)) return 'devices';
+  if (['credentials', 'credenciales', 'vault', 'boveda', 'claves', 'secrets'].includes(h)) return 'credentials';
   if (['manual', 'manual.html', 'readme', 'ayuda', 'docs'].includes(h)) return 'manual';
   if (h === 'dex') return 'dex';
   if (['ubuntu', 'app', 'desktop', 'escritorio', 'nativo', 'native'].includes(h)) return 'ubuntu';
@@ -859,6 +861,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
             { id: 'console' as const, label: t('more.subtabs.console'), icon: <Terminal className="h-4 w-4" /> },
             { id: 'native-logs' as const, label: t('more.subtabs.native_logs'), icon: <ScrollText className="h-4 w-4" /> },
             { id: 'devices' as const, label: t('more.subtabs.devices'), icon: <ShieldCheck className="h-4 w-4" /> },
+            { id: 'credentials' as const, label: t('more.subtabs.credentials'), icon: <KeyRound className="h-4 w-4" /> },
             { id: 'manual' as const, label: t('more.subtabs.manual'), icon: <BookOpen className="h-4 w-4" /> },
             ...(isUbuntuNative
               ? [
@@ -1292,6 +1295,22 @@ export const MoreView: React.FC<MoreViewProps> = ({
                                     <span>{insight.solution}</span>
                                   </div>
                                 )}
+                                <a
+                                  href={buildFaultGoogleSearchUrl({
+                                    unit: label,
+                                    title: insight.title,
+                                    message: unitObj.description || insight.sample_message,
+                                    summary: insight.summary,
+                                    googleQuery: insight.google_query,
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={t('more.ai_fault_search_google_tooltip')}
+                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-slate-300/70 bg-white/80 px-2.5 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  <span>{t('more.ai_fault_search_google')}</span>
+                                </a>
                               </div>
                             ) : (
                               unitObj.description && (
@@ -1348,9 +1367,27 @@ export const MoreView: React.FC<MoreViewProps> = ({
                                   <span>{insight.solution}</span>
                                 </div>
                               )}
-                              <p className="font-mono text-[10.5px] text-slate-400 dark:text-slate-500 break-all">
-                                {log.message}
-                              </p>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="font-mono text-[10.5px] text-slate-400 dark:text-slate-500 break-all">
+                                  {log.message}
+                                </p>
+                                <a
+                                  href={buildFaultGoogleSearchUrl({
+                                    unit: log.unit || log.source,
+                                    title: insight.title,
+                                    message: log.message || insight.sample_message,
+                                    summary: insight.summary,
+                                    googleQuery: insight.google_query,
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={t('more.ai_fault_search_google_tooltip')}
+                                  className="inline-flex shrink-0 min-h-[28px] items-center gap-1 rounded-lg border border-slate-300/70 bg-white/80 px-2.5 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  <span>{t('more.ai_fault_search_google')}</span>
+                                </a>
+                              </div>
                             </>
                           ) : (
                             <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 break-all">
@@ -1420,6 +1457,22 @@ export const MoreView: React.FC<MoreViewProps> = ({
                               <span>{item.solution}</span>
                             </div>
                           )}
+                          <a
+                            href={buildFaultGoogleSearchUrl({
+                              unit: item.unit || item.category,
+                              title: item.title,
+                              message: item.sample_message,
+                              summary: item.summary,
+                              googleQuery: item.google_query,
+                            })}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={t('more.ai_fault_search_google_tooltip')}
+                            className="inline-flex w-fit min-h-[28px] items-center gap-1 rounded-lg border border-slate-300/70 bg-white/80 px-2.5 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>{t('more.ai_fault_search_google')}</span>
+                          </a>
                         </div>
                       ))}
                     </div>
@@ -2398,6 +2451,13 @@ export const MoreView: React.FC<MoreViewProps> = ({
       })()}
 
       {/* 3. Manual Interactivo */}
+      {subTab === 'credentials' && (
+        <CredentialsSettingsPanel
+          onNotify={onNotify}
+          onRefreshMetrics={onRefreshMetrics}
+        />
+      )}
+
       {subTab === 'manual' && (
         <section className="cockpit-bento space-y-3 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800">

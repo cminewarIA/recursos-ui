@@ -1248,6 +1248,49 @@ export interface AiSystemFaultInsight {
   first_seen_at?: number;
   analyzed_at: number;
   cached_from_db?: boolean;
+  sample_message?: string;
+  google_query?: string;
+}
+
+export interface SystemCredentialsResponse {
+  ok?: boolean;
+  encrypted?: boolean;
+  edit_locked?: boolean;
+  edit_locked_at?: number;
+  edit_locked_by?: string;
+  sshpass_available?: boolean;
+  message?: string;
+  error?: string;
+  code?: string;
+  router?: {
+    configured?: boolean;
+    router_ip?: string;
+    router_port?: number;
+    router_user?: string;
+    has_router_pass?: boolean;
+    online?: boolean;
+    model?: string;
+    last_error?: string;
+    decrypt_failed?: boolean;
+  };
+  pihole?: {
+    configured?: boolean;
+    mode?: 'local_db' | 'remote_api' | 'hybrid';
+    url?: string;
+    has_password?: boolean;
+    db_path?: string;
+    online?: boolean;
+    db_exists?: boolean;
+    devices_count?: number;
+  };
+  services?: {
+    has_gemini_api_key?: boolean;
+    immich_url?: string;
+    has_immich_api_key?: boolean;
+    duckdns_domain?: string;
+    has_duckdns_token?: boolean;
+    has_telegram_bot_token?: boolean;
+  };
 }
 
 export interface AiSimplifyFaultsResponse {

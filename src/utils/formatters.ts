@@ -128,6 +128,7 @@ const CANONICAL_SUBTAB_SLUG: Record<AppViewId, Record<string, string>> = {
     console: 'consola',
     'native-logs': 'logs-nativos',
     devices: 'dispositivos',
+    credentials: 'credenciales',
     manual: 'manual',
     dex: 'dex',
     ubuntu: 'ubuntu',
@@ -168,6 +169,7 @@ export function normalizeSubTabForView(view: AppViewId, hint?: string): string |
     if (['console', 'consola', 'terminal', 'shell', 'stdout'].includes(h)) return 'console';
     if (['native-logs', 'logs-nativos', 'client-logs', 'app-logs', 'logs-apps'].includes(h)) return 'native-logs';
     if (['devices', 'dispositivos', 'nodos', 'security', 'seguridad'].includes(h)) return 'devices';
+    if (['credentials', 'credenciales', 'vault', 'boveda', 'claves', 'secrets'].includes(h)) return 'credentials';
     if (['manual', 'manual.html', 'readme', 'ayuda', 'docs'].includes(h)) return 'manual';
     if (['dex'].includes(h)) return 'dex';
     if (['ubuntu', 'app', 'desktop', 'escritorio', 'nativo', 'native'].includes(h)) return 'ubuntu';
@@ -223,6 +225,7 @@ export function resolveAppRoute(pathStr: string): AppRouteInfo {
   if (['logs-nativos', 'native-logs', 'client-logs', 'app-logs', 'logs-apps'].includes(p0)) return { view: 'mas', subTab: 'native-logs' };
   if (['actualizaciones', 'updates', 'version', 'ajustes', 'settings', 'cloud', 'nube', 'health', 'salud', 'logs'].includes(p0)) return { view: 'mas', subTab: 'updates' };
   if (['dispositivos', 'devices', 'nodos'].includes(p0)) return { view: 'mas', subTab: 'devices' };
+  if (['credentials', 'credenciales', 'vault', 'boveda', 'claves', 'secrets'].includes(p0)) return { view: 'mas', subTab: 'credentials' };
   if (['dex'].includes(p0)) return { view: 'mas', subTab: 'dex' };
   if (['ubuntu'].includes(p0)) return { view: 'mas', subTab: 'ubuntu' };
   if (['manual', 'manual.html', 'readme', 'ayuda', 'docs'].includes(p0)) return { view: 'mas', subTab: 'manual' };
@@ -237,4 +240,32 @@ export function formatCanonicalRoute(view: AppViewId, subTab?: string): string {
   if (!normalized) return `/${viewSlug}`;
   const slug = CANONICAL_SUBTAB_SLUG[view]?.[normalized] || normalized;
   return `/${viewSlug}/${slug}`;
+}
+
+export function buildFaultGoogleSearchUrl(params: {
+  unit?: string;
+  title?: string;
+  message?: string;
+  summary?: string;
+  googleQuery?: string;
+}): string {
+  const prebuilt = (params.googleQuery || '').trim();
+  let query = prebuilt;
+  if (!query) {
+    const unit = (params.unit || '').trim();
+    const cleanUnit = ['system', 'sys', 'linux', 'unknown'].includes(unit.toLowerCase()) ? '' : unit;
+    const rawMsg = (params.message || params.title || params.summary || '')
+      .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, ' ')
+      .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, ' ')
+      .replace(/0x[0-9a-fA-F]+/g, ' ')
+      .replace(/\[\d+\]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 95);
+    const parts: string[] = [];
+    if (cleanUnit && !rawMsg.toLowerCase().includes(cleanUnit.toLowerCase())) parts.push(cleanUnit);
+    if (rawMsg) parts.push(rawMsg);
+    query = parts.join(' ').trim() || 'linux error';
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(query.slice(0, 120))}`;
 }

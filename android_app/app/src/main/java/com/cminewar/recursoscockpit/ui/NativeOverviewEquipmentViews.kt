@@ -51,6 +51,7 @@ fun NativeOverviewTab(
     var devicesDialogTab by remember { mutableStateOf<String?>(null) }
     var shutdownConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var aiFaultSummary by remember { mutableStateOf<String?>(null) }
+    var aiFaultItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var aiLoading by remember { mutableStateOf(false) }
 
     val cpu = rawMetrics?.optJSONObject("cpu")
@@ -90,8 +91,9 @@ fun NativeOverviewTab(
     val diskPct = (rootDisk?.optDouble("percent", 0.0) ?: 0.0).toFloat()
     val diskFreeBytes = rootDisk?.optDouble("free_bytes", 0.0) ?: 0.0
 
-    val wanRx = net?.optDouble("wan_rx_bytes_sec", net.optDouble("rx_bytes_sec", 0.0)) ?: 0.0
-    val wanTx = net?.optDouble("wan_tx_bytes_sec", net.optDouble("tx_bytes_sec", 0.0)) ?: 0.0
+    val routerAvail = wifiSum?.optBoolean("router_wan_available", false) == true
+    val wanRx = if (routerAvail) wifiSum?.optDouble("router_wan_rx_bytes_sec", 0.0) ?: 0.0 else 0.0
+    val wanTx = if (routerAvail) wifiSum?.optDouble("router_wan_tx_bytes_sec", 0.0) ?: 0.0 else 0.0
 
     val hostname = sys?.optString("hostname", "Servidor") ?: "Servidor"
     val osStr = sys?.optString("os", "") ?: ""
@@ -179,12 +181,13 @@ fun NativeOverviewTab(
                                     )
                                     aiLoading = false
                                     val insights = res?.optJSONObject("insights")
-                                    val lines = mutableListOf<String>()
+                                    val found = mutableListOf<JSONObject>()
                                     insights?.keys()?.forEach { k ->
                                         val it = insights.optJSONObject(k) ?: return@forEach
-                                        lines.add("[${it.optString("danger_level", "medium").uppercase()}] ${it.optString("title", k)}: ${it.optString("summary", "")} → ${it.optString("solution", "")}")
+                                        found.add(it)
                                     }
-                                    aiFaultSummary = if (lines.isNotEmpty()) lines.take(3).joinToString("\n") else formatApiError(res, code, "Revisado")
+                                    aiFaultItems = found.take(5)
+                                    aiFaultSummary = if (found.isEmpty()) formatApiError(res, code, "Revisado") else null
                                 }
                             }
                         ) {
@@ -192,6 +195,28 @@ fun NativeOverviewTab(
                         }
                         OutlinedButton(onClick = { onNavigateSection(4, "console") }) {
                             Text(I18nDictionary.t(ctx, "overview.open_full_log", "Consola"), fontSize = 11.sp)
+                        }
+                    }
+                    aiFaultItems.forEach { it ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "[${it.optString("danger_level", "medium").uppercase()}] ${it.optString("title", it.optString("unit", ""))}: ${it.optString("summary", "")} → ${it.optString("solution", "")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            TextButton(
+                                onClick = {
+                                    val q = it.optString("google_query", "").ifBlank {
+                                        "${it.optString("unit", "")} ${it.optString("title", "")} ${it.optString("summary", "")}".trim()
+                                    }
+                                    openGoogleErrorSearch(ctx, q, onToast)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(I18nDictionary.t(ctx, "more.ai_fault_search_google", "Buscar en Google"), fontSize = 11.sp)
+                            }
                         }
                     }
                     aiFaultSummary?.let { summary ->

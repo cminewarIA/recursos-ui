@@ -218,8 +218,11 @@ sequenceDiagram
 <details>
 <summary><b>🔐 Cómo se protegen tus credenciales del router, claves maestras y tokens sin texto plano</b></summary>
 
-1. **Bóveda Cifrada `AES-256-GCM` para Credenciales SSH del Router**:
-   - Las credenciales SSH guardadas en `.router_credentials.json` (`0600`) se configuran desde el propio panel mediante `POST /api/network/router-credentials` (**protegido por Zero-Trust solo para dispositivos certificados**) con prueba SSH en vivo, sesión multiplexada `ControlMaster` con backoff exponencial y cifrado automático en caliente usando `PBKDF2-HMAC-SHA256` (`200.000` iteraciones) ligada a `.admin_master_key` y `/etc/machine-id`, pasando al subproceso vía `SSHPASS` privado y sin valores fijos en el código.
+1. **Bóveda Cifrada Unificada `AES-256-GCM` y Bloqueo de Edición (`/sistema/credenciales`)**:
+   - Las credenciales del **Router Asus (SSH)**, **Pi-hole** (`local_db` / `remote_api` / `hybrid`) y **servicios/IA** (`GEMINI_API_KEY`, Immich, DuckDNS, Telegram) se centralizan en **Ajustes → Credenciales** (`GET/POST /api/settings/credentials`), cifradas en `.system_credentials.vault` (`0600`, con migración automática desde `.router_credentials.json`) mediante `PBKDF2-HMAC-SHA256` (`200.000` iteraciones) ligada a `.admin_master_key` y `/etc/machine-id`.
+   - Incluye **Bloqueo de Edición** (`POST /api/settings/credentials/lock`): al bloquearse, todas las escrituras responden **`HTTP 423 Locked`** (también en `/api/network/router-credentials`) hasta introducir la contraseña maestra.
+   - **Centralización exclusiva de red**: todas las gráficas WAN/LAN y el catálogo de dispositivos de red provienen exclusivamente del **Router Asus (SSH)** y **Pi-hole**.
+   - **Consulta rápida en Google**: cada diagnóstico generado por la simplificación de errores con IA incluye un botón directo **«Buscar en Google»** en Web, Ubuntu GTK 4 y Android/TV.
 2. **Clave Maestra Generada Localmente y Modo Dual**:
    - Si no existe una clave maestra previa, el nodo genera automáticamente `.admin_master_key` (`0600`) única por instalación, junto con una clave secundaria protegida mediante hash salado `PBKDF2-HMAC-SHA256`.
 3. **Tokens Nunca Expuestos**:

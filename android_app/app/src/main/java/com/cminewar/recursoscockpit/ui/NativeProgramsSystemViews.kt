@@ -3,6 +3,8 @@ package com.cminewar.recursoscockpit.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.security.KeyChain
 import android.util.Base64
 import androidx.compose.foundation.background
@@ -24,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +47,19 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
+
+fun openGoogleErrorSearch(ctx: Context, rawQuery: String, onToast: (String) -> Unit) {
+    val q = rawQuery.trim().take(120).ifBlank { "linux error" }
+    val url = "https://www.google.com/search?q=${Uri.encode(q)}"
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+    }.onFailure {
+        onToast("No se pudo abrir el navegador")
+    }
+}
 
 private fun parseColorHex(hex: String, fallbackIdx: Int): Color {
     val palette = listOf(
@@ -592,6 +608,52 @@ fun NativeSystemTab(
     var expandedManualIdx by remember { mutableStateOf<Int?>(0) }
     var confirmReq by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
+    // Estado de credenciales unificadas y bloqueo de edición
+    var credsJson by remember { mutableStateOf<JSONObject?>(null) }
+    var credsEditLocked by remember { mutableStateOf(false) }
+    var credsBusy by remember { mutableStateOf(false) }
+    var showUnlockDialog by remember { mutableStateOf(false) }
+    var unlockMasterKey by remember { mutableStateOf("") }
+    var cRouterIp by remember { mutableStateOf("") }
+    var cRouterPort by remember { mutableStateOf("22") }
+    var cRouterUser by remember { mutableStateOf("") }
+    var cRouterPass by remember { mutableStateOf("") }
+    var cPhMode by remember { mutableStateOf("local_db") }
+    var cPhDb by remember { mutableStateOf("/etc/pihole/pihole-FTL.db") }
+    var cPhUrl by remember { mutableStateOf("") }
+    var cPhPass by remember { mutableStateOf("") }
+    var cGeminiKey by remember { mutableStateOf("") }
+    var cImmichUrl by remember { mutableStateOf("") }
+    var cImmichKey by remember { mutableStateOf("") }
+    var cDuckDom by remember { mutableStateOf("") }
+    var cDuckTok by remember { mutableStateOf("") }
+    var cTgTok by remember { mutableStateOf("") }
+
+    fun applyCredsStatus(res: JSONObject?) {
+        if (res == null) return
+        credsJson = res
+        credsEditLocked = res.optBoolean("edit_locked", false)
+        res.optJSONObject("router")?.let { r ->
+            cRouterIp = r.optString("router_ip", "")
+            cRouterPort = r.optInt("router_port", 22).toString()
+            cRouterUser = r.optString("router_user", "")
+        }
+        res.optJSONObject("pihole")?.let { p ->
+            cPhMode = p.optString("mode", "local_db").ifBlank { "local_db" }
+            cPhDb = p.optString("db_path", "/etc/pihole/pihole-FTL.db").ifBlank { "/etc/pihole/pihole-FTL.db" }
+            cPhUrl = p.optString("url", "")
+        }
+        res.optJSONObject("services")?.let { s ->
+            cImmichUrl = s.optString("immich_url", "")
+            cDuckDom = s.optString("duckdns_domain", "")
+        }
+    }
+
+    suspend fun reloadCredentials() {
+        val (d, c) = apiService.apiGetJson(activeUrl, "/api/settings/credentials")
+        if (c == 200 && d != null) applyCredsStatus(d)
+    }
+
     suspend fun reloadDevices() {
         val (arr, _) = apiService.apiGetJsonArray(activeUrl, "/api/auth/devices")
         if (arr != null) devicesList = arr.toObjectList()
@@ -622,6 +684,7 @@ fun NativeSystemTab(
                 nativeReleases = nr
             }
             "certs" -> reloadDevices()
+            "credentials" -> reloadCredentials()
             "console" -> reloadLogs()
             "native-logs" -> {
                 if (nlogQuery.isNotBlank()) delay(350L)
@@ -671,6 +734,7 @@ fun NativeSystemTab(
             tabs = listOf(
                 "updates" to I18nDictionary.t(ctx, "more.subtabs.updates", "Actualizaciones"),
                 "certs" to I18nDictionary.t(ctx, "more.subtabs.devices", "Dispositivos"),
+                "credentials" to I18nDictionary.t(ctx, "more.subtabs.credentials", "Credenciales"),
                 "console" to I18nDictionary.t(ctx, "more.subtabs.console", "Consola"),
                 "native-logs" to I18nDictionary.t(ctx, "more.subtabs.native_logs", "Logs de Apps"),
                 "manual" to I18nDictionary.t(ctx, "more.subtabs.manual", "Manual"),
@@ -966,6 +1030,19 @@ fun NativeSystemTab(
                                 aiHistory.take(6).forEach { it ->
                                     Text("[${it.optString("danger_level", "medium").uppercase()}] ${it.optString("title", it.optString("unit", ""))}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     Text("${it.optString("summary", "")} → ${it.optString("solution", "")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(
+                                        onClick = {
+                                            val q = it.optString("google_query", "").ifBlank {
+                                                "${it.optString("unit", "")} ${it.optString("title", "")} ${it.optString("summary", "")}".trim()
+                                            }
+                                            openGoogleErrorSearch(ctx, q, onToast)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(I18nDictionary.t(ctx, "more.ai_fault_search_google", "Buscar en Google"), fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
@@ -1182,6 +1259,204 @@ fun NativeSystemTab(
                                     Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
+                        }
+                    }
+                }
+
+                "credentials" -> {
+                    if (showUnlockDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showUnlockDialog = false },
+                            title = { Text(I18nDictionary.t(ctx, "creds.unlock_modal_title", "Desbloquear edición")) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(I18nDictionary.t(ctx, "creds.unlock_modal_desc", "Introduce la contraseña maestra."), style = MaterialTheme.typography.bodySmall)
+                                    OutlinedTextField(
+                                        value = unlockMasterKey,
+                                        onValueChange = { unlockMasterKey = it },
+                                        label = { Text(I18nDictionary.t(ctx, "creds.unlock_master_key_label", "Contraseña maestra")) },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    val mk = unlockMasterKey
+                                    scope.launch {
+                                        credsBusy = true
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials/lock", mapOf("action" to "unlock", "master_key" to mk))
+                                        credsBusy = false
+                                        if (c == 200 && r != null) {
+                                            applyCredsStatus(r)
+                                            unlockMasterKey = ""
+                                            showUnlockDialog = false
+                                            onToast(I18nDictionary.t(ctx, "creds.unlocked_toast", "Edición desbloqueada"))
+                                        } else {
+                                            onToast(formatApiError(r, c, "Contraseña maestra incorrecta"))
+                                        }
+                                    }
+                                }) { Text(I18nDictionary.t(ctx, "creds.unlock_confirm_btn", "Desbloquear")) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showUnlockDialog = false }) { Text(I18nDictionary.t(ctx, "common.cancel", "Cancelar")) }
+                            }
+                        )
+                    }
+
+                    // Bloqueo de edición
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    I18nDictionary.t(ctx, "creds.title", "Credenciales del sistema"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(if (credsEditLocked) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = null)
+                            }
+                            Text(
+                                if (credsEditLocked) I18nDictionary.t(ctx, "creds.lock_banner_locked_title", "Edición bloqueada")
+                                else I18nDictionary.t(ctx, "creds.lock_banner_unlocked_title", "Edición desbloqueada"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (credsEditLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                I18nDictionary.t(ctx, "creds.sources_exclusive_notice", "Datos centralizados exclusivamente en Router Asus y Pi-hole"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (credsEditLocked) {
+                                    Button(enabled = !credsBusy, onClick = { unlockMasterKey = ""; showUnlockDialog = true }) {
+                                        Text(I18nDictionary.t(ctx, "creds.btn_unlock", "Desbloquear edición"), fontSize = 11.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(enabled = !credsBusy, onClick = {
+                                        scope.launch {
+                                            credsBusy = true
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials/lock", mapOf("action" to "lock"))
+                                            credsBusy = false
+                                            if (c == 200 && r != null) applyCredsStatus(r)
+                                            onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.locked_toast", "Edición bloqueada")))
+                                        }
+                                    }) {
+                                        Text(I18nDictionary.t(ctx, "creds.btn_lock", "Bloquear edición"), fontSize = 11.sp)
+                                    }
+                                }
+                                OutlinedButton(onClick = { scope.launch { reloadCredentials() } }) {
+                                    Text(I18nDictionary.t(ctx, "network.refresh", "Actualizar"), fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    // Router Asus SSH
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val rOnline = credsJson?.optJSONObject("router")?.optBoolean("online", false) == true
+                            Text("${I18nDictionary.t(ctx, "creds.section_router_title", "Router Asus (SSH)")} · ${if (rOnline) "OK" else "Off"}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            OutlinedTextField(value = cRouterIp, onValueChange = { cRouterIp = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.router_ip", "IP LAN del router")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = cRouterPort, onValueChange = { cRouterPort = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.router_port", "Puerto")) }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = cRouterUser, onValueChange = { cRouterUser = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.router_user", "Usuario")) }, singleLine = true, modifier = Modifier.weight(1.5f))
+                            }
+                            OutlinedTextField(value = cRouterPass, onValueChange = { cRouterPass = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.router_pass", "Contraseña SSH")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(enabled = !credsBusy, onClick = {
+                                    scope.launch {
+                                        credsBusy = true
+                                        val payload = mapOf("action" to "test_router", "router" to mapOf("router_ip" to cRouterIp.trim(), "router_port" to (cRouterPort.toIntOrNull() ?: 22), "router_user" to cRouterUser.trim(), "router_pass" to cRouterPass))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials", payload, timeoutMs = 15000L)
+                                        credsBusy = false
+                                        onToast(formatApiError(r, c, "SSH OK"))
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(I18nDictionary.t(ctx, "creds.btn_test", "Probar"), fontSize = 11.sp) }
+                                Button(enabled = !credsEditLocked && !credsBusy, onClick = {
+                                    scope.launch {
+                                        credsBusy = true
+                                        val payload = mapOf("action" to "save", "router" to mapOf("router_ip" to cRouterIp.trim(), "router_port" to (cRouterPort.toIntOrNull() ?: 22), "router_user" to cRouterUser.trim(), "router_pass" to cRouterPass))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials", payload)
+                                        credsBusy = false
+                                        if (c == 200 && r != null) { applyCredsStatus(r); cRouterPass = "" }
+                                        onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.saved_toast", "Guardado")))
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(I18nDictionary.t(ctx, "creds.btn_save", "Guardar"), fontSize = 11.sp) }
+                            }
+                        }
+                    }
+
+                    // Pi-hole
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val pOnline = credsJson?.optJSONObject("pihole")?.optBoolean("online", false) == true
+                            Text("${I18nDictionary.t(ctx, "creds.section_pihole_title", "Pi-hole")} · ${if (pOnline) "OK" else "Off"}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("local_db" to "SQLite", "remote_api" to "API v6", "hybrid" to "Híbrido").forEach { (mId, lbl) ->
+                                    FilterChip(selected = cPhMode == mId, enabled = !credsEditLocked, onClick = { cPhMode = mId }, label = { Text(lbl, fontSize = 11.sp) })
+                                }
+                            }
+                            OutlinedTextField(value = cPhDb, onValueChange = { cPhDb = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.pihole_db_path", "Ruta pihole-FTL.db")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cPhUrl, onValueChange = { cPhUrl = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.pihole_url", "URL Pi-hole")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cPhPass, onValueChange = { cPhPass = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.pihole_password", "Contraseña API")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(enabled = !credsBusy, onClick = {
+                                    scope.launch {
+                                        credsBusy = true
+                                        val payload = mapOf("action" to "test_pihole", "pihole" to mapOf("mode" to cPhMode, "db_path" to cPhDb.trim(), "url" to cPhUrl.trim(), "password" to cPhPass))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials", payload, timeoutMs = 12000L)
+                                        credsBusy = false
+                                        onToast(formatApiError(r, c, "Pi-hole OK"))
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(I18nDictionary.t(ctx, "creds.btn_test", "Probar"), fontSize = 11.sp) }
+                                Button(enabled = !credsEditLocked && !credsBusy, onClick = {
+                                    scope.launch {
+                                        credsBusy = true
+                                        val payload = mapOf("action" to "save", "pihole" to mapOf("mode" to cPhMode, "db_path" to cPhDb.trim(), "url" to cPhUrl.trim(), "password" to cPhPass))
+                                        val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials", payload)
+                                        credsBusy = false
+                                        if (c == 200 && r != null) { applyCredsStatus(r); cPhPass = "" }
+                                        onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.saved_toast", "Guardado")))
+                                    }
+                                }, modifier = Modifier.weight(1f)) { Text(I18nDictionary.t(ctx, "creds.btn_save", "Guardar"), fontSize = 11.sp) }
+                            }
+                        }
+                    }
+
+                    // Servicios e IA
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(I18nDictionary.t(ctx, "creds.section_services_title", "Servicios e IA"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            OutlinedTextField(value = cGeminiKey, onValueChange = { cGeminiKey = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.gemini_api_key", "Gemini API Key")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cImmichUrl, onValueChange = { cImmichUrl = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.immich_url", "URL Immich")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cImmichKey, onValueChange = { cImmichKey = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.immich_api_key", "Immich API Key")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cDuckDom, onValueChange = { cDuckDom = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.duckdns_domain", "Dominio DuckDNS")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cDuckTok, onValueChange = { cDuckTok = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.duckdns_token", "Token DuckDNS")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cTgTok, onValueChange = { cTgTok = it }, enabled = !credsEditLocked, label = { Text(I18nDictionary.t(ctx, "creds.telegram_bot_token", "Token Telegram")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !credsEditLocked && !credsBusy, onClick = {
+                                scope.launch {
+                                    credsBusy = true
+                                    val payload = mapOf(
+                                        "action" to "save",
+                                        "services" to mapOf(
+                                            "gemini_api_key" to cGeminiKey.trim(),
+                                            "immich_url" to cImmichUrl.trim(),
+                                            "immich_api_key" to cImmichKey.trim(),
+                                            "duckdns_domain" to cDuckDom.trim(),
+                                            "duckdns_token" to cDuckTok.trim(),
+                                            "telegram_bot_token" to cTgTok.trim()
+                                        )
+                                    )
+                                    val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials", payload)
+                                    credsBusy = false
+                                    if (c == 200 && r != null) {
+                                        applyCredsStatus(r)
+                                        cGeminiKey = ""; cImmichKey = ""; cDuckTok = ""; cTgTok = ""
+                                    }
+                                    onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.saved_toast", "Guardado")))
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text(I18nDictionary.t(ctx, "creds.btn_save", "Guardar")) }
                         }
                     }
                 }
