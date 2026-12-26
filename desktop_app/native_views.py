@@ -11,6 +11,7 @@ Paridad funcional completa con la interfaz web:
 import concurrent.futures
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -19,16 +20,54 @@ import urllib.parse
 import webbrowser
 
 
+_GTK_GOOGLE_SECRET_PATTERNS = (
+    re.compile(r"(?i)\bauthorization\s*[:=]\s*(?:bearer|basic|digest|token)\s+[^\s,;\"']+"),
+    re.compile(r"(?i)\b(?:authorization|x-api-key|x-goog-api-key|x-device-token|x-session-token)\s*[:=]\s*[^\s,;\"']+"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-~+/=]{8,}"),
+    re.compile(r"(?i)\b(?:set-cookie|cookie)\s*[:=]\s*[^;\r\n]+"),
+    re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@\"']+:[^\s/@\"']*@[^\s\"']+"),
+    re.compile(r"(?i)\bhttps?://(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|\[::1\]|[a-z0-9.-]+\.(?:local|lan|home\.arpa|internal|intranet))(?::\d+)?(?:/[^\s\"']*)?"),
+    re.compile(r"\b(?:127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b"),
+    re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{12,})\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]{6,})?\b"),
+    re.compile(r"(?i)(?:[?&]|\b)(?:password|passwd|pwd|secret|token|access_token|refresh_token|session|session_id|sid|api_key|apikey|client_secret|auth|cookie|key)\s*[:=]\s*[^\s&,;\"']+"),
+    re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b"),
+)
+
+
+def _sanitize_google_error_query(raw_text, max_len=120):
+    s = str(raw_text or "").replace("\r", " ").replace("\n", " ")
+    for rx in _GTK_GOOGLE_SECRET_PATTERNS:
+        s = rx.sub(" ", s)
+    s = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b", " ", s)
+    s = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", " ", s)
+    s = re.sub(r"0x[0-9a-fA-F]+", " ", s)
+    s = re.sub(r"\[\d+\]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:max_len]
+
+
 def _build_google_error_url(item):
     if not isinstance(item, dict):
         return "https://www.google.com/search?q=linux+error"
-    q = str(item.get("google_query") or "").strip()
+    q = _sanitize_google_error_query(item.get("google_query") or "", max_len=120)
     if not q:
-        u = str(item.get("unit") or item.get("category") or "").strip()
+        u = _sanitize_google_error_query(item.get("unit") or item.get("category") or "", max_len=36)
         if u.lower() in ("system", "sys", "linux", "unknown"):
             u = ""
-        msg = str(item.get("sample_message") or item.get("message") or item.get("title") or item.get("summary") or "").strip()
-        parts = [p for p in (u, msg[:95]) if p]
+        code_s = _sanitize_google_error_query(item.get("code") or "", max_len=40)
+        msg = _sanitize_google_error_query(
+            item.get("sample_message") or item.get("error") or item.get("message") or item.get("title") or item.get("summary") or "",
+            max_len=95,
+        )
+        parts = []
+        if u and u.lower() not in msg.lower():
+            parts.append(u)
+        if code_s and code_s.lower() not in msg.lower():
+            parts.append(code_s)
+        if msg:
+            parts.append(msg)
         q = " ".join(parts).strip() or "linux error"
     return f"https://www.google.com/search?q={urllib.parse.quote_plus(q[:120])}"
 
@@ -2473,6 +2512,24 @@ class OverviewView(Gtk.Box):
                     btn_g.connect("clicked", lambda _b, u=g_url: _open_external_url(u))
                     row.add_suffix(btn_g)
                     self.alerts_ai_list.append(row)
+            elif not _is_http_ok(res) or body.get("ok") is False:
+                err_txt = str(body.get("error") or _resp_msg(res, "Error al simplificar con IA"))
+                err_code = str(body.get("code") or "")
+                _clear_list_box(self.alerts_ai_list)
+                self.alerts_ai_list.set_visible(True)
+                self.row_alerts_ai.set_visible(False)
+                row = Adw.ActionRow(
+                    title=i18n_t("more.ai_fault_error_title", fallback="Error al simplificar con IA") + (f" · {err_code}" if err_code else ""),
+                    subtitle=err_txt,
+                )
+                btn_g = Gtk.Button(label=i18n_t("more.ai_fault_error_google_btn", fallback="Buscar error en Google"))
+                btn_g.set_icon_name("system-search-symbolic")
+                btn_g.add_css_class("destructive-action")
+                btn_g.set_valign(Gtk.Align.CENTER)
+                g_url = _build_google_error_url({"unit": "ai simplify", "code": err_code, "error": err_txt, "google_query": body.get("google_query")})
+                btn_g.connect("clicked", lambda _b, u=g_url: _open_external_url(u))
+                row.add_suffix(btn_g)
+                self.alerts_ai_list.append(row)
             else:
                 self.alerts_ai_list.set_visible(False)
                 self.row_alerts_ai.set_subtitle(str(body.get("error") or "Sin incidencias nuevas"))
@@ -4091,13 +4148,34 @@ class NetworkView(Gtk.Box):
 
     def refresh_lan_devices(self, force=False):
         path = "/api/network/devices-db?refresh=1" if force else "/api/network/devices-db"
-        _run_bg(
-            lambda: self.conn.api_get(path, timeout=8.0),
-            lambda res: (
-                setattr(self, "_all_lan_devices", (_resp_body(res) or {}).get("devices") or []),
-                self._render_lan_devices(),
-            ) if _is_http_ok(res) else None,
-        )
+
+        def _done(res):
+            if not _is_http_ok(res):
+                return
+            body = _resp_body(res) or {}
+            self._all_lan_devices = body.get("devices") or []
+            s_sum = body.get("summary") or {}
+            srcs = s_sum.get("sources_status") or {}
+            if srcs:
+                def _fmt_src(src_d):
+                    st = str((src_d or {}).get("state") or ("healthy" if (src_d or {}).get("available") else "offline"))
+                    if st == "healthy":
+                        return i18n_t("creds.status_online", fallback="Conectado")
+                    if st == "stale":
+                        return i18n_t("creds.status_stale", {"age": int((src_d or {}).get("stale_age_sec") or 0)}, fallback="Caché")
+                    if st == "unconfigured":
+                        return i18n_t("creds.status_unconfigured", fallback="Sin configurar")
+                    return i18n_t("creds.status_offline", fallback="Sin conexión")
+
+                asus_d = srcs.get("asus") or {}
+                ph_d = srcs.get("pihole") or {}
+                deg_tag = f" · {i18n_t('creds.status_degraded', fallback='Degradado')}" if s_sum.get("telemetry_health") == "degraded" else ""
+                a_lbl = f"Asus ({asus_d.get('model') or asus_d.get('ip') or '—'}): {_fmt_src(asus_d)}"
+                p_lbl = f"Pi-hole: {_fmt_src(ph_d)} ({ph_d.get('count') or 0})"
+                self.row_sources_summary.set_subtitle(f"{a_lbl} · {p_lbl}{deg_tag}")
+            self._render_lan_devices()
+
+        _run_bg(lambda: self.conn.api_get(path, timeout=8.0), _done)
 
     def _render_lan_devices(self):
         q = self.entry_lan_search.get_text().strip().lower()
@@ -7327,13 +7405,30 @@ class SystemView(Gtk.Box):
 
     def _toggle_credentials_lock(self):
         if not self._creds_edit_locked:
-            _run_bg(
-                lambda: self.conn.api_post("/api/settings/credentials/lock", {"action": "lock"}, timeout=6.0),
-                lambda res: (
-                    self.on_toast(_resp_msg(res, i18n_t("creds.locked_toast", fallback="Edición bloqueada"))),
-                    self.refresh_credentials(),
+            cdlg = Adw.AlertDialog(
+                heading=i18n_t("creds.lock_confirm_title", fallback="Confirmar bloqueo de edición"),
+                body=i18n_t(
+                    "creds.lock_confirm_desc",
+                    fallback="Mientras el bloqueo esté activo no se podrán modificar credenciales ni endpoints hasta desbloquear con la contraseña maestra.",
                 ),
             )
+            cdlg.add_response("cancel", i18n_t("common.cancel", fallback="Cancelar"))
+            cdlg.add_response("lock", i18n_t("creds.lock_confirm_btn", fallback="Confirmar bloqueo"))
+            cdlg.set_response_appearance("lock", Adw.ResponseAppearance.DESTRUCTIVE)
+
+            def _on_lock_resp(_d, resp_id):
+                if resp_id != "lock":
+                    return
+                _run_bg(
+                    lambda: self.conn.api_post("/api/settings/credentials/lock", {"action": "lock"}, timeout=6.0),
+                    lambda res: (
+                        self.on_toast(_resp_msg(res, i18n_t("creds.locked_toast", fallback="Edición bloqueada"))),
+                        self.refresh_credentials(),
+                    ),
+                )
+
+            cdlg.connect("response", _on_lock_resp)
+            cdlg.present(self.get_root())
             return
         dlg = Adw.AlertDialog(
             heading=i18n_t("creds.unlock_modal_title", fallback="Desbloquear edición de credenciales"),
@@ -7456,9 +7551,27 @@ class SystemView(Gtk.Box):
             insights = body.get("insights") if isinstance(body.get("insights"), dict) else {}
             hist = body.get("history") if isinstance(body.get("history"), list) else []
             items = list(insights.values()) if insights else hist
-            if items:
+            if items and _is_http_ok(res) and body.get("ok") is not False:
                 self._render_ai_faults(items)
                 self.on_toast(f"IA: {len(items)} diagnóstico(s) listo(s)")
+            elif not _is_http_ok(res) or body.get("ok") is False:
+                err_txt = str(body.get("error") or _resp_msg(res, "Error al simplificar con IA"))
+                err_code = str(body.get("code") or "")
+                _clear_list_box(self.ai_faults_list)
+                self.ai_faults_grp.set_visible(True)
+                row = Adw.ActionRow(
+                    title=i18n_t("more.ai_fault_error_title", fallback="Error al simplificar con IA") + (f" · {err_code}" if err_code else ""),
+                    subtitle=err_txt,
+                )
+                btn_g = Gtk.Button(label=i18n_t("more.ai_fault_error_google_btn", fallback="Buscar error en Google"))
+                btn_g.set_icon_name("system-search-symbolic")
+                btn_g.add_css_class("destructive-action")
+                btn_g.set_valign(Gtk.Align.CENTER)
+                g_url = _build_google_error_url({"unit": "ai simplify", "code": err_code, "error": err_txt, "google_query": body.get("google_query")})
+                btn_g.connect("clicked", lambda _b, u=g_url: _open_external_url(u))
+                row.add_suffix(btn_g)
+                self.ai_faults_list.append(row)
+                self.on_toast(err_txt)
             else:
                 self.on_toast(str(body.get("error") or "Sin fallos pendientes para analizar"))
 

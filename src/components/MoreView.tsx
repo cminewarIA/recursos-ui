@@ -57,7 +57,12 @@ import {
   VersionInfo,
 } from '../types/telemetry';
 import { apiFetchJson, detectNativeEnvironment, sendUbuntuWindowAction } from '../utils/api';
-import { buildFaultGoogleSearchUrl, formatBytes, getDisplayVersionString } from '../utils/formatters';
+import {
+  buildFaultGoogleSearchQuery,
+  buildFaultGoogleSearchUrl,
+  formatBytes,
+  getDisplayVersionString,
+} from '../utils/formatters';
 import { getCanonicalDisplayVersion, getCanonicalVersion, resolveDecoupledNativeVersion } from '../utils/version';
 import { useI18n } from '../i18n';
 type MoreSubTab = 'updates' | 'console' | 'native-logs' | 'devices' | 'credentials' | 'manual' | 'dex' | 'ubuntu';
@@ -140,6 +145,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [logsMeta, setLogsMeta] = useState<SystemErrorsSummary | null>(metrics?.system_errors_summary ?? null);
   const [acknowledgingLogs, setAcknowledgingLogs] = useState(false);
   const [simplifyingFaults, setSimplifyingFaults] = useState(false);
+  const [aiSimplifyError, setAiSimplifyError] = useState<{
+    message: string;
+    code?: string;
+    googleQuery?: string;
+  } | null>(null);
   const [aiFaultInsights, setAiFaultInsights] = useState<Record<string, AiSystemFaultInsight>>(
     () => metrics?.system_errors_summary?.ai_fault_insights ?? {}
   );
@@ -223,6 +233,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [downloadingDeb, setDownloadingDeb] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [apkSavedPath, setApkSavedPath] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState<{
+    message: string;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   const loadGithubReleases = useCallback(async (force = false) => {
     setLoadingGithubReleases(true);
@@ -313,43 +327,60 @@ export const MoreView: React.FC<MoreViewProps> = ({
         signature: lg.signature,
       })),
     ].filter((it) => Boolean(it.message && String(it.message).trim()));
-    const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        faults,
-        lang: locale,
-      }),
-    });
-    setSimplifyingFaults(false);
-    if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
-      const insightsObj = res.data.insights ?? res.data.ai_fault_insights;
-      if (insightsObj) {
-        setAiFaultInsights((prev) => ({ ...prev, ...insightsObj }));
+    setAiSimplifyError(null);
+    try {
+      const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          faults,
+          lang: locale,
+        }),
+      });
+      setSimplifyingFaults(false);
+      if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
+        const insightsObj = res.data.insights ?? res.data.ai_fault_insights;
+        if (insightsObj) {
+          setAiFaultInsights((prev) => ({ ...prev, ...insightsObj }));
+        }
+        const histArr = res.data.history ?? res.data.ai_fault_history;
+        if (Array.isArray(histArr)) {
+          setAiFaultHistory(histArr);
+        }
+        const itemsList = Object.values(insightsObj || {});
+        const cachedCount =
+          res.data.cached_count ?? itemsList.filter((it) => Boolean(it?.cached_from_db)).length;
+        const freshCount =
+          res.data.newly_analyzed_count ?? Math.max(0, itemsList.length - cachedCount);
+        onNotify(
+          t('more.ai_fault_done_toast', {
+            cached: cachedCount,
+            fresh: freshCount,
+          })
+        );
+        await loadLogs();
+        onRefreshMetrics();
+      } else {
+        const errMsg =
+          res.data?.code === 'MISSING_API_KEY' ||
+          res.data?.code === 'GEMINI_API_KEY_MISSING' ||
+          res.data?.error_key === 'network.ai_error_missing_key'
+            ? t('network.ai_error_missing_key')
+            : res.data?.error || res.error || t('more.ack_logs_err');
+        setAiSimplifyError({
+          message: errMsg,
+          code: res.data?.code || (res.status ? `HTTP_${res.status}` : undefined),
+          googleQuery: res.data?.google_query,
+        });
+        onNotify(errMsg, true);
       }
-      const histArr = res.data.history ?? res.data.ai_fault_history;
-      if (Array.isArray(histArr)) {
-        setAiFaultHistory(histArr);
-      }
-      const itemsList = Object.values(insightsObj || {});
-      const cachedCount =
-        res.data.cached_count ?? itemsList.filter((it) => Boolean(it?.cached_from_db)).length;
-      const freshCount =
-        res.data.newly_analyzed_count ?? Math.max(0, itemsList.length - cachedCount);
-      onNotify(
-        t('more.ai_fault_done_toast', {
-          cached: cachedCount,
-          fresh: freshCount,
-        })
-      );
-      await loadLogs();
-      onRefreshMetrics();
-    } else {
-      const errMsg =
-        res.data?.code === 'MISSING_API_KEY' ||
-        res.data?.error_key === 'network.ai_error_missing_key'
-          ? t('network.ai_error_missing_key')
-          : res.data?.error || res.error || t('more.ack_logs_err');
+    } catch (err) {
+      setSimplifyingFaults(false);
+      const errMsg = err instanceof Error ? err.message : t('more.ack_logs_err');
+      setAiSimplifyError({
+        message: errMsg,
+        code: 'AI_SIMPLIFY_CLIENT_ERROR',
+      });
       onNotify(errMsg, true);
     }
   };
@@ -592,9 +623,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
     }
   };
 
-  const handleRevokeDevice = async (devId: string) => {
+  const executeRevokeDevice = async (devId: string) => {
     if (revokingId || revokingAll) return;
-    if (typeof window !== 'undefined' && !window.confirm(t('more.disconnect_btn') + '?')) return;
     setRevokingId(devId);
     try {
       const res = await apiFetchJson('/api/auth/revoke', {
@@ -613,9 +643,16 @@ export const MoreView: React.FC<MoreViewProps> = ({
     }
   };
 
-  const handleRevokeAllOthers = async () => {
+  const handleRevokeDevice = (devId: string) => {
     if (revokingId || revokingAll) return;
-    if (typeof window !== 'undefined' && !window.confirm(t('more.revoke_others') + '?')) return;
+    setConfirmDialog({
+      message: `${t('more.disconnect_btn')}?`,
+      onConfirm: () => executeRevokeDevice(devId),
+    });
+  };
+
+  const executeRevokeAllOthers = async () => {
+    if (revokingId || revokingAll) return;
     setRevokingAll(true);
     try {
       const res = await apiFetchJson<{ revoked_count?: number }>('/api/auth/revoke_all_others', { method: 'POST' });
@@ -628,6 +665,14 @@ export const MoreView: React.FC<MoreViewProps> = ({
     } finally {
       setRevokingAll(false);
     }
+  };
+
+  const handleRevokeAllOthers = () => {
+    if (revokingId || revokingAll) return;
+    setConfirmDialog({
+      message: `${t('more.revoke_others')}?`,
+      onConfirm: () => executeRevokeAllOthers(),
+    });
   };
 
   const triggerP12Download = (b64: string, filename: string) => {
@@ -692,9 +737,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
     }
   };
 
-  const handleRevokeMtls = async (devId: string) => {
+  const executeRevokeMtls = async (devId: string) => {
     if (revokingMtlsId) return;
-    if (typeof window !== 'undefined' && !window.confirm(t('devices.mtls_revoke_confirm'))) return;
     setRevokingMtlsId(devId);
     try {
       const res = await apiFetchJson('/api/auth/mtls/revoke', {
@@ -711,6 +755,14 @@ export const MoreView: React.FC<MoreViewProps> = ({
     } finally {
       setRevokingMtlsId(null);
     }
+  };
+
+  const handleRevokeMtls = (devId: string) => {
+    if (revokingMtlsId) return;
+    setConfirmDialog({
+      message: t('devices.mtls_revoke_confirm'),
+      onConfirm: () => executeRevokeMtls(devId),
+    });
   };
 
   const handleDexAction = async (start: boolean, serial?: string) => {
@@ -1262,6 +1314,62 @@ export const MoreView: React.FC<MoreViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {aiSimplifyError && (
+                  <div
+                    data-testid="more-ai-simplify-error-panel"
+                    className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3.5 text-xs text-rose-900 dark:text-rose-200 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 space-y-1">
+                        <p className="font-semibold flex items-center gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t('more.ai_fault_error_title')}</span>
+                          {aiSimplifyError.code && (
+                            <span className="font-mono text-[10.5px] opacity-80">· {aiSimplifyError.code}</span>
+                          )}
+                        </p>
+                        <p className="text-[11px] opacity-90">{aiSimplifyError.message}</p>
+                        <p className="font-mono text-[10.5px] opacity-75 truncate">
+                          {t('more.ai_fault_error_query_label')}{' '}
+                          {buildFaultGoogleSearchQuery({
+                            unit: 'ai simplify',
+                            code: aiSimplifyError.code,
+                            message: aiSimplifyError.message,
+                            googleQuery: aiSimplifyError.googleQuery,
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={simplifyingFaults}
+                          onClick={() => void handleSimplifyFaultsWithAi()}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/35 bg-white/80 px-3 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-500/10 dark:bg-black/25 dark:text-rose-200 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>{t('more.ai_fault_retry_btn')}</span>
+                        </button>
+                        <a
+                          href={buildFaultGoogleSearchUrl({
+                            unit: 'ai simplify',
+                            code: aiSimplifyError.code,
+                            message: aiSimplifyError.message,
+                            googleQuery: aiSimplifyError.googleQuery,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="more-ai-error-google-btn"
+                          title={t('more.ai_fault_search_google_tooltip')}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>{t('more.ai_fault_error_google_btn')}</span>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {failedUnitsList.length > 0 && (
                   <div className="cockpit-pill-amber mt-4 rounded-xl p-3 space-y-2">
@@ -2904,6 +3012,39 @@ export const MoreView: React.FC<MoreViewProps> = ({
         </section>
       )}
       </ViewStage>
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="cockpit-card w-full max-w-md space-y-4 p-5 shadow-2xl">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              {confirmDialog.message}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="cockpit-btn-soft rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  void action();
+                }}
+                className="cockpit-btn-off rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                {t('common.confirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

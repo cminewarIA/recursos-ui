@@ -48,8 +48,37 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
 
+private val GOOGLE_ERROR_SECRET_REGEXES: List<Pair<Regex, String>> = listOf(
+    Regex("(?i)authorization\\s*[:=]\\s*(?:bearer|basic|token)\\s+[^\\s,;\"']+"),
+    Regex("(?i)\\bbearer\\s+[a-z0-9._\\-+/=]{8,}"),
+    Regex("\\beyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}\\b"),
+    Regex("\\bAIza[0-9A-Za-z\\-_]{20,}\\b"),
+    Regex("\\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[0-9A-Za-z_]{16,}\\b"),
+    Regex("\\bsk-[0-9A-Za-z_\\-]{16,}\\b"),
+    Regex("(?i)(?:set-)?cookie\\s*[:=]\\s*[^\\r\\n]+"),
+    Regex("(?i)(?:password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key|session[_-]?id|sid|csrf|master[_-]?key|private[_-]?key)\\s*[:=]\\s*[^\\s,;\"'&]+"),
+    Regex("(?i)[a-z][a-z0-9+.-]*://[^\\s/@]+:[^\\s/@]+@[^\\s]+"),
+    Regex("(?i)https?://(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|localhost|[^\\s/:]+\\.(?:local|lan|home|internal))(?::\\d+)?[^\\s]*"),
+    Regex("\\b(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\b"),
+    Regex("(?i)\\b[a-z0-9_-]+\\.(?:local|lan|home|internal)\\b"),
+    Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b"),
+    Regex("(?i)\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b"),
+    Regex("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b"),
+    Regex("\\b\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?\\b")
+).map { it to " " }
+
+fun sanitizeGoogleErrorQuery(rawQuery: String): String {
+    var clean = rawQuery.replace('\n', ' ').replace('\r', ' ').trim()
+    GOOGLE_ERROR_SECRET_REGEXES.forEach { (rx, repl) ->
+        clean = rx.replace(clean, repl)
+    }
+    clean = Regex("https?://\\S+", RegexOption.IGNORE_CASE).replace(clean, " ")
+    clean = Regex("\\s+").replace(clean, " ").trim()
+    return clean.take(160).ifBlank { "linux system error troubleshooting" }
+}
+
 fun openGoogleErrorSearch(ctx: Context, rawQuery: String, onToast: (String) -> Unit) {
-    val q = rawQuery.trim().take(120).ifBlank { "linux error" }
+    val q = sanitizeGoogleErrorQuery(rawQuery)
     val url = "https://www.google.com/search?q=${Uri.encode(q)}"
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -58,6 +87,24 @@ fun openGoogleErrorSearch(ctx: Context, rawQuery: String, onToast: (String) -> U
         ctx.startActivity(intent)
     }.onFailure {
         onToast("No se pudo abrir el navegador")
+    }
+}
+
+internal fun formatTelemetrySourceStatus(ctx: Context, src: JSONObject?): String {
+    if (src == null) return I18nDictionary.t(ctx, "creds.status_offline", "Sin conexión")
+    val state = src.optString("state", "").lowercase(Locale.ROOT)
+    val staleAge = src.optInt("stale_age_sec", 0)
+    return when {
+        state == "healthy" || (state.isBlank() && src.optBoolean("available", false)) ->
+            I18nDictionary.t(ctx, "creds.status_online", "Activo")
+        state == "stale" || src.optBoolean("stale", false) -> {
+            val base = I18nDictionary.t(ctx, "creds.status_stale", "Caché temporal")
+            if (staleAge > 0) "$base (${staleAge}s)" else base
+        }
+        state == "unconfigured" || (src.has("configured") && !src.optBoolean("configured", true)) ->
+            I18nDictionary.t(ctx, "creds.status_unconfigured", "Sin configurar")
+        else ->
+            I18nDictionary.t(ctx, "creds.status_offline", "Sin conexión")
     }
 }
 
@@ -613,7 +660,10 @@ fun NativeSystemTab(
     var credsEditLocked by remember { mutableStateOf(false) }
     var credsBusy by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
+    var showLockConfirmDialog by remember { mutableStateOf(false) }
     var unlockMasterKey by remember { mutableStateOf("") }
+    var aiConsoleBusy by remember { mutableStateOf(false) }
+    var aiConsoleError by remember { mutableStateOf<Pair<String, String>?>(null) }
     var cRouterIp by remember { mutableStateOf("") }
     var cRouterPort by remember { mutableStateOf("22") }
     var cRouterUser by remember { mutableStateOf("") }
@@ -998,18 +1048,66 @@ fun NativeSystemTab(
                             Text("Marcar leídos", fontSize = 11.sp)
                         }
                         Button(
+                            enabled = !aiConsoleBusy,
                             onClick = {
                                 scope.launch {
+                                    aiConsoleBusy = true
+                                    aiConsoleError = null
                                     val faults = failedUnits.take(6).map { u ->
                                         mapOf("unit" to u.optString("unit", "systemd"), "message" to u.optString("description", u.optString("sub", "fault")))
                                     }
                                     val (r, c) = apiService.apiPostJson(activeUrl, "/api/system/logs/ai-simplify", mapOf("faults" to faults, "lang" to activeLocale.ifBlank { "es" }), timeoutMs = 20000L)
-                                    onToast(formatApiError(r, c, "Análisis IA completado"))
-                                    reloadLogs()
+                                    aiConsoleBusy = false
+                                    val errStr = r?.optString("error", "")?.trim().orEmpty()
+                                    if (c != 200 || r == null || errStr.isNotBlank()) {
+                                        val msg = errStr.ifBlank { formatApiError(r, c, "Error al ejecutar la simplificación por IA") }
+                                        val gq = sanitizeGoogleErrorQuery(
+                                            r?.optString("google_query", "")?.takeIf { it.isNotBlank() }
+                                                ?: "linux systemd $msg"
+                                        )
+                                        aiConsoleError = msg to gq
+                                        onToast(msg)
+                                    } else {
+                                        onToast("Análisis IA completado")
+                                        reloadLogs()
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f)
-                        ) { Text("IA Fallos", fontSize = 11.sp) }
+                        ) { Text(if (aiConsoleBusy) "..." else "IA Fallos", fontSize = 11.sp) }
+                    }
+
+                    aiConsoleError?.let { (errMsg, errQuery) ->
+                        ElevatedCard(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    I18nDictionary.t(ctx, "more.ai_fault_error_title", "Error en la simplificación por IA"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(errMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                                Text(
+                                    "${I18nDictionary.t(ctx, "more.ai_fault_error_query_label", "Consulta sanitizada")}: $errQuery",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { openGoogleErrorSearch(ctx, errQuery, onToast) }) {
+                                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(I18nDictionary.t(ctx, "more.ai_fault_error_google_btn", "Buscar error en Google"), fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(onClick = { aiConsoleError = null }) {
+                                        Text(I18nDictionary.t(ctx, "common.close", "Cerrar"), fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (failedUnits.isNotEmpty()) {
@@ -1305,6 +1403,39 @@ fun NativeSystemTab(
                         )
                     }
 
+                    if (showLockConfirmDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showLockConfirmDialog = false },
+                            title = { Text(I18nDictionary.t(ctx, "creds.lock_confirm_title", "Confirmar bloqueo de edición")) },
+                            text = {
+                                Text(
+                                    I18nDictionary.t(ctx, "creds.lock_confirm_desc", "Al bloquear la edición, las credenciales y endpoints quedarán protegidos contra cambios accidentales hasta volver a desbloquear con la contraseña maestra."),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    enabled = !credsBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            credsBusy = true
+                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials/lock", mapOf("action" to "lock"))
+                                            credsBusy = false
+                                            showLockConfirmDialog = false
+                                            if (c == 200 && r != null) applyCredsStatus(r)
+                                            onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.locked_toast", "Edición bloqueada")))
+                                        }
+                                    }
+                                ) { Text(I18nDictionary.t(ctx, "creds.lock_confirm_btn", "Confirmar bloqueo")) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showLockConfirmDialog = false }) {
+                                    Text(I18nDictionary.t(ctx, "common.cancel", "Cancelar"))
+                                }
+                            }
+                        )
+                    }
+
                     // Bloqueo de edición
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1333,15 +1464,7 @@ fun NativeSystemTab(
                                         Text(I18nDictionary.t(ctx, "creds.btn_unlock", "Desbloquear edición"), fontSize = 11.sp)
                                     }
                                 } else {
-                                    OutlinedButton(enabled = !credsBusy, onClick = {
-                                        scope.launch {
-                                            credsBusy = true
-                                            val (r, c) = apiService.apiPostJson(activeUrl, "/api/settings/credentials/lock", mapOf("action" to "lock"))
-                                            credsBusy = false
-                                            if (c == 200 && r != null) applyCredsStatus(r)
-                                            onToast(formatApiError(r, c, I18nDictionary.t(ctx, "creds.locked_toast", "Edición bloqueada")))
-                                        }
-                                    }) {
+                                    OutlinedButton(enabled = !credsBusy, onClick = { showLockConfirmDialog = true }) {
                                         Text(I18nDictionary.t(ctx, "creds.btn_lock", "Bloquear edición"), fontSize = 11.sp)
                                     }
                                 }

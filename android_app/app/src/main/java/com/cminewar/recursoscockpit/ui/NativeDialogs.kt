@@ -334,6 +334,8 @@ internal fun NetworkDevicesDialog(
     var sourceFilter by remember { mutableStateOf("online") }
     var search by remember { mutableStateOf("") }
     var dbDevices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var dbSourcesStatus by remember { mutableStateOf<JSONObject?>(null) }
+    var dbTelemetryHealth by remember { mutableStateOf("") }
     var shutdownConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     LaunchedEffect(activeUrl, sourceFilter, search) {
@@ -344,6 +346,8 @@ internal fun NetworkDevicesDialog(
         )
         val arr = obj?.optJSONArray("devices")?.toObjectList()
         dbDevices = arr ?: emptyList()
+        dbSourcesStatus = obj?.optJSONObject("sources_status")
+        dbTelemetryHealth = obj?.optString("telemetry_health", "").orEmpty()
     }
 
     val liveDevices = rawMetrics?.optJSONArray("wifi_clients").toObjectList()
@@ -419,6 +423,24 @@ internal fun NetworkDevicesDialog(
                     )
                 }
 
+                val effectiveSources = dbSourcesStatus ?: rawMetrics?.optJSONObject("wifi_summary")?.optJSONObject("sources_status")
+                val effectiveHealth = dbTelemetryHealth.ifBlank { rawMetrics?.optJSONObject("wifi_summary")?.optString("telemetry_health", "").orEmpty() }
+                val asusLabel = formatTelemetrySourceStatus(ctx, effectiveSources?.optJSONObject("asus"))
+                val piholeLabel = formatTelemetrySourceStatus(ctx, effectiveSources?.optJSONObject("pihole"))
+
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Router Asus: $asusLabel · Pi-hole: $piholeLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (effectiveHealth == "degraded") {
+                    Text(
+                        I18nDictionary.t(ctx, "creds.degraded_banner", "Telemetría en modo degradado: se muestran datos en caché de la fuente afectada."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
 
                 Column(

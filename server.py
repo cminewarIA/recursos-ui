@@ -1187,14 +1187,42 @@ def _read_pihole_api_catalog(url="", password=""):
         }
     return catalog
 
+def _validate_pihole_url_input(url_raw):
+    u = str(url_raw or "").strip().rstrip("/")
+    if not u:
+        return "", None
+    try:
+        parsed = urllib.parse.urlparse(u)
+    except Exception:
+        return None, "URL de Pi-hole no válida."
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None, "La URL de Pi-hole debe comenzar por http:// o https:// con un host válido."
+    host_l = parsed.hostname.lower()
+    if host_l in ("169.254.169.254", "metadata.google.internal"):
+        return None, "Destino no permitido para la URL de Pi-hole."
+    if parsed.port is not None and not (1 <= int(parsed.port) <= 65535):
+        return None, "Puerto de Pi-hole fuera de rango (1-65535)."
+    return u, None
+
+def _validate_pihole_db_path_input(db_raw, default_path="/etc/pihole/pihole-FTL.db"):
+    p = str(db_raw or "").strip() or default_path
+    if ".." in p.split("/") or "\x00" in p:
+        return None, "Ruta de base de datos Pi-hole no válida."
+    return p, None
+
 def _test_pihole_connection(mode=None, url=None, password=None, db_path=None):
     cfg = _get_pihole_paths()
     m = str(mode or cfg["mode"] or "local_db").strip().lower()
     if m not in ("local_db", "remote_api", "hybrid"):
         m = "local_db"
-    u = str(url if url is not None else cfg["url"]).strip().rstrip("/")
+    u_clean, u_err = _validate_pihole_url_input(url if url is not None else cfg["url"])
+    if u_err:
+        return {"ok": False, "mode_used": m, "devices_count": 0, "queries_today": 0, "message": u_err, "error": u_err}
+    u = u_clean
     pw = str(password if password else cfg["password"])
-    dbp = str(db_path if db_path is not None else cfg["db_path"]).strip() or "/etc/pihole/pihole-FTL.db"
+    dbp, db_err = _validate_pihole_db_path_input(db_path if db_path is not None else cfg["db_path"])
+    if db_err:
+        return {"ok": False, "mode_used": m, "devices_count": 0, "queries_today": 0, "message": db_err, "error": db_err}
 
     local_err = ""
     if m in ("local_db", "hybrid"):
@@ -1331,7 +1359,7 @@ def _set_credentials_edit_lock(locked, actor=""):
 
 def _save_system_credentials_payload(data):
     """Guarda actualizaciones parciales/completas en .system_credentials.vault conservando secretos omitidos."""
-    global _PIHOLE_CATALOG_CACHE, _VIDEOFACE_CONFIG_CACHE
+    global _PIHOLE_CATALOG_CACHE, _VIDEOFACE_PEOPLE_CACHE
     with SYSTEM_CREDS_LOCK:
         if SYSTEM_CREDENTIALS_STATE.get("edit_locked"):
             return 423, {
@@ -1373,22 +1401,39 @@ def _save_system_credentials_payload(data):
                     return 400, {"ok": False, "error": "Modo de Pi-hole no válido (local_db, remote_api o hybrid)."}
                 cur_p["pihole_mode"] = m_raw
             if "url" in pihole_in or "pihole_url" in pihole_in:
-                u_raw = str(pihole_in.get("url") if "url" in pihole_in else pihole_in.get("pihole_url") or "").strip().rstrip("/")
-                if u_raw and not (u_raw.startswith("http://") or u_raw.startswith("https://")):
-                    return 400, {"ok": False, "error": "La URL de Pi-hole debe comenzar por http:// o https://."}
-                cur_p["pihole_url"] = u_raw
+                u_clean, u_err = _validate_pihole_url_input(
+                    pihole_in.get("url") if "url" in pihole_in else pihole_in.get("pihole_url")
+                )
+                if u_err:
+                    return 400, {"ok": False, "error": u_err}
+                cur_p["pihole_url"] = u_clean
             pw_in = pihole_in.get("password") if "password" in pihole_in else pihole_in.get("pihole_password")
             if pw_in is not None and str(pw_in) != "":
                 cur_p["pihole_password"] = str(pw_in)
             if "db_path" in pihole_in or "pihole_db_path" in pihole_in:
-                dbp = str(pihole_in.get("db_path") if "db_path" in pihole_in else pihole_in.get("pihole_db_path") or "").strip()
-                cur_p["pihole_db_path"] = dbp or "/etc/pihole/pihole-FTL.db"
+                dbp, db_err = _validate_pihole_db_path_input(
+                    pihole_in.get("db_path") if "db_path" in pihole_in else pihole_in.get("pihole_db_path"),
+                    "/etc/pihole/pihole-FTL.db",
+                )
+                if db_err:
+                    return 400, {"ok": False, "error": db_err}
+                cur_p["pihole_db_path"] = dbp
             if "gravity_path" in pihole_in or "pihole_gravity_path" in pihole_in:
-                gp = str(pihole_in.get("gravity_path") if "gravity_path" in pihole_in else pihole_in.get("pihole_gravity_path") or "").strip()
-                cur_p["pihole_gravity_path"] = gp or "/etc/pihole/gravity.db"
+                gp, gp_err = _validate_pihole_db_path_input(
+                    pihole_in.get("gravity_path") if "gravity_path" in pihole_in else pihole_in.get("pihole_gravity_path"),
+                    "/etc/pihole/gravity.db",
+                )
+                if gp_err:
+                    return 400, {"ok": False, "error": gp_err}
+                cur_p["pihole_gravity_path"] = gp
             if "custom_list_path" in pihole_in or "pihole_custom_list_path" in pihole_in:
-                cp = str(pihole_in.get("custom_list_path") if "custom_list_path" in pihole_in else pihole_in.get("pihole_custom_list_path") or "").strip()
-                cur_p["pihole_custom_list_path"] = cp or "/etc/pihole/custom.list"
+                cp, cp_err = _validate_pihole_db_path_input(
+                    pihole_in.get("custom_list_path") if "custom_list_path" in pihole_in else pihole_in.get("pihole_custom_list_path"),
+                    "/etc/pihole/custom.list",
+                )
+                if cp_err:
+                    return 400, {"ok": False, "error": cp_err}
+                cur_p["pihole_custom_list_path"] = cp
 
         if services_in is not None:
             cur_s = SYSTEM_CREDENTIALS_STATE["services"]
@@ -1417,7 +1462,7 @@ def _save_system_credentials_payload(data):
     except Exception:
         pass
     try:
-        _VIDEOFACE_CONFIG_CACHE["ts"] = 0.0
+        _VIDEOFACE_PEOPLE_CACHE["ts"] = 0.0
     except Exception:
         pass
     with METRICS_LOCK:
@@ -3191,25 +3236,64 @@ def _normalize_system_fault_signature(unit_str, category_str, message_str):
     m = _RE_FAULT_WS.sub(" ", m).strip()[:130]
     return f"{u}|{c}|{m}"
 
+_GOOGLE_QUERY_SECRET_PATTERNS = (
+    # Cabeceras de autorización (con esquema Bearer/Basic/Token), Bearer suelto y cookies
+    re.compile(r"(?i)\bauthorization\s*[:=]\s*(?:bearer|basic|digest|token)\s+[^\s,;\"']+"),
+    re.compile(r"(?i)\b(?:authorization|x-api-key|x-goog-api-key|x-device-token|x-session-token)\s*[:=]\s*[^\s,;\"']+"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-~+/=]{8,}"),
+    re.compile(r"(?i)\b(?:set-cookie|cookie)\s*[:=]\s*[^;\r\n]+"),
+    # Credenciales embebidas en URLs (user:pass@host)
+    re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@\"']+:[^\s/@\"']*@[^\s\"']+"),
+    # URLs internas o privadas (LAN, loopback, .local, .lan, .home.arpa)
+    re.compile(
+        r"(?i)\bhttps?://(?:"
+        r"localhost|127(?:\.\d{1,3}){3}|"
+        r"10(?:\.\d{1,3}){3}|"
+        r"192\.168(?:\.\d{1,3}){2}|"
+        r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|"
+        r"\[::1\]|[a-z0-9.-]+\.(?:local|lan|home\.arpa|internal|intranet)"
+        r")(?::\d+)?(?:/[^\s\"']*)?"
+    ),
+    # IPs privadas sueltas
+    re.compile(r"\b(?:127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b"),
+    # Tokens conocidos (Google AI, GitHub, OpenAI/Stripe, Slack, JWT)
+    re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{16,}|xox[baprs]-[A-Za-z0-9\-]{12,})\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]{6,})?\b"),
+    # Pares clave=valor o parámetros query sensibles
+    re.compile(r"(?i)(?:[?&]|\b)(?:password|passwd|pwd|secret|token|access_token|refresh_token|session|session_id|sid|api_key|apikey|client_secret|auth|cookie|key)\s*[:=]\s*[^\s&,;\"']+"),
+    # Correos electrónicos y direcciones MAC
+    re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b"),
+)
+
+def _sanitize_google_error_query(raw_text, max_len=120):
+    """Elimina tokens, cookies, credenciales, IPs/URLs internas y ruido volátil antes de buscar en Google."""
+    s = str(raw_text or "").replace("\r", " ").replace("\n", " ")
+    for rx in _GOOGLE_QUERY_SECRET_PATTERNS:
+        s = rx.sub(" ", s)
+    # Limpieza de ruido técnico no útil para búsqueda
+    s = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b", " ", s)
+    s = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", " ", s)
+    s = re.sub(r"0x[0-9a-fA-F]+", " ", s)
+    s = re.sub(r"\[\d+\]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:max_len]
+
 def _build_fault_google_query(unit="", title="", message="", summary=""):
-    """Construye una consulta concisa y limpia para buscar errores de sistema en Google."""
-    u = str(unit or "").strip()
+    """Construye una consulta concisa, limpia y sanitizada para buscar errores de sistema en Google."""
+    u = _sanitize_google_error_query(unit, max_len=36)
     if u.lower() in ("system", "sys", "linux", "unknown"):
         u = ""
     raw_src = str(message or "").strip() or str(title or "").strip() or str(summary or "").strip()
-    cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b", " ", raw_src)
-    cleaned = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", " ", cleaned)
-    cleaned = re.sub(r"0x[0-9a-fA-F]+", " ", cleaned)
-    cleaned = re.sub(r"\[\d+\]", " ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _sanitize_google_error_query(raw_src, max_len=95)
     parts = []
     if u and u.lower() not in cleaned.lower():
         parts.append(u)
     if cleaned:
-        parts.append(cleaned[:95])
+        parts.append(cleaned)
     query = " ".join(parts).strip()
     if not query:
-        query = str(title or "linux error").strip()
+        query = _sanitize_google_error_query(title or "linux error", max_len=120) or "linux error"
     return query[:120]
 
 def _lookup_stored_fault_insights(signatures=None, lang="es", history_limit=50):
@@ -8602,10 +8686,12 @@ def simplify_system_faults_with_ai(faults_in=None, lang="es"):
 
     api_key = _read_server_env_key("GEMINI_API_KEY")
     if not api_key or api_key == "MY_GEMINI_API_KEY":
+        err_missing = "GEMINI_API_KEY no está configurada en el entorno del servidor."
         return 503, {
             "ok": False,
             "code": "GEMINI_API_KEY_MISSING",
-            "error": "GEMINI_API_KEY no está configurada en el entorno del servidor.",
+            "error": err_missing,
+            "google_query": _build_fault_google_query("gemini", "GEMINI_API_KEY_MISSING", err_missing),
             "insights": result_insights,
             "history": recent_history,
         }
@@ -8678,10 +8764,12 @@ def simplify_system_faults_with_ai(faults_in=None, lang="es"):
                 err_msg = err_j.get("error", {}).get("message") or err_msg
             except Exception:
                 pass
+            safe_err = _sanitize_google_error_query(err_msg, max_len=240) or f"Gemini HTTP {r.status_code}"
             return 502, {
                 "ok": False,
-                "code": "GEMINI_UPSTREAM_ERROR",
-                "error": err_msg,
+                "code": f"GEMINI_HTTP_{r.status_code}",
+                "error": safe_err,
+                "google_query": _build_fault_google_query("gemini api", f"HTTP {r.status_code}", safe_err),
                 "insights": result_insights,
                 "history": recent_history,
             }
@@ -8689,7 +8777,20 @@ def simplify_system_faults_with_ai(faults_in=None, lang="es"):
         resp_json = r.json()
         cand_parts = (((resp_json.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
         raw_text = "".join(str(p.get("text") or "") for p in cand_parts).strip()
-        parsed = json.loads(raw_text) if raw_text else {"items": []}
+        try:
+            parsed = json.loads(raw_text) if raw_text else {"items": []}
+            if not isinstance(parsed, dict):
+                raise ValueError("Respuesta JSON de IA con estructura inesperada")
+        except (ValueError, json.JSONDecodeError) as parse_ex:
+            safe_parse_err = _sanitize_google_error_query(str(parse_ex), max_len=220) or "JSON parse error"
+            return 502, {
+                "ok": False,
+                "code": "GEMINI_PARSE_ERROR",
+                "error": f"Error al analizar la respuesta IA: {safe_parse_err}",
+                "google_query": _build_fault_google_query("gemini json parse", "GEMINI_PARSE_ERROR", safe_parse_err),
+                "insights": result_insights,
+                "history": recent_history,
+            }
         ai_items = parsed.get("items") or []
         analyzed_ts = time.time()
 
@@ -8788,10 +8889,12 @@ def simplify_system_faults_with_ai(faults_in=None, lang="es"):
             "all_cached": False,
         }
     except Exception as ex:
+        safe_ex = _sanitize_google_error_query(str(ex), max_len=240) or "AI simplify execution error"
         return 502, {
             "ok": False,
             "code": "GEMINI_UPSTREAM_ERROR",
-            "error": str(ex),
+            "error": safe_ex,
+            "google_query": _build_fault_google_query("gemini api", "GEMINI_UPSTREAM_ERROR", safe_ex),
             "insights": result_insights,
             "history": recent_history,
         }
@@ -20338,8 +20441,26 @@ _RE_FCACHE_FLOW = re.compile(
 )
 
 
+# Conectores heredados explícitamente desactivados (centralización exclusiva en Router Asus + Pi-hole)
+LEGACY_NON_ASUS_CONNECTORS_DISABLED = True
+DEPRECATED_NETWORK_SOURCES = (
+    "gateway_upnp",
+    "local_arp_neigh",
+    "host_nic_fallback",
+    "other_routers",
+)
+TELEMETRY_SOURCE_STALE_GRACE_SEC = 300.0
+_TELEMETRY_SOURCE_LKG_LOCK = threading.Lock()
+_TELEMETRY_SOURCE_LKG = {
+    "asus": {"ts": 0.0, "clients": [], "model": "", "ip": "", "wan_ifname": ""},
+    "pihole": {"ts": 0.0, "catalog": {}},
+}
+
+
 def _discover_gateway_upnp_info(gw_ip):
-    """Descubre dinámicamente fabricante, modelo y nombre UPnP IGD del router gateway sin valores fijos."""
+    """[OBSOLETO / AISLADO] Conector UPnP IGD desactivado por centralización exclusiva en Router Asus + Pi-hole."""
+    if LEGACY_NON_ASUS_CONNECTORS_DISABLED:
+        return {}
     gw_ip = str(gw_ip or "").strip()
     if not gw_ip or not _is_lan_ipv4(gw_ip):
         return {}
@@ -20531,7 +20652,7 @@ def _read_pihole_network_catalog(limit=2000, max_age=10.0):
 
 
 def build_unified_devices_database(force_refresh=False):
-    """Combina en vivo los dispositivos activos con el catálogo completo de Pi-hole, router Wi-Fi y Gateway."""
+    """Combina en vivo los dispositivos activos exclusivamente desde Router Asus y Pi-hole con tolerancia a fallos parciales."""
     now = time.time()
     with _DEVICES_DB_LOCK:
         cached = _DEVICES_DB_CACHE.get("payload")
@@ -20543,6 +20664,17 @@ def build_unified_devices_database(force_refresh=False):
         wifi_summary = dict(WIFI_CACHE.get("summary", {}))
 
     pihole_catalog = _read_pihole_network_catalog(limit=2000, max_age=0.0 if force_refresh else 10.0)
+    pihole_from_stale = False
+    pihole_stale_age = 0
+    if not pihole_catalog:
+        with _TELEMETRY_SOURCE_LKG_LOCK:
+            ph_lkg = _TELEMETRY_SOURCE_LKG.get("pihole") or {}
+            ph_ts = float(ph_lkg.get("ts") or 0.0)
+            age_s = int(max(0.0, now - ph_ts)) if ph_ts > 0 else 0
+            if ph_ts > 0 and age_s <= TELEMETRY_SOURCE_STALE_GRACE_SEC and ph_lkg.get("catalog"):
+                pihole_catalog = dict(ph_lkg["catalog"])
+                pihole_from_stale = True
+                pihole_stale_age = age_s
     friendly_names = load_device_friendly_names()
 
     merged = []
@@ -20616,6 +20748,8 @@ def build_unified_devices_database(force_refresh=False):
             "is_server": False,
             "is_gateway": False,
             "sources": ["pihole"],
+            "source_state": "stale" if pihole_from_stale else "healthy",
+            "stale_age_sec": pihole_stale_age if pihole_from_stale else 0,
             "pihole_queries": int(ph.get("pihole_queries") or 0),
             "first_seen_ts": int(ph.get("first_seen_ts") or 0),
             "last_seen_ts": last_ts,
@@ -21531,8 +21665,98 @@ def fetch_wifi_worker():
                 router_lan_rx_sum = 0.0
                 router_lan_tx_sum = 0.0
 
+            now_epoch = time.time()
+            # Tolerancia a fallos parciales (LKG acotado a TELEMETRY_SOURCE_STALE_GRACE_SEC):
+            # Si una fuente falla temporalmente mientras la otra responde, conserva el último estado válido
+            # etiquetado como `stale` y marca la salud global como `degraded` sin vaciar el dashboard.
+            with _TELEMETRY_SOURCE_LKG_LOCK:
+                asus_lkg = _TELEMETRY_SOURCE_LKG["asus"]
+                pihole_lkg = _TELEMETRY_SOURCE_LKG["pihole"]
+
+                if router_ssh_ok:
+                    asus_only_snapshot = [
+                        dict(c) for c in all_clients if "asus" in (c.get("sources") or [])
+                    ]
+                    asus_lkg.update({
+                        "ts": now_epoch,
+                        "clients": asus_only_snapshot,
+                        "model": asus_model,
+                        "ip": cur_router_ip,
+                        "wan_ifname": router_wan_ifname,
+                    })
+                    asus_state = "healthy"
+                    asus_stale_age = 0
+                else:
+                    asus_last_ts = float(asus_lkg.get("ts") or 0.0)
+                    asus_stale_age = int(max(0.0, now_epoch - asus_last_ts)) if asus_last_ts > 0 else 0
+                    if not router_configured:
+                        asus_state = "unconfigured"
+                    elif asus_last_ts > 0 and asus_stale_age <= TELEMETRY_SOURCE_STALE_GRACE_SEC and asus_lkg.get("clients"):
+                        asus_state = "stale"
+                        existing_macs = {str(c.get("mac") or "").upper() for c in all_clients}
+                        for cached_c in asus_lkg["clients"]:
+                            cm = str(cached_c.get("mac") or "").upper()
+                            if cm and cm not in existing_macs:
+                                stale_item = dict(cached_c)
+                                stale_item["source_state"] = "stale"
+                                stale_item["stale_age_sec"] = asus_stale_age
+                                stale_item["speed_down"] = 0.0
+                                stale_item["speed_up"] = 0.0
+                                stale_item["wan_speed_down"] = 0.0
+                                stale_item["wan_speed_up"] = 0.0
+                                stale_item["lan_speed_down"] = 0.0
+                                stale_item["lan_speed_up"] = 0.0
+                                all_clients.append(stale_item)
+                                existing_macs.add(cm)
+                        if not asus_model:
+                            asus_model = str(asus_lkg.get("model") or "")
+                    else:
+                        asus_state = "offline"
+
+                ph_cfg_now = _get_pihole_paths()
+                pihole_configured = bool(
+                    (ph_cfg_now["mode"] in ("local_db", "hybrid") and os.path.isfile(ph_cfg_now["db_path"]))
+                    or (ph_cfg_now["mode"] in ("remote_api", "hybrid") and bool(ph_cfg_now["url"]))
+                )
+                if pihole_catalog:
+                    pihole_lkg.update({
+                        "ts": now_epoch,
+                        "catalog": dict(pihole_catalog),
+                    })
+                    pihole_state = "healthy"
+                    pihole_stale_age = 0
+                else:
+                    ph_last_ts = float(pihole_lkg.get("ts") or 0.0)
+                    pihole_stale_age = int(max(0.0, now_epoch - ph_last_ts)) if ph_last_ts > 0 else 0
+                    if not pihole_configured:
+                        pihole_state = "unconfigured"
+                    elif ph_last_ts > 0 and pihole_stale_age <= TELEMETRY_SOURCE_STALE_GRACE_SEC and pihole_lkg.get("catalog"):
+                        pihole_state = "stale"
+                        pihole_catalog = dict(pihole_lkg["catalog"])
+                    else:
+                        pihole_state = "offline"
+
+                asus_last_ok_at = float(asus_lkg.get("ts") or 0.0)
+                pihole_last_ok_at = float(pihole_lkg.get("ts") or 0.0)
+
             pihole_online_cnt = sum(1 for c in all_clients if "pihole" in (c.get("sources") or []) and c.get("online", True))
             asus_cnt = sum(1 for c in all_clients if "asus" in (c.get("sources") or []))
+
+            if asus_state == "healthy" and pihole_state == "healthy":
+                telemetry_health = "healthy"
+            elif asus_state in ("healthy", "stale") or pihole_state in ("healthy", "stale"):
+                telemetry_health = "degraded"
+            else:
+                telemetry_health = "offline"
+
+            safe_router_err = _sanitize_google_error_query(cur_router_ssh_err, max_len=140) if cur_router_ssh_err else ""
+            pihole_err_msg = ""
+            if pihole_state == "offline":
+                pihole_err_msg = "Pi-hole no responde"
+            elif pihole_state == "unconfigured":
+                pihole_err_msg = "Pi-hole no configurado"
+            elif pihole_state == "stale":
+                pihole_err_msg = f"Datos en caché ({pihole_stale_age}s)"
 
             summary = {
                 "total_clients": len(all_clients),
@@ -21552,7 +21776,7 @@ def fetch_wifi_worker():
                 "gateway_model": f"ASUS {asus_model}".strip() if asus_model else "",
                 "router_online": bool(router_ssh_ok),
                 "router_configured": router_configured,
-                "router_ssh_error": cur_router_ssh_err,
+                "router_ssh_error": safe_router_err,
                 "router_encrypted": cur_router_encrypted,
                 "router_creds_decrypt_failed": cur_router_decrypt_failed,
                 "router_auth_mode": "SSH + AES-256-GCM" if cur_router_encrypted else "SSH",
@@ -21562,13 +21786,19 @@ def fetch_wifi_worker():
                 "router_lan_rx_bytes_sec": round(router_lan_rx_sum, 1),
                 "router_lan_tx_bytes_sec": round(router_lan_tx_sum, 1),
                 "centralized_sources": ["asus", "pihole"],
+                "deprecated_sources_disabled": list(DEPRECATED_NETWORK_SOURCES),
+                "telemetry_health": telemetry_health,
                 "router_traffic_source": (
                     f"Router Asus · {asus_model or 'SSH'}"
                     if (router_wan_avail and router_hw_wan_valid)
                     else (
                         f"Router Asus fcache · {asus_model or 'SSH'}"
                         if router_wan_avail
-                        else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                        else (
+                            f"Router Asus stale ({asus_stale_age}s)"
+                            if asus_state == "stale"
+                            else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                        )
                     )
                 ),
                 "wan_traffic_source": (
@@ -21577,29 +21807,48 @@ def fetch_wifi_worker():
                     else (
                         f"Router Asus fcache · {asus_model or 'SSH'}"
                         if router_wan_avail
-                        else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                        else (
+                            f"Router Asus stale ({asus_stale_age}s)"
+                            if asus_state == "stale"
+                            else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                        )
                     )
                 ),
                 "lan_traffic_source": (
                     f"Router Asus fcache · {asus_model or 'SSH'}"
                     if router_wan_avail
-                    else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                    else (
+                        f"Router Asus stale ({asus_stale_age}s)"
+                        if asus_state == "stale"
+                        else ("Router Asus sin conexión" if router_configured else "Router Asus no configurado")
+                    )
                 ),
                 "pihole_db_total": len(pihole_catalog),
                 "sources_status": {
                     "asus": {
-                        "available": bool(router_ssh_ok),
+                        "available": asus_state == "healthy",
+                        "state": asus_state,
+                        "stale": asus_state == "stale",
+                        "stale_age_sec": asus_stale_age,
+                        "last_ok_at": asus_last_ok_at,
                         "count": asus_cnt,
                         "online_count": asus_cnt,
                         "model": asus_model,
                         "ip": cur_router_ip,
+                        "error": safe_router_err,
                         "creds_decrypt_failed": cur_router_decrypt_failed,
                     },
                     "pihole": {
-                        "available": bool(pihole_catalog),
+                        "available": pihole_state == "healthy",
+                        "state": pihole_state,
+                        "stale": pihole_state == "stale",
+                        "stale_age_sec": pihole_stale_age,
+                        "last_ok_at": pihole_last_ok_at,
                         "count": len(pihole_catalog),
                         "online_count": pihole_online_cnt,
+                        "mode": ph_cfg_now["mode"],
                         "label": "Pi-hole",
+                        "error": pihole_err_msg,
                     },
                 },
                 "total_tx_bytes": cable_tx + wifi_tx,

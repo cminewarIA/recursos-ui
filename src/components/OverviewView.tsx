@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   Cpu,
+  ExternalLink,
   HardDrive,
   Maximize2,
   MemoryStick,
@@ -40,6 +41,7 @@ import {
 import { apiFetchJson } from '../utils/api';
 import type { ConnectionState, SeriesPoint, TelemetrySnapshotV1 } from '../sync/telemetrySync';
 import {
+  buildFaultGoogleSearchQuery,
   buildFaultGoogleSearchUrl,
   formatBytes,
   formatMbRate,
@@ -466,9 +468,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [devicesModalMode, setDevicesModalMode] = useState<NetworkInspectTab | null>(null);
   const [simplifyingOverviewFaults, setSimplifyingOverviewFaults] = useState(false);
   const [localFaultHistory, setLocalFaultHistory] = useState<AiSystemFaultInsight[]>([]);
+  const [overviewSimplifyError, setOverviewSimplifyError] = useState<{
+    message: string;
+    code?: string;
+    googleQuery?: string;
+  } | null>(null);
 
   const handleOverviewSimplifyFaults = async () => {
     setSimplifyingOverviewFaults(true);
+    setOverviewSimplifyError(null);
     const faults = (metrics?.system_errors_summary?.failed_units ?? []).map((u) =>
       typeof u === 'string'
         ? { unit: u || 'systemd', category: 'service', level: 'CRIT', message: `systemd unit failed: ${u} (failed)` }
@@ -480,23 +488,43 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           signature: u.signature,
         }
     );
-    const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        faults,
-        lang: locale,
-      }),
-    });
-    setSimplifyingOverviewFaults(false);
-    if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
-      const hist = res.data.history ?? res.data.ai_fault_history;
-      const ins = res.data.insights ?? res.data.ai_fault_insights;
-      if (Array.isArray(hist)) {
-        setLocalFaultHistory(hist);
-      } else if (ins) {
-        setLocalFaultHistory(Object.values(ins));
+    try {
+      const res = await apiFetchJson<AiSimplifyFaultsResponse>('/api/system/logs/ai-simplify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          faults,
+          lang: locale,
+        }),
+      });
+      setSimplifyingOverviewFaults(false);
+      if (res.ok && (res.data?.ok === true || res.data?.status === 'ok')) {
+        const hist = res.data.history ?? res.data.ai_fault_history;
+        const ins = res.data.insights ?? res.data.ai_fault_insights;
+        if (Array.isArray(hist)) {
+          setLocalFaultHistory(hist);
+        } else if (ins) {
+          setLocalFaultHistory(Object.values(ins));
+        }
+      } else {
+        const errMsg =
+          res.data?.code === 'MISSING_API_KEY' ||
+          res.data?.code === 'GEMINI_API_KEY_MISSING' ||
+          res.data?.error_key === 'network.ai_error_missing_key'
+            ? t('network.ai_error_missing_key')
+            : res.data?.error || res.error || t('more.ack_logs_err');
+        setOverviewSimplifyError({
+          message: errMsg,
+          code: res.data?.code || (res.status ? `HTTP_${res.status}` : undefined),
+          googleQuery: res.data?.google_query,
+        });
       }
+    } catch (err) {
+      setSimplifyingOverviewFaults(false);
+      setOverviewSimplifyError({
+        message: err instanceof Error ? err.message : t('more.ack_logs_err'),
+        code: 'AI_SIMPLIFY_CLIENT_ERROR',
+      });
     }
   };
 
@@ -1201,6 +1229,60 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </button>
               </div>
             </div>
+            {overviewSimplifyError && (
+              <div
+                data-testid="overview-ai-simplify-error-panel"
+                className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-xs text-rose-900 dark:text-rose-200 space-y-2"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t('more.ai_fault_error_title')}</span>
+                      {overviewSimplifyError.code && (
+                        <span className="font-mono text-[10.5px] opacity-80">· {overviewSimplifyError.code}</span>
+                      )}
+                    </p>
+                    <p className="text-[11px] opacity-90">{overviewSimplifyError.message}</p>
+                    <p className="font-mono text-[10.5px] opacity-75 truncate">
+                      {t('more.ai_fault_error_query_label')}{' '}
+                      {buildFaultGoogleSearchQuery({
+                        unit: 'ai simplify',
+                        code: overviewSimplifyError.code,
+                        message: overviewSimplifyError.message,
+                        googleQuery: overviewSimplifyError.googleQuery,
+                      })}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={simplifyingOverviewFaults}
+                      onClick={() => void handleOverviewSimplifyFaults()}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-500/35 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-500/10 dark:bg-black/25 dark:text-rose-200 cursor-pointer"
+                    >
+                      <span>{t('more.ai_fault_retry_btn')}</span>
+                    </button>
+                    <a
+                      href={buildFaultGoogleSearchUrl({
+                        unit: 'ai simplify',
+                        code: overviewSimplifyError.code,
+                        message: overviewSimplifyError.message,
+                        googleQuery: overviewSimplifyError.googleQuery,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="overview-ai-error-google-btn"
+                      title={t('more.ai_fault_search_google_tooltip')}
+                      className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>{t('more.ai_fault_error_google_btn')}</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
             {activeFaultInsights.length > 0 && (
               <div className="cockpit-auto-grid-cards">
                 {activeFaultInsights.slice(0, 4).map((item) => {

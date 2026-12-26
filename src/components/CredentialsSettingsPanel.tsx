@@ -56,8 +56,9 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
   const [telegramToken, setTelegramToken] = useState('');
   const [showServiceSecrets, setShowServiceSecrets] = useState(false);
 
-  // Modal de desbloqueo con contraseña maestra
+  // Modal de desbloqueo con contraseña maestra y confirmación explícita de bloqueo
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [confirmLockOpen, setConfirmLockOpen] = useState(false);
   const [unlockMasterKey, setUnlockMasterKey] = useState('');
   const [unlockError, setUnlockError] = useState('');
 
@@ -106,6 +107,7 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
       body: JSON.stringify({ action: 'lock' }),
     });
     setBusyKey(null);
+    setConfirmLockOpen(false);
     if (res.ok && res.data) {
       applyServerStatus(res.data);
       const msg = t('creds.locked_toast');
@@ -359,6 +361,9 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
               <p className="mt-0.5 text-[11px] opacity-85">
                 {editLocked ? t('creds.lock_banner_locked_desc') : t('creds.lock_banner_unlocked_desc')}
                 {editLocked && status?.edit_locked_by ? ` · ${status.edit_locked_by}` : ''}
+                {editLocked && status?.edit_locked_at && status.edit_locked_at > 0
+                  ? ` · ${new Date(status.edit_locked_at * 1000).toLocaleString()}`
+                  : ''}
               </p>
             </div>
           </div>
@@ -383,7 +388,7 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
               type="button"
               data-testid="credentials-lock-btn"
               disabled={busyKey !== null}
-              onClick={() => void handleLock()}
+              onClick={() => setConfirmLockOpen(true)}
               className="cockpit-subtile inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/35 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-500/10 dark:text-amber-200 cursor-pointer"
             >
               <Lock className="h-3.5 w-3.5" />
@@ -847,6 +852,59 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Modal de confirmación explícita para bloquear edición */}
+      {confirmLockOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => setConfirmLockOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cockpit-bento w-full max-w-md p-5 space-y-4"
+            data-testid="credentials-lock-confirm-modal"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                    {t('creds.lock_confirm_title')}
+                  </h3>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    {t('creds.lock_confirm_desc')}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmLockOpen(false)}
+                className="cockpit-subtile inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmLockOpen(false)}
+                className="cockpit-subtile inline-flex min-h-[38px] items-center px-3.5 text-xs font-semibold cursor-pointer"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="credentials-lock-confirm-btn"
+                disabled={busyKey === 'lock'}
+                onClick={() => void handleLock()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 text-xs font-semibold text-amber-900 hover:bg-amber-500/25 dark:text-amber-200 cursor-pointer disabled:opacity-50"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>{t('creds.lock_confirm_btn')}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -45,6 +45,10 @@ device_friendly_names.json
 *.p12
 *.key
 *.pem
+*.jks
+*.keystore
+android_app/keystore/
+.credentials_lock.json
 static/Asus_Router_CA.crt
 static/visipics.rdp
 static/visipics_externo.rdp

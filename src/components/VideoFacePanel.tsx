@@ -285,9 +285,19 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
     })();
   };
 
+  const openUrlInNewTab = (targetUrl: string) => {
+    const a = document.createElement('a');
+    a.href = targetUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const handleOpenInTab = async () => {
     if (blobUrlRef.current) {
-      window.open(blobUrlRef.current, '_blank', 'noopener,noreferrer');
+      openUrlInNewTab(blobUrlRef.current);
       return;
     }
     if (openingExternal) return;
@@ -304,7 +314,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
           URL.revokeObjectURL(blobUrlRef.current);
         }
         blobUrlRef.current = objUrl;
-        window.open(objUrl, '_blank', 'noopener,noreferrer');
+        openUrlInNewTab(objUrl);
         return;
       }
     } catch {
@@ -312,7 +322,7 @@ const AuthVideoPlayer: React.FC<{ assetId: string }> = ({ assetId }) => {
     } finally {
       if (mountedRef.current) setOpeningExternal(false);
     }
-    window.open(directUrl, '_blank', 'noopener,noreferrer');
+    openUrlInNewTab(directUrl);
   };
 
   return (

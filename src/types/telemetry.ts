@@ -635,6 +635,8 @@ export interface WifiClient {
   lan_speed_down?: number;
   lan_speed_up?: number;
   sources?: string[];
+  source_state?: 'healthy' | 'stale' | 'offline' | 'unconfigured';
+  stale_age_sec?: number;
   pihole_queries?: number;
   first_seen_ts?: number;
   last_seen_ts?: number;
@@ -650,13 +652,22 @@ export interface WifiClient {
   uptime?: string;
 }
 
+export type SourceHealthState = 'healthy' | 'stale' | 'offline' | 'unconfigured';
+export type TelemetryHealthState = 'healthy' | 'degraded' | 'offline';
+
 export interface WifiSourceStatus {
   available?: boolean;
+  state?: SourceHealthState;
+  stale?: boolean;
+  stale_age_sec?: number;
+  last_ok_at?: number;
   count?: number;
   online_count?: number;
   label?: string;
   model?: string;
   ip?: string;
+  mode?: string;
+  error?: string;
   creds_decrypt_failed?: boolean;
 }
 
@@ -686,11 +697,13 @@ export interface WifiSummary {
   router_traffic_source?: string;
   wan_traffic_source?: string;
   lan_traffic_source?: string;
+  centralized_sources?: string[];
+  deprecated_sources_disabled?: string[];
+  telemetry_health?: TelemetryHealthState;
   router_history_20m?: NicHistoryBucket[];
   sources_status?: {
     pihole?: WifiSourceStatus;
     asus?: WifiSourceStatus;
-    gateway?: WifiSourceStatus;
   };
   band_24g?: number;
   band_5g?: number;
@@ -1308,6 +1321,7 @@ export interface AiSimplifyFaultsResponse {
   code?: string;
   error?: string;
   error_key?: string;
+  google_query?: string;
 }
 
 export interface SystemErrorLogEntry {

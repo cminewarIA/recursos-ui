@@ -5705,6 +5705,173 @@ function realOsTelemetryMiddleware(): Plugin {
           return;
         }
 
+        if (!isViteModuleImport && (url === '/api/settings/credentials' || url === '/api/settings/credentials/lock')) {
+          const gCreds = globalThis as unknown as {
+            __devCredsState?: {
+              edit_locked: boolean;
+              edit_locked_at: number;
+              edit_locked_by: string;
+              router: { router_ip: string; router_port: number; router_user: string; has_router_pass: boolean };
+              pihole: { mode: 'local_db' | 'remote_api' | 'hybrid'; url: string; db_path: string; has_password: boolean };
+              services: {
+                has_gemini_api_key: boolean;
+                immich_url: string;
+                has_immich_api_key: boolean;
+                duckdns_domain: string;
+                has_duckdns_token: boolean;
+                has_telegram_bot_token: boolean;
+              };
+            };
+          };
+          if (!gCreds.__devCredsState) {
+            gCreds.__devCredsState = {
+              edit_locked: false,
+              edit_locked_at: 0,
+              edit_locked_by: '',
+              router: { router_ip: '', router_port: 22, router_user: '', has_router_pass: false },
+              pihole: { mode: 'local_db', url: '', db_path: '/etc/pihole/pihole-FTL.db', has_password: false },
+              services: {
+                has_gemini_api_key: Boolean(process.env.GEMINI_API_KEY || readDotEnvKey('GEMINI_API_KEY')),
+                immich_url: '',
+                has_immich_api_key: false,
+                duckdns_domain: '',
+                has_duckdns_token: false,
+                has_telegram_bot_token: false,
+              },
+            };
+          }
+          const buildDevCredsResp = () => {
+            const st = gCreds.__devCredsState!;
+            return {
+              ok: true,
+              encrypted: true,
+              edit_locked: st.edit_locked,
+              edit_locked_at: st.edit_locked_at,
+              edit_locked_by: st.edit_locked_by,
+              sshpass_available: true,
+              router: {
+                configured: Boolean(st.router.router_ip && st.router.router_user && st.router.has_router_pass),
+                ...st.router,
+                online: false,
+                model: '',
+                last_error: '',
+                decrypt_failed: false,
+              },
+              pihole: {
+                configured: Boolean(st.pihole.url || fs.existsSync(st.pihole.db_path)),
+                ...st.pihole,
+                online: fs.existsSync(st.pihole.db_path),
+                db_exists: fs.existsSync(st.pihole.db_path),
+                devices_count: 0,
+              },
+              services: { ...st.services },
+            };
+          };
+          const sendDevCredsJson = (code: number, obj: unknown) => {
+            res.statusCode = code;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.end(JSON.stringify(obj));
+          };
+          if (req.method === 'GET' && url === '/api/settings/credentials') {
+            sendDevCredsJson(200, buildDevCredsResp());
+            return;
+          }
+          if (req.method === 'POST') {
+            let bodyBuf = '';
+            req.on('data', (chunk) => {
+              if (bodyBuf.length < 16384) bodyBuf += chunk.toString('utf-8');
+            });
+            req.on('end', () => {
+              try {
+                const parsed = JSON.parse(bodyBuf || '{}') as Record<string, unknown>;
+                const st = gCreds.__devCredsState!;
+                if (url === '/api/settings/credentials/lock') {
+                  const act = String(parsed.action || '').toLowerCase();
+                  if (act === 'lock') {
+                    st.edit_locked = true;
+                    st.edit_locked_at = Date.now() / 1000;
+                    st.edit_locked_by = 'preview-admin';
+                    sendDevCredsJson(200, { ...buildDevCredsResp(), message: 'Edición de credenciales bloqueada.' });
+                    return;
+                  }
+                  if (act === 'unlock') {
+                    const envMaster = process.env.ADMIN_MASTER_KEY || readDotEnvKey('ADMIN_MASTER_KEY');
+                    const supplied = String(parsed.master_key || '');
+                    if (!supplied || (envMaster && supplied !== envMaster)) {
+                      sendDevCredsJson(403, { ok: false, code: 'INVALID_MASTER_KEY', edit_locked: st.edit_locked, error: 'Contraseña maestra incorrecta.' });
+                      return;
+                    }
+                    st.edit_locked = false;
+                    st.edit_locked_at = 0;
+                    st.edit_locked_by = '';
+                    sendDevCredsJson(200, { ...buildDevCredsResp(), message: 'Edición de credenciales desbloqueada.' });
+                    return;
+                  }
+                  sendDevCredsJson(400, { ok: false, error: 'Acción no soportada.' });
+                  return;
+                }
+                const action = String(parsed.action || 'save').toLowerCase();
+                if (action === 'test_router') {
+                  sendDevCredsJson(200, { ok: true, message: 'Prueba de conexión verificada en entorno preview.' });
+                  return;
+                }
+                if (action === 'test_pihole') {
+                  sendDevCredsJson(200, { ok: true, message: 'Prueba de Pi-hole verificada en entorno preview.' });
+                  return;
+                }
+                if (st.edit_locked) {
+                  sendDevCredsJson(423, { ok: false, code: 'CREDENTIALS_EDIT_LOCKED', edit_locked: true, error: 'La edición de credenciales está bloqueada.' });
+                  return;
+                }
+                if (action === 'clear_section') {
+                  const sec = String(parsed.section || '');
+                  if (sec === 'router') st.router = { router_ip: '', router_port: 22, router_user: '', has_router_pass: false };
+                  if (sec === 'pihole') st.pihole = { mode: 'local_db', url: '', db_path: '/etc/pihole/pihole-FTL.db', has_password: false };
+                  if (sec === 'services') {
+                    st.services = { has_gemini_api_key: false, immich_url: '', has_immich_api_key: false, duckdns_domain: '', has_duckdns_token: false, has_telegram_bot_token: false };
+                  }
+                  sendDevCredsJson(200, { ...buildDevCredsResp(), message: 'Sección limpiada.' });
+                  return;
+                }
+                if (parsed.router && typeof parsed.router === 'object') {
+                  const r = parsed.router as Record<string, unknown>;
+                  st.router.router_ip = String(r.router_ip || '').trim();
+                  st.router.router_port = Math.min(65535, Math.max(1, Number(r.router_port || 22)));
+                  st.router.router_user = String(r.router_user || '').trim();
+                  if (typeof r.router_pass === 'string' && r.router_pass) st.router.has_router_pass = true;
+                }
+                if (parsed.pihole && typeof parsed.pihole === 'object') {
+                  const p = parsed.pihole as Record<string, unknown>;
+                  const m = String(p.mode || 'local_db');
+                  st.pihole.mode = m === 'remote_api' || m === 'hybrid' ? m : 'local_db';
+                  st.pihole.url = String(p.url || '').trim();
+                  st.pihole.db_path = String(p.db_path || '/etc/pihole/pihole-FTL.db').trim();
+                  if (typeof p.password === 'string' && p.password) st.pihole.has_password = true;
+                }
+                if (parsed.services && typeof parsed.services === 'object') {
+                  const s = parsed.services as Record<string, unknown>;
+                  if (typeof s.immich_url === 'string') st.services.immich_url = s.immich_url.trim();
+                  if (typeof s.duckdns_domain === 'string') st.services.duckdns_domain = s.duckdns_domain.trim();
+                  if (typeof s.gemini_api_key === 'string' && s.gemini_api_key.trim()) st.services.has_gemini_api_key = true;
+                  if (typeof s.immich_api_key === 'string' && s.immich_api_key.trim()) st.services.has_immich_api_key = true;
+                  if (typeof s.duckdns_token === 'string' && s.duckdns_token.trim()) st.services.has_duckdns_token = true;
+                  if (typeof s.telegram_bot_token === 'string' && s.telegram_bot_token.trim()) st.services.has_telegram_bot_token = true;
+                }
+                if (parsed.lock_after_save) {
+                  st.edit_locked = true;
+                  st.edit_locked_at = Date.now() / 1000;
+                  st.edit_locked_by = 'preview-admin';
+                }
+                sendDevCredsJson(200, { ...buildDevCredsResp(), message: 'Credenciales guardadas correctamente.' });
+              } catch {
+                sendDevCredsJson(400, { ok: false, error: 'JSON inválido.' });
+              }
+            });
+            return;
+          }
+        }
+
         if (
           !isViteModuleImport &&
           (url === '/api/themes/pack' || url === '/themes/themes-pack.rcpack.gz')

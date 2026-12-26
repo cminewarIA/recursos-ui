@@ -242,30 +242,66 @@ export function formatCanonicalRoute(view: AppViewId, subTab?: string): string {
   return `/${viewSlug}/${slug}`;
 }
 
+const GOOGLE_QUERY_SECRET_PATTERNS: RegExp[] = [
+  /\bauthorization\s*[:=]\s*(?:bearer|basic|digest|token)\s+[^\s,;'"`]+/gi,
+  /\b(?:authorization|x-api-key|x-goog-api-key|x-device-token|x-session-token)\s*[:=]\s*[^\s,;'"`]+/gi,
+  /\bbearer\s+[A-Za-z0-9._\-~+/=]{8,}/gi,
+  /\b(?:set-cookie|cookie)\s*[:=]\s*[^;\r\n]+/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@'"`]+:[^\s/@'"`]*@[^\s'"`]+/gi,
+  /\bhttps?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|\[::1\]|[a-z0-9.-]+\.(?:local|lan|home\.arpa|internal|intranet))(?::\d+)?(?:\/[^\s'"`]*)?/gi,
+  /\b(?:127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b/g,
+  /\b(?:AIza[0-9A-Za-z\-_]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?\b/g,
+  /(?:[?&]|\b)(?:password|passwd|pwd|secret|token|access_token|refresh_token|session|session_id|sid|api_key|apikey|client_secret|auth|cookie|key)\s*[:=]\s*[^\s&,;'"`]+/gi,
+  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+  /\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b/g,
+];
+
+export function sanitizeErrorForGoogleQuery(raw: string, maxLen = 120): string {
+  let cleaned = String(raw || '').replace(/[\r\n]+/g, ' ');
+  for (const rx of GOOGLE_QUERY_SECRET_PATTERNS) {
+    cleaned = cleaned.replace(rx, ' ');
+  }
+  cleaned = cleaned
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, ' ')
+    .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, ' ')
+    .replace(/0x[0-9a-fA-F]+/g, ' ')
+    .replace(/\[\d+\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, maxLen);
+}
+
+export function buildFaultGoogleSearchQuery(params: {
+  unit?: string;
+  title?: string;
+  message?: string;
+  summary?: string;
+  code?: string;
+  googleQuery?: string;
+}): string {
+  const prebuilt = sanitizeErrorForGoogleQuery(params.googleQuery || '', 120);
+  if (prebuilt) return prebuilt;
+
+  const unit = sanitizeErrorForGoogleQuery(params.unit || '', 36);
+  const cleanUnit = ['system', 'sys', 'linux', 'unknown'].includes(unit.toLowerCase()) ? '' : unit;
+  const code = sanitizeErrorForGoogleQuery(params.code || '', 40);
+  const rawMsg = sanitizeErrorForGoogleQuery(params.message || params.title || params.summary || '', 95);
+  const parts: string[] = [];
+  if (cleanUnit && !rawMsg.toLowerCase().includes(cleanUnit.toLowerCase())) parts.push(cleanUnit);
+  if (code && !rawMsg.toLowerCase().includes(code.toLowerCase())) parts.push(code);
+  if (rawMsg) parts.push(rawMsg);
+  return (parts.join(' ').trim() || 'linux error').slice(0, 120);
+}
+
 export function buildFaultGoogleSearchUrl(params: {
   unit?: string;
   title?: string;
   message?: string;
   summary?: string;
+  code?: string;
   googleQuery?: string;
 }): string {
-  const prebuilt = (params.googleQuery || '').trim();
-  let query = prebuilt;
-  if (!query) {
-    const unit = (params.unit || '').trim();
-    const cleanUnit = ['system', 'sys', 'linux', 'unknown'].includes(unit.toLowerCase()) ? '' : unit;
-    const rawMsg = (params.message || params.title || params.summary || '')
-      .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, ' ')
-      .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, ' ')
-      .replace(/0x[0-9a-fA-F]+/g, ' ')
-      .replace(/\[\d+\]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 95);
-    const parts: string[] = [];
-    if (cleanUnit && !rawMsg.toLowerCase().includes(cleanUnit.toLowerCase())) parts.push(cleanUnit);
-    if (rawMsg) parts.push(rawMsg);
-    query = parts.join(' ').trim() || 'linux error';
-  }
-  return `https://www.google.com/search?q=${encodeURIComponent(query.slice(0, 120))}`;
+  const query = buildFaultGoogleSearchQuery(params);
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }

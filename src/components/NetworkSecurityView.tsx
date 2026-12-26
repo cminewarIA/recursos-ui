@@ -304,6 +304,41 @@ const RouterTrafficCard = React.memo<RouterTrafficCardProps>(({ metrics, theme, 
           <p className="truncate text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" title={`${routerTitle} · ${routerIp}`}>
             {routerTitle} · {routerIp}
           </p>
+          {(() => {
+            const asusSrc = wifiSum?.sources_status?.asus;
+            const phSrc = wifiSum?.sources_status?.pihole;
+            const asusSt = asusSrc?.state || (routerWanAvailable ? 'healthy' : 'offline');
+            const phSt = phSrc?.state || (phSrc?.available ? 'healthy' : 'offline');
+            const fmtSt = (st: string, age?: number) =>
+              st === 'healthy'
+                ? t('creds.status_online')
+                : st === 'stale'
+                  ? t('creds.status_stale', { age: age ?? 0 })
+                  : st === 'unconfigured'
+                    ? t('creds.status_unconfigured')
+                    : t('creds.status_offline');
+            const clsSt = (st: string) =>
+              st === 'healthy'
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : st === 'stale'
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : st === 'unconfigured'
+                    ? 'text-slate-500 dark:text-slate-400'
+                    : 'text-rose-700 dark:text-rose-300';
+            return (
+              <p className="mt-0.5 truncate font-mono text-[10.5px] tabular-nums text-slate-500 dark:text-slate-400">
+                <span>Asus: <strong className={clsSt(asusSt)}>{fmtSt(asusSt, asusSrc?.stale_age_sec)}</strong></span>
+                <span aria-hidden="true"> · </span>
+                <span>Pi-hole: <strong className={clsSt(phSt)}>{fmtSt(phSt, phSrc?.stale_age_sec)}</strong></span>
+                {wifiSum?.telemetry_health === 'degraded' && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <strong className="text-amber-700 dark:text-amber-300">{t('creds.status_degraded')}</strong>
+                  </>
+                )}
+              </p>
+            );
+          })()}
         </div>
         {routerWanAvailable && (
           <div className="flex items-center gap-1.5 shrink-0">

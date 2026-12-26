@@ -82,9 +82,6 @@ fun NativeNetworkTab(
     var lanFilter by remember { mutableStateOf("online") }
     var lanSearch by remember(initialSearchFilter) { mutableStateOf(initialSearchFilter) }
     var routerIp by remember { mutableStateOf("") }
-    var routerUser by remember { mutableStateOf("") }
-    var routerPort by remember { mutableStateOf("22") }
-    var routerPass by remember { mutableStateOf("") }
     var routerConfigured by remember { mutableStateOf(false) }
 
     suspend fun reloadSpeedHistory() {
@@ -126,9 +123,6 @@ fun NativeNetworkTab(
                     routerConfigured = rc.optBoolean("configured", false)
                     val cfg = rc.optJSONObject("config") ?: rc
                     if (routerIp.isBlank()) routerIp = cfg.optString("router_ip", cfg.optString("ip", ""))
-                    if (routerUser.isBlank()) routerUser = cfg.optString("router_user", cfg.optString("username", ""))
-                    val prt = cfg.optInt("router_port", cfg.optInt("port", 22))
-                    if (prt > 0) routerPort = prt.toString()
                 }
             }
         }
@@ -195,12 +189,26 @@ fun NativeNetworkTab(
                     val ifaces = net?.optJSONArray("interfaces_list").toObjectList()
                     val pingTargets = net?.optJSONObject("ping_latency")?.optJSONArray("targets").toObjectList()
 
+                    val sourcesStatus = wifiSum?.optJSONObject("sources_status")
+                    val asusStatus = formatTelemetrySourceStatus(ctx, sourcesStatus?.optJSONObject("asus"))
+                    val piholeStatus = formatTelemetrySourceStatus(ctx, sourcesStatus?.optJSONObject("pihole"))
+                    val telemetryHealth = wifiSum?.optString("telemetry_health", "").orEmpty()
+
                     ElevatedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(I18nDictionary.t(ctx, "hardware.net.title", "Tráfico en vivo"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(2.dp))
                             InfoMetricRow("WAN ↓ / ↑", "${formatRateNative(wanRx)} / ${formatRateNative(wanTx)}")
                             InfoMetricRow("LAN ↓ / ↑", "${formatRateNative(lanRx)} / ${formatRateNative(lanTx)}")
+                            InfoMetricRow("Router Asus", asusStatus)
+                            InfoMetricRow("Pi-hole", piholeStatus)
+                            if (telemetryHealth == "degraded") {
+                                Text(
+                                    I18nDictionary.t(ctx, "creds.degraded_banner", "Telemetría en modo degradado: se muestran datos en caché de la fuente afectada."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             net?.optString("local_ip", "")?.takeIf { it.isNotBlank() }?.let { InfoMetricRow("IP", it) }
                         }
                     }
@@ -915,6 +923,10 @@ fun NativeNetworkTab(
                     }
 
                     // Resumen centralizado Router Asus + Pi-hole (credenciales y bloqueo en Ajustes)
+                    val lanSources = wifiSum?.optJSONObject("sources_status")
+                    val lanAsusState = formatTelemetrySourceStatus(ctx, lanSources?.optJSONObject("asus"))
+                    val lanPiholeState = formatTelemetrySourceStatus(ctx, lanSources?.optJSONObject("pihole"))
+                    val lanHealth = wifiSum?.optString("telemetry_health", "").orEmpty()
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -923,10 +935,17 @@ fun NativeNetworkTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Router Asus: ${if (routerConfigured) "Vinculado" else "Sin vincular"}${if (routerIp.isNotBlank()) " ($routerIp)" else ""}",
+                                "Router Asus: $lanAsusState${if (routerIp.isNotBlank()) " ($routerIp)" else if (routerConfigured) "" else ""} · Pi-hole: $lanPiholeState",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (lanHealth == "degraded") {
+                                Text(
+                                    I18nDictionary.t(ctx, "creds.degraded_banner", "Telemetría en modo degradado: se muestran datos en caché de la fuente afectada."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             Button(onClick = onOpenCredentials, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))

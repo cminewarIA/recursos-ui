@@ -51,6 +51,7 @@ fun NativeOverviewTab(
     var devicesDialogTab by remember { mutableStateOf<String?>(null) }
     var shutdownConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var aiFaultSummary by remember { mutableStateOf<String?>(null) }
+    var aiFaultErrorQuery by remember { mutableStateOf<String?>(null) }
     var aiFaultItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var aiLoading by remember { mutableStateOf(false) }
 
@@ -58,7 +59,6 @@ fun NativeOverviewTab(
     val ram = rawMetrics?.optJSONObject("ram")
     val gpu = rawMetrics?.optJSONObject("gpu")
     val sys = rawMetrics?.optJSONObject("system")
-    val net = rawMetrics?.optJSONObject("net") ?: rawMetrics?.optJSONObject("network")
     val sec = rawMetrics?.optJSONObject("security")
     val f2b = sec?.optJSONObject("fail2ban")
     val wifiSum = rawMetrics?.optJSONObject("wifi_summary")
@@ -167,6 +167,8 @@ fun NativeOverviewTab(
                             onClick = {
                                 scope.launch {
                                     aiLoading = true
+                                    aiFaultSummary = null
+                                    aiFaultErrorQuery = null
                                     val faults = failedUnits.take(5).map { u ->
                                         mapOf(
                                             "unit" to u.optString("unit", "systemd"),
@@ -180,14 +182,26 @@ fun NativeOverviewTab(
                                         timeoutMs = 20000L
                                     )
                                     aiLoading = false
-                                    val insights = res?.optJSONObject("insights")
-                                    val found = mutableListOf<JSONObject>()
-                                    insights?.keys()?.forEach { k ->
-                                        val it = insights.optJSONObject(k) ?: return@forEach
-                                        found.add(it)
+                                    val errStr = res?.optString("error", "")?.trim().orEmpty()
+                                    if (code != 200 || res == null || errStr.isNotBlank()) {
+                                        val errMsg = errStr.ifBlank { formatApiError(res, code, "Error en la simplificación por IA") }
+                                        aiFaultItems = emptyList()
+                                        aiFaultSummary = errMsg
+                                        aiFaultErrorQuery = sanitizeGoogleErrorQuery(
+                                            res?.optString("google_query", "")?.takeIf { it.isNotBlank() }
+                                                ?: "linux systemd $errMsg"
+                                        )
+                                    } else {
+                                        val insights = res.optJSONObject("insights")
+                                        val found = mutableListOf<JSONObject>()
+                                        insights?.keys()?.forEach { k ->
+                                            val it = insights.optJSONObject(k) ?: return@forEach
+                                            found.add(it)
+                                        }
+                                        aiFaultItems = found.take(5)
+                                        aiFaultSummary = if (found.isEmpty()) "Revisado" else null
+                                        aiFaultErrorQuery = null
                                     }
-                                    aiFaultItems = found.take(5)
-                                    aiFaultSummary = if (found.isEmpty()) formatApiError(res, code, "Revisado") else null
                                 }
                             }
                         ) {
@@ -220,7 +234,19 @@ fun NativeOverviewTab(
                         }
                     }
                     aiFaultSummary?.let { summary ->
-                        Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                            aiFaultErrorQuery?.let { errQ ->
+                                OutlinedButton(
+                                    onClick = { openGoogleErrorSearch(ctx, errQ, onToast) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(I18nDictionary.t(ctx, "more.ai_fault_error_google_btn", "Buscar error en Google"), fontSize = 11.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }

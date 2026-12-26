@@ -189,18 +189,13 @@ fun CockpitDashboard(
             }
         }
 
-        // Clave real en server.py es "net" (fallback "network" por compatibilidad)
-        val net = m.optJSONObject("net") ?: m.optJSONObject("network")
-        val wanRx = net?.optDouble(
-            "wan_rx_bytes_sec",
-            net.optDouble("rx_bytes_sec", net.optDouble("wan_rx_bps", 0.0))
-        )?.toFloat() ?: 0f
-        val wanTx = net?.optDouble(
-            "wan_tx_bytes_sec",
-            net.optDouble("tx_bytes_sec", net.optDouble("wan_tx_bps", 0.0))
-        )?.toFloat() ?: 0f
-        val lanRx = net?.optDouble("lan_rx_bytes_sec", net.optDouble("lan_rx_bps", 0.0))?.toFloat() ?: 0f
-        val lanTx = net?.optDouble("lan_tx_bytes_sec", net.optDouble("lan_tx_bps", 0.0))?.toFloat() ?: 0f
+        // Fuente exclusiva de red: Router Asus (wifi_summary); si no está disponible se mantiene en 0
+        val wifiSum = m.optJSONObject("wifi_summary")
+        val routerAvail = wifiSum?.optBoolean("router_wan_available", false) == true
+        val wanRx = if (routerAvail) wifiSum?.optDouble("router_wan_rx_bytes_sec", 0.0)?.toFloat() ?: 0f else 0f
+        val wanTx = if (routerAvail) wifiSum?.optDouble("router_wan_tx_bytes_sec", 0.0)?.toFloat() ?: 0f else 0f
+        val lanRx = if (routerAvail) wifiSum?.optDouble("router_lan_rx_bytes_sec", 0.0)?.toFloat() ?: 0f else 0f
+        val lanTx = if (routerAvail) wifiSum?.optDouble("router_lan_tx_bytes_sec", 0.0)?.toFloat() ?: 0f else 0f
 
         fun push(list: MutableList<Float>, v: Float) {
             list.add(if (v.isNaN() || v.isInfinite()) 0f else v)
