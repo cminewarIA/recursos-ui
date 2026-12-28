@@ -3459,7 +3459,11 @@ class NetworkView(Gtk.Box):
         geo_filter_bar.append(btn_geo_find)
         map_box.append(geo_filter_bar)
 
-        self.geo_map = NativeGeoMapWidget(on_select_connection=self._on_geo_selected)
+        self._geo_last_sig = None
+        self.geo_map = NativeGeoMapWidget(
+            on_select_connection=self._on_geo_selected,
+            tile_fetcher=lambda path: self.conn.api_get_bytes(path, timeout=8.0)[0],
+        )
         map_box.append(_make_card_frame(self.geo_map))
 
         self.geo_inspector = Adw.PreferencesGroup(title="Inspector de Conexión")
@@ -3920,6 +3924,16 @@ class NetworkView(Gtk.Box):
         _run_bg(_req, _done)
 
     def _apply_geo_data(self, conns, srv, svc_cat, ctry_cat):
+        sig_parts = [
+            f"{(srv or {}).get('lat')},{(srv or {}).get('lng')}" if isinstance(srv, dict) else "",
+            str(len(conns)),
+        ]
+        for c in conns[:40]:
+            sig_parts.append(f"{c.get('remote_ip') or c.get('ip')}:{c.get('direction')}:{c.get('service') or c.get('process') or ''}")
+        new_sig = "|".join(sig_parts)
+        if new_sig == getattr(self, "_geo_last_sig", None):
+            return
+        self._geo_last_sig = new_sig
         self.geo_map.set_geo_data(conns, srv)
         self.row_geo_services.set_subtitle(
             "  ·  ".join(f"{s.get('service') or s.get('name') or s} ({s.get('total_hits') or s.get('connections_count') or 0})" if isinstance(s, dict) else str(s) for s in svc_cat[:6]) or "—"

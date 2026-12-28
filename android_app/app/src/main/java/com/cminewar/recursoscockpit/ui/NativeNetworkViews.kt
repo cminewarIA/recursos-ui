@@ -524,7 +524,9 @@ fun NativeNetworkTab(
                         serverLon = srvLon,
                         isDark = isDark,
                         selectedPinId = selectedPin?.id,
-                        onSelectPin = { selectedPin = it }
+                        onSelectPin = { selectedPin = it },
+                        apiService = apiService,
+                        activeUrl = activeUrl
                     )
 
                     selectedPin?.let { pin ->

@@ -10112,8 +10112,35 @@ MAP_TILE_CACHE_MAX = 1500
 MAP_TILE_TTL_SEC = 7 * 86400
 
 
+def _render_dark_map_tile(raw_bytes):
+    """Convierte una tesela cartográfica clara en tema oscuro botánico-obsidiana en servidor (sin API Key)."""
+    try:
+        import io as _io
+        from PIL import Image as _PILImage
+        import numpy as _np
+        img = _PILImage.open(_io.BytesIO(raw_bytes)).convert("RGB")
+        arr = _np.asarray(img, dtype=_np.float32) / 255.0
+        cmax = arr.max(axis=2)
+        cmin = arr.min(axis=2)
+        l = (cmax + cmin) * 0.5
+        nl = _np.clip(0.96 - l * 0.88, 0.07, 0.92)
+        delta = cmax - cmin
+        eps = 1e-6
+        s_old = _np.where(delta > eps, delta / _np.maximum(eps, 1.0 - _np.abs(2.0 * l - 1.0)), 0.0)
+        s_new = _np.clip(s_old * 0.75, 0.0, 1.0)
+        c_new = s_new * (1.0 - _np.abs(2.0 * nl - 1.0))
+        scale = _np.where(delta > eps, c_new / _np.maximum(eps, delta), 0.0)
+        out = _np.clip((arr - l[..., None]) * scale[..., None] + nl[..., None], 0.0, 1.0)
+        res = _PILImage.fromarray((out * 255.0).astype(_np.uint8), mode="RGB")
+        buf = _io.BytesIO()
+        res.save(buf, format="PNG", optimize=False)
+        return buf.getvalue(), "image/png"
+    except Exception:
+        return None
+
+
 def fetch_cached_map_tile(style, z, x, y):
-    """Obtiene y cachea en memoria teselas 100 % gratuitas (OpenStreetMap / ArcGIS Canvas) sin API Key."""
+    """Obtiene y cachea en memoria teselas 100 % gratuitas (OpenStreetMap / ArcGIS World Street Map) sin API Key."""
     style = str(style or "light").strip().lower()
     if style not in ("light", "dark", "osm"):
         return None
@@ -10127,7 +10154,7 @@ def fetch_cached_map_tile(style, z, x, y):
     if xi < 0 or yi < 0 or xi >= max_coord or yi >= max_coord:
         return None
 
-    cache_key = f"{style}:{zi}:{xi}:{yi}"
+    cache_key = f"v3:{style}:{zi}:{xi}:{yi}"
     now = time.time()
     with MAP_TILE_CACHE_LOCK:
         cached = MAP_TILE_CACHE.get(cache_key)
@@ -10135,40 +10162,73 @@ def fetch_cached_map_tile(style, z, x, y):
             MAP_TILE_CACHE.move_to_end(cache_key)
             return cached[0], cached[1], cached[3]
 
-    if style == "dark":
+    if zi <= 2:
         candidates = [
-            ("arcgis-dark", f"https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{zi}/{yi}/{xi}"),
             ("osm-de", f"https://tile.openstreetmap.de/{zi}/{xi}/{yi}.png"),
+            ("arcgis-streets", f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{zi}/{yi}/{xi}"),
             ("osm", f"https://tile.openstreetmap.org/{zi}/{xi}/{yi}.png"),
         ]
     else:
         candidates = [
             ("osm", f"https://tile.openstreetmap.org/{zi}/{xi}/{yi}.png"),
             ("osm-de", f"https://tile.openstreetmap.de/{zi}/{xi}/{yi}.png"),
-            ("arcgis-light", f"https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{zi}/{yi}/{xi}"),
+            ("arcgis-streets", f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{zi}/{yi}/{xi}"),
         ]
 
-    ver_ua = get_canonical_version(BASE_DIR) if "get_canonical_version" in globals() else "0.0.0"
-    headers = {
-        "User-Agent": f"RecursosCockpit/{ver_ua} (+https://github.com/cminewarIA/recursos-ui)",
-        "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
-    }
+    base_cache_key = f"v3:light:{zi}:{xi}:{yi}"
+    base_res = None
+    if style == "dark":
+        with MAP_TILE_CACHE_LOCK:
+            cached_base = MAP_TILE_CACHE.get(base_cache_key)
+            if cached_base and (now - cached_base[2]) < MAP_TILE_TTL_SEC:
+                MAP_TILE_CACHE.move_to_end(base_cache_key)
+                base_res = (cached_base[0], cached_base[1], cached_base[3])
 
-    for prov_name, tile_url in candidates:
-        try:
-            r = requests.get(tile_url, headers=headers, timeout=6)
-            ctype = (r.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 100:
-                data = bytes(r.content)
-                with MAP_TILE_CACHE_LOCK:
-                    MAP_TILE_CACHE[cache_key] = (data, ctype, now, prov_name)
-                    MAP_TILE_CACHE.move_to_end(cache_key)
-                    while len(MAP_TILE_CACHE) > MAP_TILE_CACHE_MAX:
-                        MAP_TILE_CACHE.popitem(last=False)
-                return data, ctype, prov_name
-        except Exception:
-            continue
-    return None
+    if base_res is None:
+        ver_ua = get_canonical_version(BASE_DIR) if "get_canonical_version" in globals() else "0.0.0"
+        headers = {
+            "User-Agent": f"RecursosCockpit/{ver_ua} (+https://github.com/cminewarIA/recursos-ui)",
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+        }
+        for prov_name, tile_url in candidates:
+            try:
+                r = requests.get(tile_url, headers=headers, timeout=6)
+                ctype = (r.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 100:
+                    base_res = (bytes(r.content), ctype, prov_name)
+                    with MAP_TILE_CACHE_LOCK:
+                        MAP_TILE_CACHE[base_cache_key] = (base_res[0], base_res[1], now, base_res[2])
+                        MAP_TILE_CACHE.move_to_end(base_cache_key)
+                        while len(MAP_TILE_CACHE) > MAP_TILE_CACHE_MAX:
+                            MAP_TILE_CACHE.popitem(last=False)
+                    break
+            except Exception:
+                continue
+
+    if base_res is None:
+        return None
+
+    base_bytes, base_ctype, base_prov = base_res
+    if style == "dark":
+        dark_res = _render_dark_map_tile(base_bytes)
+        if dark_res:
+            dark_bytes, dark_ctype = dark_res
+            dark_prov = f"{base_prov}-dark"
+            with MAP_TILE_CACHE_LOCK:
+                MAP_TILE_CACHE[cache_key] = (dark_bytes, dark_ctype, now, dark_prov)
+                MAP_TILE_CACHE.move_to_end(cache_key)
+                while len(MAP_TILE_CACHE) > MAP_TILE_CACHE_MAX:
+                    MAP_TILE_CACHE.popitem(last=False)
+            return dark_bytes, dark_ctype, dark_prov
+        return base_bytes, base_ctype, base_prov
+
+    if style != "light":
+        with MAP_TILE_CACHE_LOCK:
+            MAP_TILE_CACHE[cache_key] = (base_bytes, base_ctype, now, base_prov)
+            MAP_TILE_CACHE.move_to_end(cache_key)
+            while len(MAP_TILE_CACHE) > MAP_TILE_CACHE_MAX:
+                MAP_TILE_CACHE.popitem(last=False)
+    return base_bytes, base_ctype, base_prov
 
 # Dynamic Hardware & OS Information (Queried directly from OS kernel at startup)
 def _detect_cpu_static_specs():

@@ -1,5 +1,6 @@
 package com.cminewar.recursoscockpit.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,15 +30,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cminewar.recursoscockpit.data.ApiService
 import com.cminewar.recursoscockpit.i18n.I18nDictionary
 import com.cminewar.recursoscockpit.theme.*
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.*
 
 fun statusSemanticColor(level: String, isDark: Boolean): Color {
     return when (level.lowercase()) {
@@ -702,35 +704,94 @@ fun NativeGeoMapCanvas(
     isDark: Boolean,
     selectedPinId: String?,
     onSelectPin: (GeoPin) -> Unit,
+    apiService: ApiService? = null,
+    activeUrl: String = "",
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var tileZoom by remember { mutableFloatStateOf(2.0f) }
+    var centerLat by remember { mutableFloatStateOf(25.0f) }
+    var centerLon by remember { mutableFloatStateOf(5.0f) }
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
-
-    val oceanColor = if (isDark) Color(0xFF0A140B) else Color(0xFFEAECE7)
-    val landFill = if (isDark) Color(0xFF172719) else Color(0xFFD7DDD3)
-    val landStroke = if (isDark) Color(0xFF28422B) else Color(0xFFB5C0B0)
-    val gridCol = if (isDark) Color(0x26F5F4F2) else Color(0x1E0F1F10)
-    val arcColor = if (isDark) Color(0x88C6F19D) else Color(0x881E6B38)
-
-    fun projectPoint(lat: Float, lon: Float, w: Float, h: Float, z: Float, pan: Offset): Offset {
-        val baseX = ((lon + 180f) / 360f) * w
-        val baseY = ((90f - lat.coerceIn(-75f, 82f)) / 165f) * h
-        return Offset(
-            (baseX - w / 2f) * z + w / 2f + pan.x,
-            (baseY - h / 2f) * z + h / 2f + pan.y
-        )
+    var tileTick by remember { mutableIntStateOf(0) }
+    val tileCache = remember {
+        object : LinkedHashMap<String, ImageBitmap?>(96, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap?>?): Boolean = size > 96
+        }
     }
 
-    val clusters = remember(points, zoom, panOffset, mapSize) {
+    val oceanColor = if (isDark) Color(0xFF0E1418) else Color(0xFFE5ECF2)
+    val landFill = if (isDark) Color(0xFF1A252B) else Color(0xFFD5DDD7)
+    val landStroke = if (isDark) Color(0xFF2B3B44) else Color(0xFFB5C0B8)
+    val arcColor = if (isDark) Color(0x88C6F19D) else Color(0x881E6B38)
+
+    fun latLonToWorld(lat: Double, lon: Double, z: Double): Pair<Double, Double> {
+        val latC = lat.coerceIn(-85.0511, 85.0511)
+        val lonC = (((lon + 180.0) % 360.0) + 360.0) % 360.0 - 180.0
+        val world = 256.0 * 2.0.pow(z)
+        val x = (lonC + 180.0) / 360.0 * world
+        val rad = Math.toRadians(latC)
+        val y = (1.0 - ln(tan(rad) + (1.0 / cos(rad))) / PI) / 2.0 * world
+        return x to y
+    }
+
+    fun worldToLatLon(wx: Double, wy: Double, z: Double): Pair<Float, Float> {
+        val world = 256.0 * 2.0.pow(z)
+        val lon = ((wx / world) * 360.0 - 180.0).coerceIn(-180.0, 180.0)
+        val n = PI - 2.0 * PI * (wy / world)
+        val lat = Math.toDegrees(atan(0.5 * (exp(n) - exp(-n)))).coerceIn(-78.0, 78.0)
+        return lat.toFloat() to lon.toFloat()
+    }
+
+    fun projectPoint(lat: Float, lon: Float, w: Float, h: Float, z: Float, cLat: Float, cLon: Float): Offset {
+        val (cx, cy) = latLonToWorld(cLat.toDouble(), cLon.toDouble(), z.toDouble())
+        val (wx, wy) = latLonToWorld(lat.toDouble(), lon.toDouble(), z.toDouble())
+        val world = 256.0 * 2.0.pow(z.toDouble())
+        var dx = wx - cx
+        if (dx > world / 2.0) dx -= world else if (dx < -world / 2.0) dx += world
+        return Offset((w / 2.0 + dx).toFloat(), (h / 2.0 + (wy - cy)).toFloat())
+    }
+
+    // Descarga asíncrona de teselas reales Web Mercator (/api/maps/tile/)
+    val tileStyle = if (isDark) "dark" else "light"
+    LaunchedEffect(activeUrl, tileStyle, tileZoom, centerLat, centerLon, mapSize) {
+        if (apiService == null || activeUrl.isBlank() || mapSize.width <= 0 || mapSize.height <= 0) return@LaunchedEffect
+        val tz = tileZoom.roundToInt().coerceIn(1, 12)
+        val scale = 2.0.pow((tileZoom - tz).toDouble())
+        val (cxTz, cyTz) = latLonToWorld(centerLat.toDouble(), centerLon.toDouble(), tz.toDouble())
+        val halfW = (mapSize.width / 2.0) / scale
+        val halfH = (mapSize.height / 2.0) / scale
+        val nTiles = 1 shl tz
+        val x0 = floor((cxTz - halfW) / 256.0).toInt()
+        val x1 = floor((cxTz + halfW) / 256.0).toInt()
+        val y0 = floor((cyTz - halfH) / 256.0).toInt().coerceAtLeast(0)
+        val y1 = floor((cyTz + halfH) / 256.0).toInt().coerceAtMost(nTiles - 1)
+        var fetchedAny = false
+        for (ty in y0..y1) {
+            for (tx in x0..x1) {
+                val txWrap = ((tx % nTiles) + nTiles) % nTiles
+                val key = "$tileStyle:$tz:$txWrap:$ty"
+                if (tileCache.containsKey(key)) continue
+                val bytes = apiService.apiGetBytes(activeUrl, "/api/maps/tile/$tileStyle/$tz/$txWrap/$ty.png?v=3", timeoutMs = 8000L)
+                val bmp = if (bytes != null && bytes.size > 100) {
+                    withContext(Dispatchers.Default) {
+                        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                    }
+                } else null
+                tileCache[key] = bmp
+                if (bmp != null) fetchedAny = true
+            }
+        }
+        if (fetchedAny) tileTick++
+    }
+
+    val clusters = remember(points, tileZoom, centerLat, centerLon, mapSize) {
         val w = mapSize.width.toFloat()
         val h = mapSize.height.toFloat()
         if (w <= 0f || h <= 0f) emptyList()
         else {
             val raw = points.map { pin ->
-                pin to projectPoint(pin.lat, pin.lon, w, h, zoom, panOffset)
+                pin to projectPoint(pin.lat, pin.lon, w, h, tileZoom, centerLat, centerLon)
             }
             val result = mutableListOf<GeoCluster>()
             val used = BooleanArray(raw.size)
@@ -768,7 +829,7 @@ fun NativeGeoMapCanvas(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${I18nDictionary.t(ctx, "network.map_title", "Mapa GeoIP Nativo")} (${points.size})",
+                    text = "${I18nDictionary.t(ctx, "network.map_title", "Mapa GeoIP")} (${points.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -776,13 +837,13 @@ fun NativeGeoMapCanvas(
                     modifier = Modifier.weight(1f)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = { zoom = (zoom * 1.25f).coerceIn(1f, 5f) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { tileZoom = (tileZoom + 0.6f).coerceIn(1.5f, 12f) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.ZoomIn, contentDescription = "+", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { zoom = (zoom / 1.25f).coerceIn(1f, 5f) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { tileZoom = (tileZoom - 0.6f).coerceIn(1.5f, 12f) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.ZoomOut, contentDescription = "-", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { zoom = 1f; panOffset = Offset.Zero }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { tileZoom = 2.0f; centerLat = 25.0f; centerLon = 5.0f }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.CenterFocusStrong, contentDescription = "Reset", modifier = Modifier.size(18.dp))
                     }
                 }
@@ -800,18 +861,23 @@ fun NativeGeoMapCanvas(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val maxPanX = (mapSize.width * (zoom - 1f) * 0.55f + 60f).coerceAtLeast(60f)
-                    val maxPanY = (mapSize.height * (zoom - 1f) * 0.55f + 40f).coerceAtLeast(40f)
-                    IconButton(onClick = { panOffset = Offset((panOffset.x + 60f).coerceIn(-maxPanX, maxPanX), panOffset.y.coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
+                    fun panByPx(dx: Double, dy: Double) {
+                        val (wx, wy) = latLonToWorld(centerLat.toDouble(), centerLon.toDouble(), tileZoom.toDouble())
+                        val world = 256.0 * 2.0.pow(tileZoom.toDouble())
+                        val (nLat, nLon) = worldToLatLon(wx + dx, (wy + dy).coerceIn(0.0, world), tileZoom.toDouble())
+                        centerLat = nLat
+                        centerLon = nLon
+                    }
+                    IconButton(onClick = { panByPx(-90.0, 0.0) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Izquierda", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset(panOffset.x.coerceIn(-maxPanX, maxPanX), (panOffset.y + 45f).coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panByPx(0.0, -70.0) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Arriba", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset(panOffset.x.coerceIn(-maxPanX, maxPanX), (panOffset.y - 45f).coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panByPx(0.0, 70.0) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Abajo", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { panOffset = Offset((panOffset.x - 60f).coerceIn(-maxPanX, maxPanX), panOffset.y.coerceIn(-maxPanY, maxPanY)) }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { panByPx(90.0, 0.0) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Derecha", modifier = Modifier.size(16.dp))
                     }
                 }
@@ -820,52 +886,36 @@ fun NativeGeoMapCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(225.dp)
+                    .height(250.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .onSizeChanged { mapSize = it }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
-                            val newZ = (zoom * gestureZoom).coerceIn(1f, 5f)
-                            zoom = newZ
-                            val maxPanX = size.width * (newZ - 1f) * 0.55f + 60f
-                            val maxPanY = size.height * (newZ - 1f) * 0.55f + 40f
-                            panOffset = Offset(
-                                (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
-                                (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY)
-                            )
+                            val newZ = (tileZoom + ln(gestureZoom.toDouble().coerceAtLeast(0.5)) / ln(2.0)).toFloat().coerceIn(1.5f, 12f)
+                            val (wx, wy) = latLonToWorld(centerLat.toDouble(), centerLon.toDouble(), newZ.toDouble())
+                            val world = 256.0 * 2.0.pow(newZ.toDouble())
+                            val (nLat, nLon) = worldToLatLon(wx - pan.x, (wy - pan.y).coerceIn(0.0, world), newZ.toDouble())
+                            tileZoom = newZ
+                            centerLat = nLat
+                            centerLon = nLon
                         }
                     }
                     .pointerInput(clusters) {
                         detectTapGestures { tap ->
                             val hit = clusters.minByOrNull { hypot((it.x - tap.x).toDouble(), (it.y - tap.y).toDouble()) }
                             if (hit != null && hypot((hit.x - tap.x).toDouble(), (hit.y - tap.y).toDouble()) < 36.0) {
-                                if (hit.pins.size > 1 && zoom < 3.5f) {
-                                    zoom = (zoom * 1.6f).coerceIn(1f, 5f)
-                                    panOffset = Offset(
-                                        panOffset.x + (size.width / 2f - hit.x) * 0.45f,
-                                        panOffset.y + (size.height / 2f - hit.y) * 0.45f
-                                    )
-                                }
                                 onSelectPin(hit.representative)
                             }
                         }
                     }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Suscripción reactiva a nuevas teselas decodificadas
+                    @Suppress("UNUSED_EXPRESSION")
+                    tileTick
                     val w = size.width
                     val h = size.height
                     drawRect(color = oceanColor)
-
-                    for (lon in -120..120 step 60) {
-                        val p1 = projectPoint(75f, lon.toFloat(), w, h, zoom, panOffset)
-                        val p2 = projectPoint(-60f, lon.toFloat(), w, h, zoom, panOffset)
-                        drawLine(gridCol, p1, p2, 1.dp.toPx())
-                    }
-                    for (lat in -30..60 step 30) {
-                        val p1 = projectPoint(lat.toFloat(), -180f, w, h, zoom, panOffset)
-                        val p2 = projectPoint(lat.toFloat(), 180f, w, h, zoom, panOffset)
-                        drawLine(gridCol, p1, p2, 1.dp.toPx())
-                    }
 
                     val continents = listOf(
                         listOf(70f to -165f, 70f to -55f, 45f to -52f, 25f to -80f, 10f to -84f, 15f to -95f, 32f to -117f, 55f to -135f),
@@ -878,7 +928,7 @@ fun NativeGeoMapCanvas(
                     continents.forEach { poly ->
                         val p = Path()
                         poly.forEachIndexed { idx, (la, lo) ->
-                            val pt = projectPoint(la, lo, w, h, zoom, panOffset)
+                            val pt = projectPoint(la, lo, w, h, tileZoom, centerLat, centerLon)
                             if (idx == 0) p.moveTo(pt.x, pt.y) else p.lineTo(pt.x, pt.y)
                         }
                         p.close()
@@ -886,8 +936,35 @@ fun NativeGeoMapCanvas(
                         drawPath(p, color = landStroke, style = Stroke(width = 1.dp.toPx()))
                     }
 
+                    // Teselas cartográficas reales Web Mercator
+                    val tz = tileZoom.roundToInt().coerceIn(1, 12)
+                    val scale = 2.0.pow((tileZoom - tz).toDouble())
+                    val tilePx = (256.0 * scale).toFloat()
+                    val (cxTz, cyTz) = latLonToWorld(centerLat.toDouble(), centerLon.toDouble(), tz.toDouble())
+                    val halfW = (w / 2.0) / scale
+                    val halfH = (h / 2.0) / scale
+                    val nTiles = 1 shl tz
+                    val x0 = floor((cxTz - halfW) / 256.0).toInt()
+                    val x1 = floor((cxTz + halfW) / 256.0).toInt()
+                    val y0 = floor((cyTz - halfH) / 256.0).toInt().coerceAtLeast(0)
+                    val y1 = floor((cyTz + halfH) / 256.0).toInt().coerceAtMost(nTiles - 1)
+                    for (ty in y0..y1) {
+                        for (tx in x0..x1) {
+                            val txWrap = ((tx % nTiles) + nTiles) % nTiles
+                            val bmp = tileCache["$tileStyle:$tz:$txWrap:$ty"] ?: continue
+                            val dx = (w / 2.0 + (tx * 256.0 - cxTz) * scale).toFloat().roundToInt()
+                            val dy = (h / 2.0 + (ty * 256.0 - cyTz) * scale).toFloat().roundToInt()
+                            val sz = ceil(tilePx.toDouble()).toInt() + 1
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset(dx, dy),
+                                dstSize = IntSize(sz, sz)
+                            )
+                        }
+                    }
+
                     val srvOffset = if (serverLat != null && serverLon != null) {
-                        projectPoint(serverLat, serverLon, w, h, zoom, panOffset)
+                        projectPoint(serverLat, serverLon, w, h, tileZoom, centerLat, centerLon)
                     } else null
 
                     clusters.forEach { cl ->
@@ -897,7 +974,7 @@ fun NativeGeoMapCanvas(
                         if (srvOffset != null) {
                             val mid = Offset(
                                 (srvOffset.x + pos.x) / 2f,
-                                min(srvOffset.y, pos.y) - 22f * zoom.coerceAtMost(2f)
+                                min(srvOffset.y, pos.y) - 22f * (tileZoom / 2f).coerceIn(0.8f, 2f)
                             )
                             val arcPath = Path().apply {
                                 moveTo(srvOffset.x, srvOffset.y)

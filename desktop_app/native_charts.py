@@ -9,13 +9,21 @@ Recursos Cockpit — Gráficas Vectoriales y Mapa GeoIP 100 % Nativos (GTK 4 + C
 - NativeGeoMapWidget: Mapa vectorial mundial con Ctrl+rueda zoom, pan acotado y clustering dinámico.
 """
 
+import collections
+import concurrent.futures
 import math
+import threading
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gtk
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GLib, Gtk
+try:
+    from gi.repository import GdkPixbuf
+except Exception:
+    GdkPixbuf = None
 
 from native_core import i18n_t
 
@@ -959,23 +967,31 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
 
 
 class NativeGeoMapWidget(Gtk.DrawingArea):
-    """Mapa GeoIP vectorial 100 % nativo en Cairo con Ctrl+zoom, pan acotado y clustering."""
+    """Mapa GeoIP nativo en Cairo con teselas cartográficas reales Web Mercator, caché LRU, Ctrl+zoom y clustering."""
 
-    def __init__(self, on_select_connection=None):
+    def __init__(self, on_select_connection=None, tile_fetcher=None):
         super().__init__()
         self._connections = []
         self._server_node = None
         self._selected_id = None
         self._on_select = on_select_connection
-        self._zoom = 1.0
-        self._pan_x = 0.0
-        self._pan_y = 0.0
-        self._drag_origin = (0.0, 0.0)
+        self._tile_fetcher = tile_fetcher
+        self._tile_zoom = 2.2
+        self._center_lat = 25.0
+        self._center_lon = 5.0
+        self._drag_origin_latlon = (25.0, 5.0)
+        self._drag_origin_world = (0.0, 0.0)
+        self._dragging_active = False
         self._screen_clusters = []  # (sx, sy, members_list)
+        self._tile_cache = collections.OrderedDict()  # key -> GdkPixbuf or None
+        self._tile_cache_max = 180
+        self._tile_inflight = set()
+        self._tile_lock = threading.Lock()
+        self._tile_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.set_content_height(310)
+        self.set_content_height(340)
         self.set_draw_func(self._on_draw)
 
         # Zoom solo con Ctrl+rueda para no secuestrar el scroll vertical de la página
@@ -986,6 +1002,7 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         drag = Gtk.GestureDrag.new()
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
+        drag.connect("drag-end", self._on_drag_end)
         self.add_controller(drag)
 
         click = Gtk.GestureClick.new()
@@ -993,23 +1010,15 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         self.add_controller(click)
 
     def reset_view(self):
-        self._zoom = 1.0
-        self._pan_x = 0.0
-        self._pan_y = 0.0
+        self._tile_zoom = 2.2
+        self._center_lat = 25.0
+        self._center_lon = 5.0
         self.queue_draw()
 
     def adjust_zoom(self, factor):
-        self._zoom = max(1.0, min(8.0, self._zoom * factor))
-        self._clamp_pan()
+        step = math.log2(max(0.25, float(factor)))
+        self._tile_zoom = max(1.5, min(14.0, self._tile_zoom + step))
         self.queue_draw()
-
-    def _clamp_pan(self):
-        w = max(200.0, float(self.get_width() or 600))
-        h = max(200.0, float(self.get_height() or 310))
-        max_px = (w * (self._zoom - 1.0)) / 2.0 + 40.0
-        max_py = (h * (self._zoom - 1.0)) / 2.0 + 40.0
-        self._pan_x = max(-max_px, min(max_px, self._pan_x))
-        self._pan_y = max(-max_py, min(max_py, self._pan_y))
 
     def set_geo_data(self, connections, server_node=None):
         self._connections = [
@@ -1019,34 +1028,106 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
         self._server_node = server_node if isinstance(server_node, dict) else None
         self.queue_draw()
 
+    @staticmethod
+    def _latlon_to_world(lat, lon, z):
+        lat_c = max(-85.0511, min(85.0511, float(lat)))
+        lon_c = ((float(lon) + 180.0) % 360.0) - 180.0
+        world = 256.0 * (2.0 ** float(z))
+        x = (lon_c + 180.0) / 360.0 * world
+        rad = math.radians(lat_c)
+        y = (1.0 - math.log(math.tan(rad) + (1.0 / math.cos(rad))) / math.pi) / 2.0 * world
+        return x, y
+
+    @staticmethod
+    def _world_to_latlon(wx, wy, z):
+        world = 256.0 * (2.0 ** float(z))
+        lon = (wx / world) * 360.0 - 180.0
+        lon = max(-180.0, min(180.0, lon))
+        n = math.pi - 2.0 * math.pi * (wy / world)
+        lat = math.degrees(math.atan(0.5 * (math.exp(n) - math.exp(-n))))
+        lat = max(-80.0, min(80.0, lat))
+        return lat, lon
+
     def _project(self, lat, lon, width, height):
-        x_norm = (float(lon) + 180.0) / 360.0
-        y_norm = (90.0 - float(lat)) / 180.0
-        cx = width / 2.0
-        cy = height / 2.0
-        sx = (x_norm * width - cx) * self._zoom + cx + self._pan_x
-        sy = (y_norm * height - cy) * self._zoom + cy + self._pan_y
-        return sx, sy
+        cx, cy = self._latlon_to_world(self._center_lat, self._center_lon, self._tile_zoom)
+        wx, wy = self._latlon_to_world(lat, lon, self._tile_zoom)
+        world = 256.0 * (2.0 ** self._tile_zoom)
+        dx = wx - cx
+        if dx > world / 2.0:
+            dx -= world
+        elif dx < -world / 2.0:
+            dx += world
+        return (width / 2.0) + dx, (height / 2.0) + (wy - cy)
+
+    def _request_tile_async(self, style, tz, tx_wrap, ty):
+        if not callable(self._tile_fetcher) or GdkPixbuf is None:
+            return
+        key = (style, tz, tx_wrap, ty)
+        with self._tile_lock:
+            if key in self._tile_cache or key in self._tile_inflight:
+                return
+            self._tile_inflight.add(key)
+
+        def _worker():
+            pb = None
+            try:
+                raw = self._tile_fetcher(f"/api/maps/tile/{style}/{tz}/{tx_wrap}/{ty}.png?v=3")
+                if raw and len(raw) > 100:
+                    loader = GdkPixbuf.PixbufLoader.new()
+                    loader.write(raw)
+                    loader.close()
+                    pb = loader.get_pixbuf()
+            except Exception:
+                pb = None
+            finally:
+                with self._tile_lock:
+                    self._tile_inflight.discard(key)
+                    if pb is not None:
+                        self._tile_cache[key] = pb
+                        self._tile_cache.move_to_end(key)
+                        while len(self._tile_cache) > self._tile_cache_max:
+                            self._tile_cache.popitem(last=False)
+                if pb is not None:
+                    GLib.idle_add(self.queue_draw)
+
+        try:
+            self._tile_pool.submit(_worker)
+        except Exception:
+            with self._tile_lock:
+                self._tile_inflight.discard(key)
 
     def _on_scroll(self, ctrl, _dx, dy):
         state = ctrl.get_current_event_state()
         if not (state & Gdk.ModifierType.CONTROL_MASK):
             return False  # dejar que Gtk.ScrolledWindow haga scroll normal
-        self.adjust_zoom(1.20 if dy < 0 else (1.0 / 1.20))
+        self.adjust_zoom(1.35 if dy < 0 else (1.0 / 1.35))
         return True
 
     def _on_drag_begin(self, _gesture, _x, _y):
-        self._drag_origin = (self._pan_x, self._pan_y)
+        self._drag_origin_latlon = (self._center_lat, self._center_lon)
+        self._drag_origin_world = self._latlon_to_world(self._center_lat, self._center_lon, self._tile_zoom)
+        self._dragging_active = False
 
     def _on_drag_update(self, _gesture, ox, oy):
-        self._pan_x = self._drag_origin[0] + ox
-        self._pan_y = self._drag_origin[1] + oy
-        self._clamp_pan()
+        # Ignorar micro-arrastres (< 5 px) para evitar parpadeo en clics
+        if not self._dragging_active and math.hypot(ox, oy) < 5.0:
+            return
+        self._dragging_active = True
+        new_wx = self._drag_origin_world[0] - ox
+        new_wy = self._drag_origin_world[1] - oy
+        world = 256.0 * (2.0 ** self._tile_zoom)
+        new_wy = max(0.0, min(world, new_wy))
+        new_lat, new_lon = self._world_to_latlon(new_wx, new_wy, self._tile_zoom)
+        self._center_lat = new_lat
+        self._center_lon = new_lon
         self.queue_draw()
+
+    def _on_drag_end(self, _gesture, _ox, _oy):
+        self._dragging_active = False
 
     def _on_click(self, _gesture, _n, x, y):
         best_members = None
-        best_d = 20.0
+        best_d = 22.0
         for sx, sy, members in self._screen_clusters:
             d = math.hypot(sx - x, sy - y)
             if d < best_d:
@@ -1062,26 +1143,13 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
     def _on_draw(self, _area, cr, width, height):
         dark = _is_dark_mode()
         if dark:
-            cr.set_source_rgb(0.08, 0.11, 0.14)
+            cr.set_source_rgb(0.07, 0.09, 0.11)
         else:
-            cr.set_source_rgb(0.91, 0.94, 0.96)
+            cr.set_source_rgb(0.89, 0.92, 0.95)
         cr.rectangle(0, 0, width, height)
         cr.fill()
 
-        cr.set_line_width(0.8)
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.06) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.06)
-        for lon in range(-150, 180, 30):
-            x0, y0 = self._project(85, lon, width, height)
-            x1, y1 = self._project(-85, lon, width, height)
-            cr.move_to(x0, y0)
-            cr.line_to(x1, y1)
-        for lat in range(-60, 90, 30):
-            x0, y0 = self._project(lat, -180, width, height)
-            x1, y1 = self._project(lat, 180, width, height)
-            cr.move_to(x0, y0)
-            cr.line_to(x1, y1)
-        cr.stroke()
-
+        # Polígonos vectoriales de respaldo (solo visibles mientras cargan las teselas o sin red)
         for poly in _WORLD_POLYGONS:
             if not poly:
                 continue
@@ -1090,11 +1158,44 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
             for px, py in pts[1:]:
                 cr.line_to(px, py)
             cr.close_path()
-            cr.set_source_rgb(0.16, 0.21, 0.24) if dark else cr.set_source_rgb(0.80, 0.85, 0.82)
-            cr.fill_preserve()
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12) if dark else cr.set_source_rgba(0.0, 0.0, 0.0, 0.12)
-            cr.set_line_width(0.9)
-            cr.stroke()
+            cr.set_source_rgb(0.14, 0.18, 0.21) if dark else cr.set_source_rgb(0.80, 0.85, 0.82)
+            cr.fill()
+
+        # Teselas cartográficas reales Web Mercator (/api/maps/tile/)
+        if callable(self._tile_fetcher) and GdkPixbuf is not None:
+            style = "dark" if dark else "light"
+            tz = max(1, min(14, int(round(self._tile_zoom))))
+            scale_factor = 2.0 ** (self._tile_zoom - tz)
+            tile_px = 256.0 * scale_factor
+            cx_tz, cy_tz = self._latlon_to_world(self._center_lat, self._center_lon, tz)
+            half_w = (width / 2.0) / scale_factor
+            half_h = (height / 2.0) / scale_factor
+            n_tiles = 1 << tz
+            x0 = int(math.floor((cx_tz - half_w) / 256.0))
+            x1 = int(math.floor((cx_tz + half_w) / 256.0))
+            y0 = max(0, int(math.floor((cy_tz - half_h) / 256.0)))
+            y1 = min(n_tiles - 1, int(math.floor((cy_tz + half_h) / 256.0)))
+            for ty in range(y0, y1 + 1):
+                for tx in range(x0, x1 + 1):
+                    tx_wrap = tx % n_tiles
+                    key = (style, tz, tx_wrap, ty)
+                    with self._tile_lock:
+                        pb = self._tile_cache.get(key)
+                        if pb is not None:
+                            self._tile_cache.move_to_end(key)
+                    dx = (width / 2.0) + (tx * 256.0 - cx_tz) * scale_factor
+                    dy = (height / 2.0) + (ty * 256.0 - cy_tz) * scale_factor
+                    if pb is not None:
+                        cr.save()
+                        cr.translate(dx, dy)
+                        if abs(scale_factor - 1.0) > 0.005:
+                            cr.scale(scale_factor, scale_factor)
+                        Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                        cr.rectangle(0, 0, tile_px / scale_factor + 1.0, tile_px / scale_factor + 1.0)
+                        cr.fill()
+                        cr.restore()
+                    else:
+                        self._request_tile_async(style, tz, tx_wrap, ty)
 
         srv_xy = None
         if self._server_node and self._server_node.get("lat") is not None and self._server_node.get("lng") is not None:

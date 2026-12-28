@@ -641,6 +641,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
   const linesLayerRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tileLayerRef = useRef<any>(null);
+  const lastTileUrlRef = useRef<string>('');
+  const lastLinesSigRef = useRef<string>('');
   const switchedToOsmRef = useRef(false);
   // Registro incremental para actualizar marcadores sin cerrar popups abiertos durante el refresco en vivo
   const markerRegistryRef = useRef<
@@ -658,6 +660,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         lineLayer?: any;
         signature: string;
+        lastPopupHtml: string;
         lat: number;
         lng: number;
         cluster: DynamicGeoCluster;
@@ -1898,8 +1901,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
 
     const primaryTileUrl =
       theme === 'dark'
-        ? '/api/maps/tile/dark/{z}/{x}/{y}.png'
-        : '/api/maps/tile/light/{z}/{x}/{y}.png';
+        ? '/api/maps/tile/dark/{z}/{x}/{y}.png?v=3'
+        : '/api/maps/tile/light/{z}/{x}/{y}.png?v=3';
     const osmFallbackUrl = 'https://tile.openstreetmap.de/{z}/{x}/{y}.png';
     const invalidateTimers: number[] = [];
 
@@ -1934,6 +1937,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
       });
       layer.addTo(map);
       tileLayerRef.current = layer;
+      lastTileUrlRef.current = primaryTileUrl;
+      lastLinesSigRef.current = '';
       linesLayerRef.current = L.layerGroup().addTo(map);
       markersLayerRef.current = L.layerGroup().addTo(map);
       mapInstanceRef.current = map;
@@ -1957,8 +1962,9 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
           mapInstanceRef.current?.invalidateSize();
         }, 360)
       );
-    } else if (tileLayerRef.current) {
+    } else if (tileLayerRef.current && lastTileUrlRef.current !== primaryTileUrl) {
       switchedToOsmRef.current = false;
+      lastTileUrlRef.current = primaryTileUrl;
       mapContainerEl.classList.remove('cockpit-osm-dark-fallback');
       tileLayerRef.current.setUrl(primaryTileUrl);
     }
@@ -2001,7 +2007,9 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
             lat: entry.lat,
             lng: entry.lng,
           };
-          entry.hitMarker.setPopupContent(renderPopupHtmlForClusterRef.current(entry.cluster, connKey));
+          const nextHtml = renderPopupHtmlForClusterRef.current(entry.cluster, connKey);
+          entry.lastPopupHtml = nextHtml;
+          entry.hitMarker.setPopupContent(nextHtml);
         }
         return;
       }
@@ -2014,7 +2022,9 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         const entry = markerRegistryRef.current.get(cKey);
         if (entry) {
           activePopupStateRef.current.selectedConnKey = null;
-          entry.hitMarker.setPopupContent(renderPopupHtmlForClusterRef.current(entry.cluster, null));
+          const nextHtml = renderPopupHtmlForClusterRef.current(entry.cluster, null);
+          entry.lastPopupHtml = nextHtml;
+          entry.hitMarker.setPopupContent(nextHtml);
         }
         return;
       }
@@ -2165,9 +2175,10 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         clusters.set(key, { key, lat, lng, isNode: g.isNode, items: g.items });
       }
 
-      // Redibujar polilíneas hacia el nodo servidor
+      // Redibujar polilíneas solo si cambian coordenadas/colores/conteo (evita parpadeo en polls)
       if (linesLayer) {
-        linesLayer.clearLayers();
+        const lineItems: Array<{ lat: number; lng: number; lineColor: string; weight: number; opacity: number; hasBlocked: boolean }> = [];
+        const sigParts: string[] = [srvLat !== null && srvLng !== null ? `${srvLat.toFixed(3)},${srvLng.toFixed(3)}` : 'none'];
         if (srvLat !== null && srvLng !== null && L.polyline) {
           for (const cluster of clusters.values()) {
             if (cluster.isNode) continue;
@@ -2184,19 +2195,32 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
                 : hasDevice
                   ? '#8b5cf6'
                   : '#2e8b47';
-            L.polyline(
-              [
-                [srvLat, srvLng],
-                [cluster.lat, cluster.lng],
-              ],
-              {
-                color: lineColor,
-                weight: Math.min(3.2, 1.4 + Math.log2(cluster.items.length + 1) * 0.55),
-                opacity: hasBlocked ? 0.55 : 0.38,
-                dashArray: hasBlocked ? '5, 6' : undefined,
-                interactive: false,
-              }
-            ).addTo(linesLayer);
+            const weight = Math.min(3.2, 1.4 + Math.log2(cluster.items.length + 1) * 0.55);
+            const opacity = hasBlocked ? 0.55 : 0.38;
+            lineItems.push({ lat: cluster.lat, lng: cluster.lng, lineColor, weight, opacity, hasBlocked });
+            sigParts.push(`${cluster.key}:${lineColor}:${cluster.items.length}:${hasBlocked ? 1 : 0}`);
+          }
+        }
+        const nextLinesSig = sigParts.join('|');
+        if (nextLinesSig !== lastLinesSigRef.current) {
+          lastLinesSigRef.current = nextLinesSig;
+          linesLayer.clearLayers();
+          if (srvLat !== null && srvLng !== null && L.polyline) {
+            for (const li of lineItems) {
+              L.polyline(
+                [
+                  [srvLat, srvLng],
+                  [li.lat, li.lng],
+                ],
+                {
+                  color: li.lineColor,
+                  weight: li.weight,
+                  opacity: li.opacity,
+                  dashArray: li.hasBlocked ? '5, 6' : undefined,
+                  interactive: false,
+                }
+              ).addTo(linesLayer);
+            }
           }
         }
       }
@@ -2271,7 +2295,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
           .slice(0, 12)
           .map((c) => {
             const aiTag = aiSimplifiedView ? (aiInsights[getConnAiSignature(c)]?.app_name || '') : '';
-            return `${c.remote_ip || c.ip || ''}:${c.domain || ''}:${c.service || ''}:${aiTag}:${c.hit_count || 0}:${c.rx_speed || 0}:${c.tx_speed || 0}:${c.bytes_total || 0}:${
+            return `${c.remote_ip || c.ip || ''}:${c.domain || ''}:${c.service || ''}:${aiTag}:${
               bannedIpSet.has((c.remote_ip || c.ip || '').trim()) ? '1' : '0'
             }`;
           })
@@ -2284,7 +2308,10 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
             existing.hitMarker.setLatLng([lat, lng]);
             existing.hitMarker.setRadius(hitRadius);
             existing.hitMarker.setTooltipContent(tooltipText);
-            existing.hitMarker.setPopupContent(popupHtml);
+            if (popupHtml !== existing.lastPopupHtml) {
+              existing.lastPopupHtml = popupHtml;
+              existing.hitMarker.setPopupContent(popupHtml);
+            }
             existing.visMarker.setLatLng([lat, lng]);
             existing.visMarker.setRadius(visRadius);
             existing.visMarker.setStyle({ color: strokeColor, fillColor });
@@ -2380,7 +2407,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
         });
         hitMarker.addTo(layer);
 
-        registry.set(key, { hitMarker, visMarker, badgeMarker, pulseMarker, signature, lat, lng, cluster });
+        registry.set(key, { hitMarker, visMarker, badgeMarker, pulseMarker, signature, lastPopupHtml: popupHtml, lat, lng, cluster });
       }
 
       // 2. Restauración Multicriterio en 5 niveles del Popup Activo (v4.11.2)
@@ -2430,10 +2457,13 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
 
         if (matchedEntry) {
           popupState.clusterKey = matchedEntry.cluster.key;
-          matchedEntry.hitMarker.setPopupContent(
-            renderPopupHtmlForCluster(matchedEntry.cluster, popupState.selectedConnKey)
-          );
-          if (!matchedEntry.hitMarker.isPopupOpen?.()) {
+          const nextPopupHtml = renderPopupHtmlForCluster(matchedEntry.cluster, popupState.selectedConnKey);
+          const alreadyOpen = Boolean(matchedEntry.hitMarker.isPopupOpen?.());
+          if (!alreadyOpen) {
+            if (matchedEntry.lastPopupHtml !== nextPopupHtml) {
+              matchedEntry.lastPopupHtml = nextPopupHtml;
+              matchedEntry.hitMarker.setPopupContent(nextPopupHtml);
+            }
             matchedEntry.hitMarker.openPopup();
           }
         }
@@ -2526,7 +2556,9 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
           lat: latestEntry.lat,
           lng: latestEntry.lng,
         };
-        latestEntry.hitMarker.setPopupContent(renderPopupHtmlForCluster(latestEntry.cluster, resolvedConnKey));
+        const nextHtml = renderPopupHtmlForCluster(latestEntry.cluster, resolvedConnKey);
+        latestEntry.lastPopupHtml = nextHtml;
+        latestEntry.hitMarker.setPopupContent(nextHtml);
         latestEntry.hitMarker.openPopup();
       }
     };
