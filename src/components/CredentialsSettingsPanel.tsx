@@ -798,7 +798,7 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
           <form
             onSubmit={handleUnlockSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="cockpit-bento w-full max-w-md p-5 space-y-4"
+            className="cockpit-bento w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain p-5 space-y-4"
             data-testid="credentials-unlock-modal"
           >
             <div className="flex items-start justify-between gap-2">
@@ -862,7 +862,7 @@ export const CredentialsSettingsPanel: React.FC<CredentialsSettingsPanelProps> =
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="cockpit-bento w-full max-w-md p-5 space-y-4"
+            className="cockpit-bento w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain p-5 space-y-4"
             data-testid="credentials-lock-confirm-modal"
           >
             <div className="flex items-start justify-between gap-2">

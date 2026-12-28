@@ -1,4 +1,5 @@
 import json
+import math
 import gzip
 import html
 import os
@@ -35,6 +36,28 @@ try:
     import tomllib
 except ImportError:
     tomllib = None
+
+
+def _sanitize_json_numbers(obj):
+    """Reemplaza valores float no finitos (NaN/Inf) por None para garantizar JSON RFC 8259 válido."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_numbers(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_numbers(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json_numbers(v) for v in obj]
+    return obj
+
+
+def _safe_json_dumps(obj, **kwargs):
+    """Serializa JSON estricto (allow_nan=False) con saneamiento automático ante NaN/Inf."""
+    kwargs.pop("allow_nan", None)
+    try:
+        return json.dumps(obj, allow_nan=False, **kwargs)
+    except ValueError:
+        return json.dumps(_sanitize_json_numbers(obj), allow_nan=False, **kwargs)
 
 try:
     from i18n_catalog import (
@@ -10116,22 +10139,28 @@ def _render_dark_map_tile(raw_bytes):
     """Convierte una tesela cartográfica clara en tema oscuro botánico-obsidiana en servidor (sin API Key)."""
     try:
         import io as _io
-        from PIL import Image as _PILImage
-        import numpy as _np
+        from PIL import Image as _PILImage, ImageOps as _PILImageOps, ImageEnhance as _PILImageEnhance
         img = _PILImage.open(_io.BytesIO(raw_bytes)).convert("RGB")
-        arr = _np.asarray(img, dtype=_np.float32) / 255.0
-        cmax = arr.max(axis=2)
-        cmin = arr.min(axis=2)
-        l = (cmax + cmin) * 0.5
-        nl = _np.clip(0.96 - l * 0.88, 0.07, 0.92)
-        delta = cmax - cmin
-        eps = 1e-6
-        s_old = _np.where(delta > eps, delta / _np.maximum(eps, 1.0 - _np.abs(2.0 * l - 1.0)), 0.0)
-        s_new = _np.clip(s_old * 0.75, 0.0, 1.0)
-        c_new = s_new * (1.0 - _np.abs(2.0 * nl - 1.0))
-        scale = _np.where(delta > eps, c_new / _np.maximum(eps, delta), 0.0)
-        out = _np.clip((arr - l[..., None]) * scale[..., None] + nl[..., None], 0.0, 1.0)
-        res = _PILImage.fromarray((out * 255.0).astype(_np.uint8), mode="RGB")
+        try:
+            import numpy as _np
+            arr = _np.asarray(img, dtype=_np.float32) / 255.0
+            cmax = arr.max(axis=2)
+            cmin = arr.min(axis=2)
+            l = (cmax + cmin) * 0.5
+            nl = _np.clip(0.96 - l * 0.88, 0.07, 0.92)
+            delta = cmax - cmin
+            eps = 1e-6
+            s_old = _np.where(delta > eps, delta / _np.maximum(eps, 1.0 - _np.abs(2.0 * l - 1.0)), 0.0)
+            s_new = _np.clip(s_old * 0.75, 0.0, 1.0)
+            c_new = s_new * (1.0 - _np.abs(2.0 * nl - 1.0))
+            scale = _np.where(delta > eps, c_new / _np.maximum(eps, delta), 0.0)
+            out = _np.clip((arr - l[..., None]) * scale[..., None] + nl[..., None], 0.0, 1.0)
+            res = _PILImage.fromarray((out * 255.0).astype(_np.uint8), mode="RGB")
+        except ImportError:
+            # Fallback ligero sin NumPy: inversión tonal + desaturación controlada
+            inv = _PILImageOps.invert(img)
+            inv = _PILImageEnhance.Color(inv).enhance(0.75)
+            res = _PILImageEnhance.Brightness(inv).enhance(0.84)
         buf = _io.BytesIO()
         res.save(buf, format="PNG", optimize=False)
         return buf.getvalue(), "image/png"
@@ -23940,7 +23969,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 self.send_security_headers()
                 self.end_headers()
                 return
-            out_bytes = json.dumps(dto, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            out_bytes = _safe_json_dumps(dto, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("ETag", etag)
@@ -24005,7 +24034,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
 
                 # Si no hay base_seq o hay hueco -> emitir snapshot completo
                 if client_seq is None or client_seq < min_seq or client_seq > cur_seq:
-                    msg = f"id: {cur_seq}\nevent: snapshot\ndata: {json.dumps(dto, separators=(',', ':'))}\n\n"
+                    msg = f"id: {cur_seq}\nevent: snapshot\ndata: {_safe_json_dumps(dto, separators=(',', ':'))}\n\n"
                     self.wfile.write(msg.encode("utf-8"))
                     self.wfile.flush()
                 elif client_seq < cur_seq:
@@ -24020,11 +24049,11 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                             "ttl_ms": dto["ttl_ms"],
                             "delta": _compute_merge_patch(prev_snap, dto),
                         }
-                        msg = f"id: {cur_seq}\nevent: delta\ndata: {json.dumps(delta_obj, separators=(',', ':'))}\n\n"
+                        msg = f"id: {cur_seq}\nevent: delta\ndata: {_safe_json_dumps(delta_obj, separators=(',', ':'))}\n\n"
                         self.wfile.write(msg.encode("utf-8"))
                         self.wfile.flush()
                     else:
-                        msg = f"id: {cur_seq}\nevent: snapshot\ndata: {json.dumps(dto, separators=(',', ':'))}\n\n"
+                        msg = f"id: {cur_seq}\nevent: snapshot\ndata: {_safe_json_dumps(dto, separators=(',', ':'))}\n\n"
                         self.wfile.write(msg.encode("utf-8"))
                         self.wfile.flush()
 
@@ -24045,7 +24074,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                             "ttl_ms": next_dto["ttl_ms"],
                             "delta": _compute_merge_patch(last_sent_snap, next_dto),
                         }
-                        msg = f"id: {next_seq}\nevent: delta\ndata: {json.dumps(delta_obj, separators=(',', ':'))}\n\n"
+                        msg = f"id: {next_seq}\nevent: delta\ndata: {_safe_json_dumps(delta_obj, separators=(',', ':'))}\n\n"
                         self.wfile.write(msg.encode("utf-8"))
                         self.wfile.flush()
                         last_sent_snap = next_dto
@@ -24198,7 +24227,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         "ui_appearance": ui_appearance_obj,
                     }
 
-                raw_w = json.dumps(widget_payload, separators=(',', ':')).encode('utf-8')
+                raw_w = _safe_json_dumps(widget_payload, separators=(',', ':')).encode('utf-8')
                 out_w = gzip.compress(raw_w, compresslevel=4) if wants_gzip else raw_w
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -24247,9 +24276,9 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                             raw_v = (
                                 base_bytes[:-1]
                                 + b', "auth_status": '
-                                + json.dumps(auth_status_obj).encode('utf-8')
+                                + _safe_json_dumps(auth_status_obj).encode('utf-8')
                                 + b', "ui_appearance": '
-                                + json.dumps(ui_appearance_obj).encode('utf-8')
+                                + _safe_json_dumps(ui_appearance_obj).encode('utf-8')
                                 + b'}'
                             )
                             variants_dict = _METRICS_SERIALIZED_CACHE.setdefault("variants", {})
@@ -24277,16 +24306,16 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                         base_payload["system_errors_summary"] = get_effective_system_errors_summary()
                     if "custom_logos" not in base_payload:
                         base_payload["custom_logos"] = custom_logos_fallback
-                    base_bytes = json.dumps(base_payload).encode('utf-8')
+                    base_bytes = _safe_json_dumps(base_payload).encode('utf-8')
                     raw_v = (
                         base_bytes[:-1]
                         + b', "auth_status": '
-                        + json.dumps(auth_status_obj).encode('utf-8')
+                        + _safe_json_dumps(auth_status_obj).encode('utf-8')
                         + b', "ui_appearance": '
-                        + json.dumps(ui_appearance_obj).encode('utf-8')
+                        + _safe_json_dumps(ui_appearance_obj).encode('utf-8')
                         + b'}'
                         if base_bytes.endswith(b"}")
-                        else json.dumps({**base_payload, "auth_status": auth_status_obj, "ui_appearance": ui_appearance_obj}).encode('utf-8')
+                        else _safe_json_dumps({**base_payload, "auth_status": auth_status_obj, "ui_appearance": ui_appearance_obj}).encode('utf-8')
                     )
                     _METRICS_SERIALIZED_CACHE.clear()
                     _METRICS_SERIALIZED_CACHE.update({
@@ -24345,7 +24374,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 window_sec=window_sec,
                 limit=limit_param,
             )
-            resp = json.dumps(hist_payload).encode('utf-8')
+            resp = _safe_json_dumps(hist_payload).encode('utf-8')
             wants_gz = 'gzip' in (self.headers.get('Accept-Encoding') or '').lower() and len(resp) > 2048
             if wants_gz:
                 resp = gzip.compress(resp, compresslevel=4)
@@ -24386,7 +24415,7 @@ class DashboardHTTPHandler(BaseHTTPRequestHandler):
                 window_sec=window_sec,
                 limit=limit_param,
             )
-            resp = json.dumps(ent_payload).encode('utf-8')
+            resp = _safe_json_dumps(ent_payload).encode('utf-8')
             wants_gz = 'gzip' in (self.headers.get('Accept-Encoding') or '').lower() and len(resp) > 2048
             if wants_gz:
                 resp = gzip.compress(resp, compresslevel=4)

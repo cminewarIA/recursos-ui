@@ -161,7 +161,7 @@ fun NativeOverviewTab(
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdaptiveActionFlow {
                         Button(
                             enabled = !aiLoading,
                             onClick = {
@@ -261,12 +261,20 @@ fun NativeOverviewTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(hostname, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            hostname,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             "${activeUrl.removePrefix("https://").removePrefix("http://")} · $modeTag",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     AssistChip(
@@ -298,139 +306,155 @@ fun NativeOverviewTab(
             }
         }
 
-        // 4 Anillos radiales clicables
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NativeRadialGauge(
-                title = "CPU",
-                percent = cpuPct,
-                centerText = String.format("%.0f%%", cpuPct),
-                subText = if (!cpuTemp.isNaN()) String.format("%.0f °C", cpuTemp) else "Uso",
-                isDark = isDark,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigateSection(1, "cpu") }
-            )
-            NativeRadialGauge(
-                title = "RAM",
-                percent = ramPct,
-                centerText = String.format("%.0f%%", ramPct),
-                subText = if (ramTotalBytes > 0) "${formatBytesNative(ramUsedBytes)}/${formatBytesNative(ramTotalBytes)}" else "Mem",
-                isDark = isDark,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigateSection(1, "ram") }
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NativeRadialGauge(
-                title = "GPU",
-                percent = gpuPct,
-                centerText = if (gpuAvail) String.format("%.0f%%", gpuPct) else "—",
-                subText = if (!gpuTemp.isNaN()) String.format("%.0f °C", gpuTemp) else (gpu?.optString("name", "GPU")?.take(16) ?: "GPU"),
-                isDark = isDark,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigateSection(1, "gpu") }
-            )
-            NativeRadialGauge(
-                title = I18nDictionary.t(ctx, "overview.exec_storage", "Discos"),
-                percent = diskPct,
-                centerText = String.format("%.0f%%", diskPct),
-                subText = if (diskFreeBytes > 0) "${formatBytesNative(diskFreeBytes)} libres" else "/",
-                isDark = isDark,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigateSection(1, "storage") }
-            )
-        }
+        // 4 Anillos radiales clicables (4 en fila en tablet/DeX/TV, 2x2 en móvil)
+        AdaptiveFourUpGrid(
+            a = { mod ->
+                NativeRadialGauge(
+                    title = "CPU",
+                    percent = cpuPct,
+                    centerText = String.format("%.0f%%", cpuPct),
+                    subText = if (!cpuTemp.isNaN()) String.format("%.0f °C", cpuTemp) else "Uso",
+                    isDark = isDark,
+                    modifier = mod,
+                    onClick = { onNavigateSection(1, "cpu") }
+                )
+            },
+            b = { mod ->
+                NativeRadialGauge(
+                    title = "RAM",
+                    percent = ramPct,
+                    centerText = String.format("%.0f%%", ramPct),
+                    subText = if (ramTotalBytes > 0) "${formatBytesNative(ramUsedBytes)}/${formatBytesNative(ramTotalBytes)}" else "Mem",
+                    isDark = isDark,
+                    modifier = mod,
+                    onClick = { onNavigateSection(1, "ram") }
+                )
+            },
+            c = { mod ->
+                NativeRadialGauge(
+                    title = "GPU",
+                    percent = gpuPct,
+                    centerText = if (gpuAvail) String.format("%.0f%%", gpuPct) else "—",
+                    subText = if (!gpuTemp.isNaN()) String.format("%.0f °C", gpuTemp) else (gpu?.optString("name", "GPU")?.take(16) ?: "GPU"),
+                    isDark = isDark,
+                    modifier = mod,
+                    onClick = { onNavigateSection(1, "gpu") }
+                )
+            },
+            d = { mod ->
+                NativeRadialGauge(
+                    title = I18nDictionary.t(ctx, "overview.exec_storage", "Discos"),
+                    percent = diskPct,
+                    centerText = String.format("%.0f%%", diskPct),
+                    subText = if (diskFreeBytes > 0) "${formatBytesNative(diskFreeBytes)} libres" else "/",
+                    isDark = isDark,
+                    modifier = mod,
+                    onClick = { onNavigateSection(1, "storage") }
+                )
+            }
+        )
 
-        // 4 Gráficas en vivo Dual-Axis expandibles
-        NativeAreaChart(
-            title = I18nDictionary.t(ctx, "hardware.cpu.chart_live_title", "CPU + Temperatura"),
-            primaryValues = cpuHistory,
-            rightAxisValues = cpuTempHistory,
-            unit = "%",
-            rightAxisUnit = "°C",
-            isDark = isDark,
-            maxFixed = 100f,
-            primaryLabel = "CPU",
-            rightAxisLabel = "°C",
-            onExpand = {
-                inspectorReq = ChartInspectorRequest(
-                    title = "CPU + Temperatura",
-                    kind = "metrics",
-                    specs = listOf(
-                        InspectorSeriesSpec("cpu", "CPU", "%", "nominal", false),
-                        InspectorSeriesSpec("cpu_temp", "Temp", "°C", "temp", true)
-                    ),
+        // 4 Gráficas en vivo Dual-Axis expandibles (2 columnas en tablet/DeX/TV, 1 en móvil)
+        AdaptivePairRow(
+            first = {
+                NativeAreaChart(
+                    title = I18nDictionary.t(ctx, "hardware.cpu.chart_live_title", "CPU + Temperatura"),
+                    primaryValues = cpuHistory,
+                    rightAxisValues = cpuTempHistory,
                     unit = "%",
-                    livePrimary = cpuHistory,
-                    liveRight = cpuTempHistory
+                    rightAxisUnit = "°C",
+                    isDark = isDark,
+                    maxFixed = 100f,
+                    primaryLabel = "CPU",
+                    rightAxisLabel = "°C",
+                    onExpand = {
+                        inspectorReq = ChartInspectorRequest(
+                            title = "CPU + Temperatura",
+                            kind = "metrics",
+                            specs = listOf(
+                                InspectorSeriesSpec("cpu", "CPU", "%", "nominal", false),
+                                InspectorSeriesSpec("cpu_temp", "Temp", "°C", "temp", true)
+                            ),
+                            unit = "%",
+                            livePrimary = cpuHistory,
+                            liveRight = cpuTempHistory
+                        )
+                    }
                 )
-            }
-        )
-
-        NativeAreaChart(
-            title = I18nDictionary.t(ctx, "hardware.gpu.chart_live_title", "GPU + Temperatura"),
-            primaryValues = gpuHistory,
-            rightAxisValues = gpuTempHistory,
-            unit = "%",
-            rightAxisUnit = "°C",
-            isDark = isDark,
-            maxFixed = 100f,
-            primaryLabel = "GPU",
-            rightAxisLabel = "°C",
-            onExpand = {
-                inspectorReq = ChartInspectorRequest(
-                    title = "GPU + Temperatura",
-                    kind = "metrics",
-                    specs = listOf(
-                        InspectorSeriesSpec("gpu", "GPU", "%", "secondary", false),
-                        InspectorSeriesSpec("gpu_temp", "Temp", "°C", "temp", true)
-                    ),
+            },
+            second = {
+                NativeAreaChart(
+                    title = I18nDictionary.t(ctx, "hardware.gpu.chart_live_title", "GPU + Temperatura"),
+                    primaryValues = gpuHistory,
+                    rightAxisValues = gpuTempHistory,
                     unit = "%",
-                    livePrimary = gpuHistory,
-                    liveRight = gpuTempHistory
+                    rightAxisUnit = "°C",
+                    isDark = isDark,
+                    maxFixed = 100f,
+                    primaryLabel = "GPU",
+                    rightAxisLabel = "°C",
+                    onExpand = {
+                        inspectorReq = ChartInspectorRequest(
+                            title = "GPU + Temperatura",
+                            kind = "metrics",
+                            specs = listOf(
+                                InspectorSeriesSpec("gpu", "GPU", "%", "secondary", false),
+                                InspectorSeriesSpec("gpu_temp", "Temp", "°C", "temp", true)
+                            ),
+                            unit = "%",
+                            livePrimary = gpuHistory,
+                            liveRight = gpuTempHistory
+                        )
+                    }
                 )
             }
         )
 
-        NativeAreaChart(
-            title = I18nDictionary.t(ctx, "hardware.net.chart_live_title", "Internet (WAN)"),
-            primaryValues = wanRxHistory.map { it / 1024f },
-            secondaryValues = wanTxHistory.map { it / 1024f },
-            unit = "KB/s",
-            isDark = isDark,
-            primaryLabel = "↓ DL",
-            secondaryLabel = "↑ UL",
-            onExpand = {
-                inspectorReq = ChartInspectorRequest(
-                    title = "Internet (WAN)",
-                    kind = "metrics",
-                    specs = listOf(
-                        InspectorSeriesSpec("net_wan_rx", "DL", "MB/s", "nominal", false),
-                        InspectorSeriesSpec("net_wan_tx", "UL", "MB/s", "info", false)
-                    ),
-                    unit = "MB/s"
+        AdaptivePairRow(
+            first = {
+                NativeAreaChart(
+                    title = I18nDictionary.t(ctx, "hardware.net.chart_live_title", "Internet (WAN)"),
+                    primaryValues = wanRxHistory.map { it / 1024f },
+                    secondaryValues = wanTxHistory.map { it / 1024f },
+                    unit = "KB/s",
+                    isDark = isDark,
+                    primaryLabel = "↓ DL",
+                    secondaryLabel = "↑ UL",
+                    onExpand = {
+                        inspectorReq = ChartInspectorRequest(
+                            title = "Internet (WAN)",
+                            kind = "metrics",
+                            specs = listOf(
+                                InspectorSeriesSpec("net_wan_rx", "DL", "MB/s", "nominal", false),
+                                InspectorSeriesSpec("net_wan_tx", "UL", "MB/s", "info", false)
+                            ),
+                            unit = "MB/s"
+                        )
+                    }
                 )
-            }
-        )
-
-        NativeAreaChart(
-            title = I18nDictionary.t(ctx, "hardware.net.local_net", "Red Local (LAN)"),
-            primaryValues = lanRxHistory.map { it / 1024f },
-            secondaryValues = lanTxHistory.map { it / 1024f },
-            unit = "KB/s",
-            isDark = isDark,
-            primaryLevel = "secondary",
-            secondaryLevel = "warning",
-            primaryLabel = "↓ LAN",
-            secondaryLabel = "↑ LAN",
-            onExpand = {
-                inspectorReq = ChartInspectorRequest(
-                    title = "Red Local (LAN)",
-                    kind = "metrics",
-                    specs = listOf(
-                        InspectorSeriesSpec("net_lan_rx", "LAN DL", "MB/s", "secondary", false),
-                        InspectorSeriesSpec("net_lan_tx", "LAN UL", "MB/s", "warning", false)
-                    ),
-                    unit = "MB/s"
+            },
+            second = {
+                NativeAreaChart(
+                    title = I18nDictionary.t(ctx, "hardware.net.local_net", "Red Local (LAN)"),
+                    primaryValues = lanRxHistory.map { it / 1024f },
+                    secondaryValues = lanTxHistory.map { it / 1024f },
+                    unit = "KB/s",
+                    isDark = isDark,
+                    primaryLevel = "secondary",
+                    secondaryLevel = "warning",
+                    primaryLabel = "↓ LAN",
+                    secondaryLabel = "↑ LAN",
+                    onExpand = {
+                        inspectorReq = ChartInspectorRequest(
+                            title = "Red Local (LAN)",
+                            kind = "metrics",
+                            specs = listOf(
+                                InspectorSeriesSpec("net_lan_rx", "LAN DL", "MB/s", "secondary", false),
+                                InspectorSeriesSpec("net_lan_tx", "LAN UL", "MB/s", "warning", false)
+                            ),
+                            unit = "MB/s"
+                        )
+                    }
                 )
             }
         )

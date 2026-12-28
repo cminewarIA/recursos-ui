@@ -66,7 +66,7 @@ fun themeSemanticColor(level: String, isDark: Boolean): Color {
 }
 
 fun formatBytesNative(bytes: Double): String {
-    if (bytes <= 0.0 || bytes.isNaN()) return "0 B"
+    if (bytes <= 0.0 || bytes.isNaN() || bytes.isInfinite()) return "0 B"
     val units = arrayOf("B", "KB", "MB", "GB", "TB")
     var v = bytes
     var i = 0
@@ -81,12 +81,14 @@ fun formatBytesNative(bytes: Double): String {
 fun formatRateNative(bytesPerSec: Double): String = "${formatBytesNative(bytesPerSec)}/s"
 
 private fun formatChartValue(value: Float, unit: String): String {
+    if (!value.isFinite()) return "—"
+    val safe = if (abs(value) < 1e-6f) 0f else value
     return when {
-        unit == "%" -> String.format("%.0f%%", value)
-        unit.contains("°C") -> String.format("%.0f°C", value)
-        abs(value) >= 100f -> String.format("%.0f %s", value, unit).trim()
-        abs(value) >= 10f -> String.format("%.1f %s", value, unit).trim()
-        else -> String.format("%.2f %s", value, unit).trim()
+        unit == "%" -> String.format("%.0f%%", safe)
+        unit.contains("°C") -> String.format("%.0f°C", safe)
+        abs(safe) >= 100f -> String.format("%.0f %s", safe, unit).trim()
+        abs(safe) >= 10f -> String.format("%.1f %s", safe, unit).trim()
+        else -> String.format("%.2f %s", safe, unit).trim()
     }
 }
 
@@ -100,7 +102,7 @@ fun NativeRadialGauge(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    val clamped = percent.coerceIn(0f, 100f)
+    val clamped = if (percent.isFinite()) percent.coerceIn(0f, 100f) else 0f
     val level = when {
         clamped >= 90f -> "critical"
         clamped >= 70f -> "warning"
@@ -178,6 +180,9 @@ fun NativeRadialGauge(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }

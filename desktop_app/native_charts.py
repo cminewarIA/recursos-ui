@@ -173,6 +173,14 @@ def _level_for_pct(pct):
 def _fmt_metric_val(v, unit="%"):
     if v is None:
         return "—"
+    try:
+        v = float(v)
+        if not math.isfinite(v):
+            return "—"
+    except Exception:
+        return "—"
+    if abs(v) < 1e-9:
+        v = 0.0
     if unit == "%":
         return f"{v:.1f}%"
     if unit == "°C":
@@ -224,10 +232,8 @@ class RadialGaugeWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def update_value(self, percent, value_text=None, subtitle="", status_text="", level=None):
-        try:
-            self._percent = max(0.0, min(100.0, float(percent or 0.0)))
-        except Exception:
-            self._percent = 0.0
+        safe_pct = _safe_finite_float(percent, 0.0)
+        self._percent = max(0.0, min(100.0, safe_pct))
         self._value_text = value_text if value_text is not None else f"{self._percent:.0f}%"
         self._subtitle = str(subtitle or "")
         self._status_text = str(status_text or "")
@@ -235,6 +241,8 @@ class RadialGaugeWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def _on_draw(self, _area, cr, width, height):
+        if width < 24 or height < 24:
+            return
         dark = _is_dark_mode()
         cx = width / 2.0
         gauge_h = height - 24.0
@@ -463,6 +471,8 @@ class AreaChartWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def _on_draw(self, _area, cr, width, height):
+        if width < 32 or height < 32:
+            return
         dark = _is_dark_mode()
         fg, muted = _fg_muted_rgb(dark)
         grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
@@ -478,7 +488,10 @@ class AreaChartWidget(Gtk.DrawingArea):
         plot_h = max(20.0, height - pad_t - pad_b)
 
         primary = self._series_list[0] if self._series_list else None
-        vals_num = [v for v in (primary["data"] if primary else []) if v is not None]
+        vals_num = [
+            float(v) for v in (primary["data"] if primary else [])
+            if v is not None and isinstance(v, (int, float)) and math.isfinite(float(v))
+        ]
 
         # Cabecera adaptativa sin colisión
         cr.select_font_face("sans-serif", 0, 1)
@@ -498,7 +511,10 @@ class AreaChartWidget(Gtk.DrawingArea):
                 summary = f"{_fmt_metric_val(cur_v, self._unit)} (max {_fmt_metric_val(peak_v, self._unit)})"
             right_s = next((s for s in self._series_list if s["axis"] == "right"), None)
             if right_s:
-                r_nums = [v for v in right_s["data"] if v is not None]
+                r_nums = [
+                    float(v) for v in right_s["data"]
+                    if v is not None and isinstance(v, (int, float)) and math.isfinite(float(v))
+                ]
                 if r_nums:
                     summary += f" · {_fmt_metric_val(r_nums[-1], right_s['unit'])}"
 
@@ -776,6 +792,8 @@ class StackedAreaChartWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def _on_draw(self, _area, cr, width, height):
+        if width < 32 or height < 32:
+            return
         dark = _is_dark_mode()
         fg, muted = _fg_muted_rgb(dark)
         grid_rgba = (1.0, 1.0, 1.0, 0.08) if dark else (0.0, 0.0, 0.0, 0.07)
@@ -807,7 +825,7 @@ class StackedAreaChartWidget(Gtk.DrawingArea):
             base = list(acc)
             top = []
             for i in range(n):
-                val = s["data"][i] if i < len(s["data"]) else 0.0
+                val = _safe_finite_float(s["data"][i], 0.0) if i < len(s["data"]) else 0.0
                 top.append(base[i] + max(0.0, val))
             acc = top
             stacks.append((s["name"], base, top, s["data"]))
@@ -917,6 +935,8 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
         self.queue_draw()
 
     def _on_draw(self, _area, cr, width, height):
+        if width < 32 or height < 16:
+            return
         dark = _is_dark_mode()
         fg, muted = _fg_muted_rgb(dark)
         track = (1.0, 1.0, 1.0, 0.09) if dark else (0.0, 0.0, 0.0, 0.08)
@@ -930,9 +950,9 @@ class HorizontalBarListWidget(Gtk.DrawingArea):
             return
 
         y = 6.0
-        scale = max(1e-6, self._max_value)
+        scale = max(1e-6, _safe_finite_float(self._max_value, 100.0))
         for label, val, right_text, level in self._items:
-            p = max(0.0, min(100.0, (float(val or 0.0) / scale) * 100.0))
+            p = max(0.0, min(100.0, (_safe_finite_float(val, 0.0) / scale) * 100.0))
 
             cr.select_font_face("monospace", 0, 1)
             cr.set_font_size(11.0)
@@ -1141,6 +1161,8 @@ class NativeGeoMapWidget(Gtk.DrawingArea):
                 self._on_select(lead)
 
     def _on_draw(self, _area, cr, width, height):
+        if width < 32 or height < 32:
+            return
         dark = _is_dark_mode()
         if dark:
             cr.set_source_rgb(0.07, 0.09, 0.11)

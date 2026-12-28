@@ -4732,7 +4732,7 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = ({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8, transition: { duration: 0.16, ease: COCKPIT_EASE } }}
               transition={COCKPIT_SPRING}
-              className="cockpit-bento cockpit-modal-enter w-full max-w-md p-5"
+              className="cockpit-bento cockpit-modal-enter w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain p-5"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/70 dark:border-slate-800">

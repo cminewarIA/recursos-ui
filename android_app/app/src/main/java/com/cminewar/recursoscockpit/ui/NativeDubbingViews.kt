@@ -967,6 +967,7 @@ private fun VideoDubbingEditorDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
+                .widthIn(max = 980.dp)
                 .fillMaxHeight(0.92f)
         ) {
             Column(Modifier.fillMaxSize()) {

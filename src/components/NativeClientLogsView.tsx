@@ -632,7 +632,7 @@ export const NativeClientLogsView: React.FC<NativeClientLogsViewProps> = ({ onNo
           }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
         >
-          <div className="cockpit-bento w-full max-w-md space-y-4 bg-white p-5 shadow-2xl dark:bg-[#111f13]">
+          <div className="cockpit-bento w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain space-y-4 p-5 shadow-2xl">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               {t('native_logs.clear_confirm_title')}
             </h3>

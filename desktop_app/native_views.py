@@ -353,6 +353,23 @@ def _select_subtab_safe(btns, stack, tid, on_load=None):
             on_load(tid)
 
 
+def _apply_adaptive_dialog_size(win, parent, pref_w, pref_h, min_w=340, min_h=380):
+    """Ajusta el tamaño inicial de una ventana modal GTK4 al tamaño real de la ventana padre."""
+    tw, th = int(pref_w), int(pref_h)
+    try:
+        if parent is not None and hasattr(parent, "get_width") and hasattr(parent, "get_height"):
+            pw = int(parent.get_width() or 0)
+            ph = int(parent.get_height() or 0)
+            if pw >= min_w:
+                tw = max(min_w, min(tw, pw - 28))
+            if ph >= min_h:
+                th = max(min_h, min(th, ph - 28))
+    except Exception:
+        pass
+    win.set_default_size(tw, th)
+    win.set_size_request(min(min_w, tw), min(min_h, th))
+
+
 class ChartInspectorDialog(Adw.Window):
     """Modal interactivo de inspección histórica SQLite (En vivo/20m/1h/6h/24h/Todo + retroceso/avance)."""
 
@@ -376,7 +393,7 @@ class ChartInspectorDialog(Adw.Window):
             modal=True,
             title=title,
         )
-        self.set_default_size(860, 560)
+        _apply_adaptive_dialog_size(self, parent, 860, 560)
         self.conn = conn
         self.kind = kind
         self.series_specs = list(series_specs or [])
@@ -622,7 +639,7 @@ class NetworkDevicesDialog(Adw.Window):
             modal=True,
             title=i18n_t("overview.devices_modal_title", fallback="Dispositivos y Tráfico de Red"),
         )
-        self.set_default_size(820, 620)
+        _apply_adaptive_dialog_size(self, parent, 820, 620)
         self.conn = conn
         self.on_toast = on_toast
         self._devices = []

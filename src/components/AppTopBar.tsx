@@ -215,7 +215,11 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
                   </button>
 
                   {isOpen && (
-                    <div id={menuId} role="menu" className="ui-dropdown-panel">
+                    <div
+                      id={menuId}
+                      role="menu"
+                      className={`ui-dropdown-panel ${grp.id === 'mas' || grp.id === 'programas' ? 'ui-dropdown-panel-end' : ''}`}
+                    >
                       {grp.items.map((item) => {
                         const selected = activeTab === item.tab && activeSubTab === item.subTab;
                         return (
@@ -330,20 +334,27 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
 
       {/* Mobile unified collapsible menu */}
       {mobileOpen && (
-        <div className="md:hidden border-t border-[var(--border)] bg-[var(--bg-surface)] max-h-[75dvh] overflow-y-auto px-3 py-2">
+        <div className="md:hidden border-t border-[var(--border)] bg-[var(--bg-surface)] max-h-[calc(100dvh-3.5rem)] overflow-y-auto overscroll-contain px-3 py-2">
           <button
             type="button"
             onClick={() => handleSelect('inicio')}
             className={`ui-dropdown-item mb-1 ${activeTab === 'inicio' ? 'ui-dropdown-item-active' : ''}`}
           >
             <Activity className="h-3.5 w-3.5 opacity-70" />
-            <span>{t('nav.inicio')}</span>
+            <span className="truncate">{t('nav.inicio')}</span>
           </button>
           {groups.map((grp) => (
             <details key={grp.id} open={activeTab === grp.tab} className="ui-mobile-group">
               <summary className="flex items-center justify-between py-2 px-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] cursor-pointer">
-                <span>{grp.label}</span>
-                <ChevronDown className="h-3.5 w-3.5" />
+                <span className="flex items-center gap-1.5 min-w-0 truncate">
+                  <span className="truncate">{grp.label}</span>
+                  {grp.id === 'mas' && alertsCount > 0 && (
+                    <span className="rounded bg-[var(--danger)] px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
+                      {alertsCount}
+                    </span>
+                  )}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               </summary>
               <div className="pb-1 pl-2 space-y-0.5">
                 {grp.items.map((item) => (
@@ -353,8 +364,13 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
                     onClick={() => handleSelect(item.tab, item.subTab)}
                     className={`ui-dropdown-item ${activeTab === item.tab && activeSubTab === item.subTab ? 'ui-dropdown-item-active' : ''}`}
                   >
-                    <span className="opacity-70">{item.icon}</span>
-                    <span>{item.label}</span>
+                    <span className="opacity-70 shrink-0">{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span className="ml-auto rounded bg-[var(--danger)] px-1.5 font-mono text-[10px] font-semibold text-white tabular-nums shrink-0">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>

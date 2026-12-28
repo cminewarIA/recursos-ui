@@ -431,7 +431,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: -16 }}
             transition={COCKPIT_SPRING}
-            className="relative w-full max-w-2xl rounded-2xl bg-white dark:bg-[#0f1f10] border border-slate-200/80 dark:border-slate-800 shadow-2xl overflow-hidden z-10"
+            className="relative flex flex-col w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border)] shadow-2xl overflow-hidden z-10"
           >
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200/70 dark:border-slate-800/80">
               <Search className="h-5 w-5 text-slate-400 shrink-0" />

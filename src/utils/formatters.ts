@@ -30,13 +30,16 @@ export function formatTemp(tempC: number | null | undefined): string {
   if (tempC === null || tempC === undefined || !Number.isFinite(Number(tempC))) {
     return translateStatic('hardware.telemetry.no_sensor');
   }
-  return `${Number(tempC).toFixed(1).replace('.', ',')} ${translateStatic('units.celsius')}`;
+  const n = Number(tempC);
+  const safe = Math.abs(n) < 0.05 ? 0 : n;
+  return `${safe.toFixed(1).replace('.', ',')} ${translateStatic('units.celsius')}`;
 }
 
 export function formatPct(pct: number | null | undefined, digits = 1): string {
-  const val = Number(pct || 0);
+  const val = Number(pct ?? 0);
   if (!Number.isFinite(val)) return `0 ${translateStatic('units.percent')}`;
-  return `${val.toFixed(digits).replace('.', ',')} ${translateStatic('units.percent')}`;
+  const safe = Math.abs(val) < 1e-9 ? 0 : val;
+  return `${safe.toFixed(digits).replace('.', ',')} ${translateStatic('units.percent')}`;
 }
 
 export function formatRelativeIndexAge(index: number, totalLength: number, intervalSec = 1.5): string {
@@ -56,14 +59,15 @@ export function getHealthTone(pct: number): {
   tone: 'ok' | 'warn' | 'danger';
   textClass: string;
 } {
-  if (pct >= 88) {
+  const safePct = Number.isFinite(Number(pct)) ? Number(pct) : 0;
+  if (safePct >= 88) {
     return {
       label: translateStatic('health.load_very_high'),
       tone: 'danger',
       textClass: 'text-red-600 dark:text-red-400',
     };
   }
-  if (pct >= 70) {
+  if (safePct >= 70) {
     return {
       label: translateStatic('health.load_elevated'),
       tone: 'warn',

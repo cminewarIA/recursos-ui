@@ -80,7 +80,7 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
         self.set_title(i18n_t("app.brand", fallback="Recursos Cockpit"))
         self.set_default_size(1280, 840)
-        self.set_size_request(360, 560)
+        self.set_size_request(360, 480)
         self.theme_engine = NativeThemeEngine(
             display=Gdk.Display.get_default(),
             color_mode=self.conn.ui_theme,
@@ -380,6 +380,11 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
         split_view = Adw.NavigationSplitView()
         split_view.set_vexpand(True)
         split_view.set_hexpand(True)
+        try:
+            split_view.set_min_sidebar_width(180)
+            split_view.set_max_sidebar_width(240)
+        except Exception:
+            pass
         sidebar_toolbar = Adw.ToolbarView()
         sidebar_hb = Adw.HeaderBar()
         sidebar_hb.set_show_end_title_buttons(False)
@@ -511,7 +516,12 @@ class RecursosNativeWindow(Adw.ApplicationWindow):
 
     def _open_global_search(self):
         dlg = Adw.Window(transient_for=self, modal=True, title=i18n_t("search.quick_search", fallback="Búsqueda global"))
-        dlg.set_default_size(580, 500)
+        pw = int(self.get_width() or 0)
+        ph = int(self.get_height() or 0)
+        dw = max(320, min(580, pw - 28)) if pw >= 348 else 580
+        dh = max(360, min(500, ph - 28)) if ph >= 388 else 500
+        dlg.set_default_size(dw, dh)
+        dlg.set_size_request(min(320, dw), min(320, dh))
         tb = Adw.ToolbarView()
         tb.add_top_bar(Adw.HeaderBar())
 

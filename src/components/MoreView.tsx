@@ -2467,7 +2467,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 onClick={() => setMtlsModal(null)}
               >
                 <div
-                  className="cockpit-bento w-full max-w-lg space-y-4 p-5 shadow-2xl"
+                  className="cockpit-bento w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain space-y-4 p-5 shadow-2xl"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -3018,15 +3018,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
           role="dialog"
           aria-modal="true"
         >
-          <div className="cockpit-card w-full max-w-md space-y-4 p-5 shadow-2xl">
-            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+          <div className="cockpit-bento w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain space-y-4 p-5 shadow-2xl">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
               {confirmDialog.message}
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmDialog(null)}
-                className="cockpit-btn-soft rounded-xl px-4 py-2 text-xs font-semibold"
+                className="cockpit-subtile rounded-xl px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 {t('common.cancel')}
               </button>

@@ -173,7 +173,8 @@ internal fun NativeChartInspectorDialog(
         ElevatedCard(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 620.dp),
+                .widthIn(max = 920.dp)
+                .fillMaxHeight(0.90f),
             shape = RoundedCornerShape(24.dp)
         ) {
             Column(
@@ -390,10 +391,11 @@ internal fun NetworkDevicesDialog(
         ElevatedCard(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 640.dp),
+                .widthIn(max = 920.dp)
+                .fillMaxHeight(0.90f),
             shape = RoundedCornerShape(24.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,7 +405,10 @@ internal fun NetworkDevicesDialog(
                         if (activeTab == "devices") I18nDictionary.t(ctx, "overview.devices_modal_title", "Dispositivos de Red")
                         else I18nDictionary.t(ctx, "overview.bandwidth_modal_title", "Velocidad Global en Vivo"),
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = I18nDictionary.t(ctx, "network.close_btn", "Cerrar"))

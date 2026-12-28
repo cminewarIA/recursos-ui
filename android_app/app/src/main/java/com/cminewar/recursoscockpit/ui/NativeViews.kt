@@ -154,6 +154,8 @@ internal fun InfoMetricRow(label: String, value: String) {
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(8.dp))
@@ -168,3 +170,99 @@ internal fun InfoMetricRow(label: String, value: String) {
         )
     }
 }
+
+/**
+ * Rejilla adaptativa 1 columna (móvil < 720dp) / 2 columnas iguales (tablet, DeX, Android TV >= 720dp).
+ */
+@Composable
+internal fun AdaptivePairRow(
+    first: @Composable () -> Unit,
+    second: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    breakpointDp: Int = 720
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        if (maxWidth >= breakpointDp.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(modifier = Modifier.weight(1f)) { first() }
+                Box(modifier = Modifier.weight(1f)) { second() }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                first()
+                second()
+            }
+        }
+    }
+}
+
+/**
+ * Rejilla adaptativa para 4 KPIs: 4 en fila en tablet/DeX/TV (>= 720dp) o 2x2 en móvil.
+ */
+@Composable
+internal fun AdaptiveFourUpGrid(
+    a: @Composable (Modifier) -> Unit,
+    b: @Composable (Modifier) -> Unit,
+    c: @Composable (Modifier) -> Unit,
+    d: @Composable (Modifier) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        if (maxWidth >= 720.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                a(Modifier.weight(1f))
+                b(Modifier.weight(1f))
+                c(Modifier.weight(1f))
+                d(Modifier.weight(1f))
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    a(Modifier.weight(1f))
+                    b(Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    c(Modifier.weight(1f))
+                    d(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Contenedor envolvente de botones de acción que evita cortes o compresión en móviles estrechos (360dp).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AdaptiveActionFlow(
+    modifier: Modifier = Modifier,
+    content: @Composable FlowRowScope.() -> Unit
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content
+    )
+}
+

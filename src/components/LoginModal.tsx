@@ -60,7 +60,7 @@ export function LoginModal({
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={COCKPIT_SPRING}
-        className="login-modal-card cockpit-bento relative flex w-full max-w-md flex-col items-center gap-4 p-7 text-center shadow-xl"
+        className="login-modal-card cockpit-bento relative flex w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain flex-col items-center gap-4 p-6 sm:p-7 text-center shadow-xl"
       >
         {!logoBroken ? (
           <img

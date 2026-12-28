@@ -1285,7 +1285,7 @@ const VideoFaceGroupModal: React.FC<{
           aria-modal="true"
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4"
         >
-          <div className="cockpit-bento w-full max-w-md space-y-3 border border-rose-500/40 bg-white p-5 shadow-2xl dark:bg-[#111f13]">
+          <div className="cockpit-bento w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain space-y-3 border-rose-500/40 p-5 shadow-2xl">
             <div className="flex items-start gap-2.5">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
                 <Trash2 className="h-4 w-4" />
